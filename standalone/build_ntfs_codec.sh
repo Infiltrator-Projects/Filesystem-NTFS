@@ -6,7 +6,12 @@ set -eu
 source_root=${1:?pinned NTFS helper source directory required}
 build_root=${2:?NTFS helper build directory required}
 expected=78414d93613532fd82f3a82aba5d4a1c32898781
-test "$(cat "$source_root/SOURCE-REVISION")" = "$expected" || {
+if test -f "$source_root/SOURCE-REVISION"; then
+    actual=$(cat "$source_root/SOURCE-REVISION")
+else
+    actual=$(git -C "$source_root" rev-parse HEAD)
+fi
+test "$actual" = "$expected" || {
     echo "Incorrect NTFS helper source revision" >&2
     exit 1
 }

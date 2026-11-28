@@ -6,15 +6,28 @@ include(FetchContent)
 find_package(OpenSSL REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
-# The adapted formatter's supporting NTFS sources are pinned and included
-# in the native RUN. Build their PIC objects locally; never load a system
-# NTFS-3G shared library to provide filesystem semantics.
+# Both direct CMake builds and the native installer compile source-owned NTFS
+# codec objects. A release source tree may already contain the immutable helper
+# revision. A fresh checkout retrieves that same revision into the build tree.
 set(NTFS_HELPERS_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/ntfs-3g")
 set(NTFS_HELPERS_REV "78414d93613532fd82f3a82aba5d4a1c32898781")
-if(NOT EXISTS "${NTFS_HELPERS_SOURCE}/SOURCE-REVISION")
-  message(FATAL_ERROR "Pinned NTFS formatter helpers not source-embedded")
+if(EXISTS "${NTFS_HELPERS_SOURCE}/SOURCE-REVISION")
+  file(STRINGS "${NTFS_HELPERS_SOURCE}/SOURCE-REVISION" NTFS_ACTUAL_REV LIMIT_COUNT 1)
+elseif(EXISTS "${NTFS_HELPERS_SOURCE}")
+  message(FATAL_ERROR "Existing NTFS helper directory lacks verified source provenance")
+else()
+  FetchContent_Declare(ntfs_codec
+    GIT_REPOSITORY https://github.com/tuxera/ntfs-3g.git
+    GIT_TAG ${NTFS_HELPERS_REV}
+    # The adapted build below owns the helper configuration and PIC flags.
+    SOURCE_SUBDIR no-cmake-project)
+  FetchContent_MakeAvailable(ntfs_codec)
+  set(NTFS_HELPERS_SOURCE "${ntfs_codec_SOURCE_DIR}")
+  find_package(Git REQUIRED)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${NTFS_HELPERS_SOURCE}" rev-parse HEAD
+    OUTPUT_VARIABLE NTFS_ACTUAL_REV OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
 endif()
-file(STRINGS "${NTFS_HELPERS_SOURCE}/SOURCE-REVISION" NTFS_ACTUAL_REV LIMIT_COUNT 1)
 if(NOT NTFS_ACTUAL_REV STREQUAL NTFS_HELPERS_REV)
   message(FATAL_ERROR "Incorrect pinned NTFS helper source revision")
 endif()
@@ -82,7 +95,7 @@ add_custom_command(TARGET ntfs-driver POST_BUILD
  COMMAND "${CMAKE_OBJCOPY}" --add-section ".infiltrator_boot=${NTFS_FIRMWARE_ELF}"
    --set-section-flags .infiltrator_boot=readonly "$<TARGET_FILE:ntfs-driver>" VERBATIM)
 set_target_properties(ntfs-driver PROPERTIES PREFIX "" OUTPUT_NAME "NTFS" SUFFIX ".so")
-target_compile_definitions(ntfs-driver PRIVATE _GNU_SOURCE _FILE_OFFSET_BITS=64)
+target_compile_definitions(ntfs-driver PRIVATE HAVE_TIME_H _GNU_SOURCE _FILE_OFFSET_BITS=64)
 target_compile_options(ntfs-driver PRIVATE -Wall -Wextra -Wpedantic -Werror
  -ffunction-sections -fdata-sections -fvisibility=hidden)
 target_include_directories(ntfs-driver SYSTEM PRIVATE "${NTFS3G_INCLUDE_DIR}")
@@ -139,6 +152,7 @@ if(BUILD_TESTING)
  # The disposable media seeder is compiled from the source-embedded NTFS
  # helpers. No distribution NTFS filesystem utility is needed by CTest.
  add_executable(ntfs-native-seed-media tests/native_seed_media.c)
+ target_compile_definitions(ntfs-native-seed-media PRIVATE HAVE_TIME_H)
  target_include_directories(ntfs-native-seed-media SYSTEM PRIVATE "${NTFS3G_INCLUDE_DIR}")
  target_compile_options(ntfs-native-seed-media PRIVATE -Wall -Wextra -Werror)
  target_link_libraries(ntfs-native-seed-media PRIVATE "${NTFS3G_LIBRARY}" Threads::Threads)

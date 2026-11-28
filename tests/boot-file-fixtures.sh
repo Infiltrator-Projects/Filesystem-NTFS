@@ -5,8 +5,9 @@
 set -euo pipefail
 out=$(realpath -m "${1:?fixture directory}")
 mkdir -p "$out/download" "$out/init/bin"
-if [[ $# == 2 ]]; then
-    cp -- "$2" "$out/vmlinuz"
+kernel=${2:-${TEST_KERNEL:-}}
+if [[ -n "$kernel" ]]; then
+    cp -- "$kernel" "$out/vmlinuz"
 else
     image=$(apt-cache depends linux-image-generic |
         awk '/Depends: linux-image-[0-9]/ { name=$2 } END { print name }')
@@ -15,6 +16,8 @@ else
     dpkg-deb -x "$out/download"/linux-image-unsigned-*.deb "$out/download/kernel"
     cp -- "$out/download/kernel/boot/vmlinuz-${image#linux-image-}" "$out/vmlinuz"
 fi
+# Both sources must provide an actual x86 Linux boot-protocol image.
+test "$(dd if="$out/vmlinuz" bs=1 skip=514 count=4 status=none)" = HdrS
 cp -- "$(command -v busybox)" "$out/init/bin/busybox"
 if readelf -lW "$out/init/bin/busybox" | grep -q INTERP; then
     echo "The initramfs needs statically linked busybox" >&2

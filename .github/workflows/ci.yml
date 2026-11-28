@@ -9,8 +9,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev libsqlite3-dev cmake busybox-static cpio autoconf automake libtool libgcrypt20-dev
-      - name: Embed exact NTFS formatter helper source for compilation
-        run: python3 -c 'from standalone import build; build.prepare_release_source()'
+      - name: Exercise a clean checkout through the public CMake entry point
+        run: test ! -e vendor/ntfs-3g
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
