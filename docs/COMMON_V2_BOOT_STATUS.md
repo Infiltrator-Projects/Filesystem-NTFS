@@ -1,5 +1,13 @@
 # NTFS Common V2 native hosted and freestanding reader
 
+## Current implementation boundary
+
+The hosted descriptor exposes native CORE probe, mount/unmount, stat, list, read, create, write, remove and truncate; VOLUME query, label retrieval and format; ALLOCATION map and read-only DEFRAG extent mapping. Native hosted mutations use the integrated writer under exclusive durable ownership; firmware remains read-only. Rename, relocation execution and general recovery are not advertised by this descriptor. [Published v1.0.32](https://github.com/Infiltrator-Projects/Filesystem-NTFS/releases/tag/v1.0.32) has portable DEB and native RUN assets; subsequent main changes need separate qualification.
+
+## Historical reader qualification
+
+The following earlier read-only status and BOOT limitations describe the documented historical revision, not current BOOT capability or a release prerequisite.
+
 ## Runtime architecture (source revision after 1.0.20)
 
 The one installed `NTFS.so` exports only
