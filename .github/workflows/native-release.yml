@@ -21,12 +21,11 @@ jobs:
       - name: Enforce installer-only architecture
         run: |
           bash -n standalone/native-package.sh standalone/native-run.sh.in
-          ! grep -En 'python[23]?|/tmp([/"]|$)|ctest|fprofile-(generate|use)|qualify_fat|--check([[:space:]]|$)' standalone/native-package.sh standalone/native-run.sh.in
+          if grep -En 'python[23]?|/tmp([/"]|$)|ctest|fprofile-(generate|use)|qualify_fat|--check([[:space:]]|$)' standalone/native-package.sh standalone/native-run.sh.in; then exit 1; fi
           grep -F /Temporary standalone/native-package.sh standalone/native-run.sh.in
       - name: Qualify portable Debian and generate revision-pinned source-first native RUN
         run: |
           set -euo pipefail
-          python3 -m py_compile standalone/build.py standalone/release.py
           bash standalone/native-package.sh release
           python3 standalone/check-package.py dist/*.deb --profile portable
           sudo python3 standalone/check-documentation-upgrade.py dist/*.deb
@@ -42,7 +41,7 @@ jobs:
           run_file="$(find dist -maxdepth 1 -type f -name '*.run' -print -quit)"
           # A bootstrap must contain no embedded source archive.
           test "$(wc -c < "$run_file")" -lt 8192
-          ! grep -aF '__IFS_SOURCE_PAYLOAD_BELOW__' "$run_file"
+          if grep -aF '__IFS_SOURCE_PAYLOAD_BELOW__' "$run_file"; then exit 1; fi
           grep -F "$GITHUB_SHA" "$run_file"
           bash "$run_file" --profile aggressive --build-only --output "$RUNNER_TEMP/native"
           deb_file="$(find "$RUNNER_TEMP/native" -maxdepth 1 -type f -name '*.deb' -print -quit)"
@@ -57,7 +56,7 @@ jobs:
           test -s "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO"
           test -s "$RUNNER_TEMP/installed/System/Resources/Documentation/$FS_REPO.pdf"
           readelf -Ws "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO" | grep -F "$FS_ABI"
-          ! readelf -d "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO" | grep -Ei 'NEEDED.*(ntfs-3g|fuse)'
+          if readelf -d "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO" | grep -Ei 'NEEDED.*(ntfs-3g|fuse)'; then exit 1; fi
       - name: Run complete provider qualification outside installer
         run: |
           cmake -S . -B qualification -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
@@ -107,7 +106,7 @@ jobs:
           tag="v$version"
           test "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 1
           test "$(find dist -maxdepth 1 -name '*.run' | wc -l)" -eq 1
-          ! find dist -name '*.ko' | grep .
+          test -z "$(find dist -name '*.ko' -print -quit)"
           if gh release view "$tag" >/dev/null 2>&1; then
             target="$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)"
             test "$target" = "$GITHUB_SHA" || {
