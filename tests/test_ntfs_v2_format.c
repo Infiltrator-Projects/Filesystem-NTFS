@@ -794,6 +794,14 @@ int main(int argc, char **argv)
     const IfsFsCoreOpsV2 *core = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *volume = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_VOLUME);
     CHECK(core && core->probe && volume && volume->format);
+    const IfsFsFormatProfileOpsV2 *profile_ops=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_FORMAT_PROFILE);
+    IfsFsFormatProfileV2 profile={.structure_bytes=sizeof(profile)};
+    CHECK(profile_ops && profile_ops->get_default);
+    CHECK(profile_ops->get_default(&profile)==IFS_FS_OK && ifs_fs_format_profile_v2_valid(&profile));
+    CHECK(profile.format_variant==1u && profile.probe_variant==1u &&
+          profile.minimum_bytes==UINT64_C(8)*1024u*1024u &&
+          profile.recommended_bytes==IMAGE_BYTES &&
+          profile.maximum_bytes==(UINT64_C(1)<<48));
     CHECK(ftruncate(image.fd, IMAGE_BYTES) == 0);
     IfsFsHostRuntimeV2 host = {
         .abi_version = IFS_FS_HOST_ABI_V2,
