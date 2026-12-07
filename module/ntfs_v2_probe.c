@@ -554,6 +554,26 @@ static int native_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     return leave_operation(ifs_ntfs_format(host,variant,label,flags));
 }
 
+/* Expose the existing formatter's native geometry contract. These are
+ * its enforced bounds, not a promise of relocation or recovery support. */
+static int ntfs_default_format_profile(IfsFsFormatProfileV2 *p)
+{
+    if(!p || p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
+    *p=(IfsFsFormatProfileV2){
+        .structure_bytes=sizeof(*p), .flags=IFS_FS_FORMAT_ACCEPTS_LABEL,
+        .format_variant=1u, .probe_variant=1u,
+        .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=UINT64_C(8)*1024u*1024u,
+        .recommended_bytes=UINT64_C(64)*1024u*1024u,
+        .maximum_bytes=UINT64_C(1)<<48
+    };
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile_ops={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+    .get_default=ntfs_default_format_profile
+};
 static const IfsFsVolumeOpsV2 volume_ops = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2),
         IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_GET },
@@ -655,13 +675,15 @@ static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
     if (id == IFS_FS_GROUP_VOLUME) return &volume_ops.header;
     if (id == IFS_FS_GROUP_DEFRAG) return &defrag_ops.header;
     if (id == IFS_FS_GROUP_ALLOCATION) return &allocation_ops.header;
+    if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_ops.header;
     return NULL;
 }
 static const IfsFsModuleApiV2 api = {
     IFS_FS_COMMON_ABI_V2, sizeof(IfsFsModuleApiV2), "ntfs",
     IFS_FS_PROFILE_HOSTED, IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME) | IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) |
-        IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION), query
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION) |
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE), query
 };
 __attribute__((visibility("default")))
 const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void) { return &api; }
