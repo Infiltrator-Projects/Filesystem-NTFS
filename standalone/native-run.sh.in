@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Fetch the exact qualified source. No runtime QA or Python interpreter.
+set -euo pipefail
+if [[ "${1:-}" == --help ]]; then
+    echo 'Usage: native-installer.run [--profile portable|aggressive] [--build-only --output DIRECTORY] [--system-package-mode]'
+    exit 0
+fi
+command -v git >/dev/null || { echo 'git is required to fetch the pinned source' >&2; exit 1; }
+[[ ! -L /Temporary ]] || { echo '/Temporary must not be a symbolic link' >&2; exit 1; }
+if [[ ! -d /Temporary ]]; then
+    if [[ $(id -u) == 0 ]]; then install -d -m 1777 /Temporary; else sudo install -d -m 1777 /Temporary; fi
+fi
+[[ -w /Temporary ]]
+work=$(mktemp -d /Temporary/filesystem-source.XXXXXXXX)
+export TMPDIR="$work" TMP="$work" TEMP="$work"
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+git init -q "$work/source"
+git -C "$work/source" fetch --quiet --depth=1 https://github.com/Infiltrator-Projects/@REPOSITORY@.git @REVISION@
+git -C "$work/source" checkout --quiet --detach FETCH_HEAD
+[[ "$(git -C "$work/source" rev-parse HEAD)" == '@REVISION@' ]]
+bash "$work/source/standalone/native-package.sh" install "$@"
