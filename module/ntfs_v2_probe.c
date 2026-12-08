@@ -562,7 +562,9 @@ static int ntfs_default_format_profile(IfsFsFormatProfileV2 *p)
     *p=(IfsFsFormatProfileV2){
         .structure_bytes=sizeof(*p), .flags=IFS_FS_FORMAT_ACCEPTS_LABEL,
         .format_variant=1u, .probe_variant=1u,
-        .layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        /* Native NTFS allocation can preserve contiguous runs during interleaved
+         * growth. Require physically mapped sacrificial allocations instead. */
+        .layout=IFS_FS_LAYOUT_BLOCKED_GROWTH,
         .minimum_bytes=UINT64_C(8)*1024u*1024u,
         .recommended_bytes=UINT64_C(64)*1024u*1024u,
         .maximum_bytes=UINT64_C(1)<<48

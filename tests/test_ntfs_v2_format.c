@@ -799,6 +799,7 @@ int main(int argc, char **argv)
     CHECK(profile_ops && profile_ops->get_default);
     CHECK(profile_ops->get_default(&profile)==IFS_FS_OK && ifs_fs_format_profile_v2_valid(&profile));
     CHECK(profile.format_variant==1u && profile.probe_variant==1u &&
+          profile.layout==IFS_FS_LAYOUT_BLOCKED_GROWTH &&
           profile.minimum_bytes==UINT64_C(8)*1024u*1024u &&
           profile.recommended_bytes==IMAGE_BYTES &&
           profile.maximum_bytes==(UINT64_C(1)<<48));
