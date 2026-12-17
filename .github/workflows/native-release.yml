@@ -15,16 +15,16 @@ jobs:
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 45
     steps:
-      - name: Prepare isolated Ubuntu build environment
+      - name: Verify native temporary directory
         shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
+        run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary
       - uses: actions/checkout@v4
       - name: Build tools and pinned Common dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev autoconf automake libtool libgcrypt20-dev
+        run: |
+          for p in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev autoconf automake libtool libgcrypt20-dev; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
       - name: Enforce installer-only architecture
         run: |
           bash -n standalone/native-package.sh standalone/native-run.sh.in
@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           bash standalone/native-package.sh release
           python3 standalone/check-package.py dist/*.deb --profile portable
-          sudo python3 standalone/check-documentation-upgrade.py dist/*.deb
+          python3 standalone/check-documentation-upgrade.py dist/*.deb
           test "$(find dist -name '*.deb' | wc -l)" = 1
           test "$(find dist -name '*.run' | wc -l)" = 1
       - name: Prove source-first RUN creates CPU-native Debian with one SO and PDF
@@ -72,7 +72,10 @@ jobs:
       - name: Exercise packaged NTFS modules with native-formatted media and 512/4096-byte host I/O
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends busybox-static cpio
+          for p in busybox-static cpio; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
           cmake -S . -B media-test -DCMAKE_BUILD_TYPE=Release
           cmake --build media-test --parallel 2 --target ntfs-disk-media ntfs-v2-namespace-test ntfs-v2-format-test ntfs-native-seed-media
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
@@ -90,11 +93,6 @@ jobs:
           if-no-files-found: error
   # Full future BOOT/OVMF integration is not claimed by this package release.
 
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
   publish:
     needs: qualify
