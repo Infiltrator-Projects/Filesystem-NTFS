@@ -34,15 +34,12 @@
 
 #include <errno.h>
 #include <limits.h>
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/random.h>
 #include <time.h>
-#include <iconv.h>
 #include "format_device.h"
 
 #include "param.h"
@@ -332,7 +329,7 @@ static void bitmap_build(u8 *buf, LCN lcn, s64 length)
  */
 static ntfs_time mkntfs_time(void)
 {
-	struct timespec ts = {.tv_sec = time(NULL)};
+	struct timespec ts = ifs_ntfs_now();
 	return timespec2ntfs(ts);
 }
 
@@ -4036,28 +4033,38 @@ done:
 }
 
 
-static pthread_mutex_t format_lock = PTHREAD_MUTEX_INITIALIZER;
-
+/* Strict UTF-8 to UTF-16LE. Reject overlong encodings, surrogates,
+ * truncated code points and labels longer than the on-disk field. */
 static int convert_label(const char *label, ntfschar *out, size_t *bytes)
 {
-    const size_t capacity = *bytes;
-    size_t length = strnlen(label, 513u);
-    if (length > 512u)
-        return 0;
-    iconv_t converter = iconv_open("UTF-16LE", "UTF-8");
-    if (converter == (iconv_t)-1)
-        return 0;
-    char *input = (char *)label;
-    char *output = (char *)out;
-    int ok = iconv(converter, &input, &length, &output, bytes) == 0 &&
-             length == 0u;
-    iconv_close(converter);
-    *bytes = capacity - *bytes;
-    return ok;
+    size_t used = 0, capacity = *bytes / 2;
+    const unsigned char *p = (const unsigned char *)label;
+    while (*p) {
+        uint32_t v = *p++, low = 0;
+        unsigned extra = 0;
+        if (v >= 0xc2 && v <= 0xdf) { extra = 1; v &= 31; low = 128; }
+        else if (v >= 0xe0 && v <= 0xef) { extra = 2; v &= 15; low = 2048; }
+        else if (v >= 0xf0 && v <= 0xf4) { extra = 3; v &= 7; low = 65536; }
+        else if (v >= 128) return 0;
+        while (extra--) {
+            if ((*p & 0xc0) != 0x80) return 0;
+            v = (v << 6) | (*p++ & 63);
+        }
+        if (v < low || v > 0x10ffff || (v >= 0xd800 && v <= 0xdfff)) return 0;
+        if (v >= 65536) {
+            if (used + 2 > capacity) return 0;
+            v -= 65536;
+            out[used++] = cpu_to_le16(0xd800 + (v >> 10));
+            v = 0xdc00 + (v & 1023);
+        }
+        if (used == capacity) return 0;
+        out[used++] = cpu_to_le16(v);
+    }
+    *bytes = used * 2;
+    return 1;
 }
 
-/* Serialize the upstream formatter's scratch state within this module.
- * Callers keep their own independent Common V2 device leases. */
+/* The Common V2 operation gate serialises formatter state and device leases. */
 int ifs_ntfs_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
                     const char *label, uint32_t flags)
 {
@@ -4081,11 +4088,11 @@ int ifs_ntfs_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     size_t name_bytes = sizeof(name);
     if (label && !convert_label(label, name, &name_bytes))
         return IFS_FS_INVALID;
-    if (pthread_mutex_trylock(&format_lock))
-        return IFS_FS_BUSY;
     int status = IFS_FS_IO_ERROR;
     uint64_t serial;
-    if (getrandom(&serial, sizeof(serial), 0) == sizeof(serial)) {
+    int entropy = ifs_fs_host_random_bytes_v2(host, &serial, sizeof(serial));
+    if (entropy != IFS_FS_OK) return entropy;
+    {
         NtfsFormatDevice target = {.host = host, .serial = serial};
         opts = (struct mkntfs_options){
             .num_sectors = (s64)(host->volume_bytes / host->logical_sector_bytes),
@@ -4097,6 +4104,5 @@ int ifs_ntfs_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
             status = ntfs_format_finish(&target);
         memset(&opts, 0, sizeof(opts));
     }
-    pthread_mutex_unlock(&format_lock);
     return status;
 }

@@ -35,7 +35,7 @@ set(NTFS3G_INCLUDE_DIR "${NTFS_HELPERS_SOURCE}/include")
 set(NTFS_HELPERS_BUILD "${CMAKE_CURRENT_BINARY_DIR}/ntfs-helpers-pic")
 execute_process(
   COMMAND /bin/sh "${CMAKE_CURRENT_SOURCE_DIR}/standalone/build_ntfs_codec.sh"
-          "${NTFS_HELPERS_SOURCE}" "${NTFS_HELPERS_BUILD}"
+          "${NTFS_HELPERS_SOURCE}" "${NTFS_HELPERS_BUILD}" "${BUILD_TESTING}"
   RESULT_VARIABLE NTFS_HELPERS_RC
   OUTPUT_VARIABLE NTFS_HELPERS_OUTPUT
   ERROR_VARIABLE NTFS_HELPERS_ERRORS)
@@ -43,7 +43,7 @@ if(NOT NTFS_HELPERS_RC EQUAL 0)
   message(FATAL_ERROR "Pinned NTFS helper PIC build failed:\n${NTFS_HELPERS_OUTPUT}\n${NTFS_HELPERS_ERRORS}")
 endif()
 set(NTFS3G_LIBRARY "${NTFS_HELPERS_BUILD}/libntfs-3g/.libs/libntfs-3g.a")
-if(NOT EXISTS "${NTFS3G_LIBRARY}")
+if(BUILD_TESTING AND NOT EXISTS "${NTFS3G_LIBRARY}")
   message(FATAL_ERROR "Missing source-compiled position-independent NTFS helper archive")
 endif()
 set(CMAKE_C_STANDARD 11)
@@ -69,33 +69,32 @@ target_compile_options(ntfs-formatter PRIVATE -Wall -Wextra -Werror -fvisibility
 # The imported on-disk structures use packed little-endian fields on x86-64.
 set_source_files_properties(formatter/mkntfs.c formatter/sd.c PROPERTIES
  COMPILE_OPTIONS "-Wno-address-of-packed-member")
-target_link_libraries(ntfs-formatter PRIVATE InfiltratrCommon::Common)
-# The installed module contains the source-owned NTFS parser, Common V2
-# and a hosted read-only namespace. Retired V1 workers are test-only.
-set(NTFS_FIRMWARE_ELF "${CMAKE_CURRENT_BINARY_DIR}/firmware/NTFS.so")
-add_custom_command(OUTPUT "${NTFS_FIRMWARE_ELF}"
- COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/module/firmware"
-   -B "${CMAKE_CURRENT_BINARY_DIR}/firmware" -DCMAKE_BUILD_TYPE=Release
-   "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCOMMON_INCLUDE_DIR=${infiltratr_common_SOURCE_DIR}/include"
- COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_CURRENT_BINARY_DIR}/firmware"
- DEPENDS module/firmware/CMakeLists.txt module/firmware/runtime.c module/firmware/descriptor.c
-   native/ntfs_disk.c native/ntfs_disk.h native/ntfs_ro_v2.c native/ntfs_ro_v2.h
-   "${infiltratr_common_SOURCE_DIR}/include/infiltratr/filesystem_module_v2.h"
- VERBATIM)
-add_custom_target(ntfs-firmware DEPENDS "${NTFS_FIRMWARE_ELF}")
+# Only the test oracle uses the hosted archive. Compile the pinned codec
+# sources that service a Common V2 device without the host filesystem layer.
+set(ntfs_codec_units acls attrib attrlist bitmap bootsect cache collate compress
+    device dir ea index inode lcnalloc logfile mft misc mst object_id
+    reparse runlist security unistr volume xattrs)
+add_library(ntfs-media OBJECT)
+foreach(unit IN LISTS ntfs_codec_units)
+  target_sources(ntfs-media PRIVATE "${NTFS_HELPERS_SOURCE}/libntfs-3g/${unit}.c")
+endforeach()
+target_compile_definitions(ntfs-media PRIVATE HAVE_CONFIG_H)
+foreach(t IN ITEMS ntfs-media ntfs-formatter)
+  target_include_directories(${t} PRIVATE "${NTFS_HELPERS_BUILD}"
+      "${NTFS3G_INCLUDE_DIR}/ntfs-3g" "${infiltratr_common_SOURCE_DIR}/include")
+  target_compile_options(${t} PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/module/codec_env.h"
+    -ffunction-sections -fdata-sections -fvisibility=hidden -fno-lto
+    -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+endforeach()
 add_library(ntfs-driver SHARED
  native/ntfs_disk.c
  native/ntfs_ro_v2.c
  native/ntfs_common.c native/ntfs_catalog.c
  module/ntfs_v2_probe.c module/ntfs_v2_writer.c
- $<TARGET_OBJECTS:ntfs-formatter>)
-add_dependencies(ntfs-driver ntfs-firmware)
-set_property(TARGET ntfs-driver APPEND PROPERTY LINK_DEPENDS "${NTFS_FIRMWARE_ELF}")
-add_custom_command(TARGET ntfs-driver POST_BUILD
- COMMAND "${CMAKE_OBJCOPY}" --add-section ".infiltrator_boot=${NTFS_FIRMWARE_ELF}"
-   --set-section-flags .infiltrator_boot=readonly "$<TARGET_FILE:ntfs-driver>" VERBATIM)
+ $<TARGET_OBJECTS:ntfs-formatter> $<TARGET_OBJECTS:ntfs-media>
+ "${infiltratr_common_SOURCE_DIR}/src/arithmetic.c")
 set_target_properties(ntfs-driver PROPERTIES PREFIX "" OUTPUT_NAME "NTFS" SUFFIX ".so")
-target_compile_definitions(ntfs-driver PRIVATE HAVE_TIME_H _GNU_SOURCE _FILE_OFFSET_BITS=64)
+target_compile_definitions(ntfs-driver PRIVATE IFS_NTFS_STANDALONE HAVE_TIME_H _GNU_SOURCE _FILE_OFFSET_BITS=64)
 target_compile_options(ntfs-driver PRIVATE -Wall -Wextra -Wpedantic -Werror
  -ffunction-sections -fdata-sections -fvisibility=hidden)
 target_include_directories(ntfs-driver SYSTEM PRIVATE "${NTFS3G_INCLUDE_DIR}")
@@ -105,8 +104,27 @@ target_include_directories(ntfs-driver PRIVATE
  "${CMAKE_CURRENT_SOURCE_DIR}/native" "${CMAKE_CURRENT_SOURCE_DIR}/compat"
  "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}"
  "${infiltratr_common_SOURCE_DIR}/include")
-target_link_libraries(ntfs-driver PRIVATE InfiltratrCommon::Common OpenSSL::Crypto
- Threads::Threads "${NTFS3G_LIBRARY}")
+# One standalone Common V2 ELF. Boot supplies a read-only host at run time.
+target_sources(ntfs-driver PRIVATE module/standalone.c)
+set_source_files_properties(module/standalone.c PROPERTIES COMPILE_OPTIONS "-fno-lto")
+set_target_properties(ntfs-driver PROPERTIES NO_SONAME TRUE)
+target_include_directories(ntfs-driver PRIVATE "${infiltratr_common_SOURCE_DIR}/include")
+target_compile_options(ntfs-driver PRIVATE -ffunction-sections -fdata-sections -fvisibility=hidden
+  -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+# GCC training and sanitizer runs use compiler instrumentation. Never install
+# those temporary objects. The final profile-use build must pass the ELF audit.
+if("${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-f(profile-generate|sanitize)")
+  set(IFS_TEST_INSTRUMENTED TRUE)
+  target_link_options(ntfs-driver PRIVATE -Wl,-Bsymbolic)
+  install(CODE [[message(FATAL_ERROR "Instrumented test output cannot be installed")]])
+else()
+  target_link_options(ntfs-driver PRIVATE
+    -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+    -nostdlib -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 -Wl,--gc-sections)
+  add_custom_command(TARGET ntfs-driver POST_BUILD
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-single-driver.sh" "$<TARGET_FILE:ntfs-driver>"
+    VERBATIM)
+endif()
 
 if(BUILD_TESTING)
  # Historical native worker, Defragmenter adapter and fixture API are

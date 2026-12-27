@@ -7,6 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/random.h>
+static int random_bytes(void *context, void *out, uint32_t n)
+{
+    (void)context;
+    return getrandom(out,n,0)==(ssize_t)n ? 0 : -1;
+}
 #include "ntfs_native.h"
 
 extern const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void);
@@ -517,7 +523,7 @@ static int check_sector_format(const char *path, uint32_t sector_bytes)
         .volume_bytes = IMAGE_BYTES, .logical_sector_bytes = sector_bytes,
         .physical_sector_bytes = 4096u, .maximum_transfer_bytes = 4096u,
         .context = &image, .read_at = read_at, .write_at = write_at,
-        .flush = flush, .allocate = allocate, .release = release,
+        .flush = flush, .allocate = allocate, .release = release, .random_bytes = random_bytes,
     };
     CHECK(volume->format(&host, 1u, "Native geometry", 0u) == IFS_FS_OK);
     CHECK(image.writes > 0u && image.flushes > 0u);
@@ -621,7 +627,7 @@ static int check_writable(const char *path)
         .volume_bytes=IMAGE_BYTES,.logical_sector_bytes=SECTOR,
         .physical_sector_bytes=4096u,.maximum_transfer_bytes=4096u,
         .context=&image,.read_at=read_at,.write_at=write_at,.flush=flush,
-        .allocate=allocate,.release=release
+        .allocate=allocate,.release=release,.random_bytes=random_bytes
     };
     IfsFsHostRuntimeV2 reader=host;
     reader.capabilities=IFS_FS_HOST_READ_ONLY;reader.write_at=NULL;reader.flush=NULL;
@@ -834,7 +840,7 @@ int main(int argc, char **argv)
         .volume_bytes = IMAGE_BYTES, .logical_sector_bytes = SECTOR,
         .physical_sector_bytes = 4096, .maximum_transfer_bytes = 4096,
         .context = &image, .read_at = read_at, .write_at = write_at,
-        .flush = flush, .allocate = allocate, .release = release,
+        .flush = flush, .allocate = allocate, .release = release, .random_bytes = random_bytes,
     };
     IfsFsHostRuntimeV2 reader = host;
     reader.capabilities = IFS_FS_HOST_READ_ONLY;

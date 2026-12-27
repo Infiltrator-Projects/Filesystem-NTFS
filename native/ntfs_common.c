@@ -22,6 +22,15 @@
 #include <unistd.h>
 
 void ntfs_set_error(char **error, const char *format, ...) {
+#ifdef IFS_NTFS_STANDALONE
+    /* V2 returns a typed status. Keep the bounded, static diagnostic
+     * prefix without invoking a process printf or a locale provider. */
+    if (!error || *error || !format) return;
+    size_t n=0;
+    while (n < 255 && format[n] && format[n]!='%') ++n;
+    *error=malloc(n+1);
+    if (*error) { memcpy(*error,format,n);(*error)[n]=0; }
+#else
     if (error == NULL || *error != NULL) return;
     va_list ap, copy;
     va_start(ap, format);
@@ -39,6 +48,7 @@ void ntfs_set_error(char **error, const char *format, ...) {
     *error = malloc((size_t)needed + 1U);
     if (*error) (void)vsnprintf(*error, (size_t)needed + 1U, format, ap);
     va_end(ap);
+#endif
 }
 
 uint16_t ntfs_u16(const void *data, size_t offset) {
@@ -302,6 +312,7 @@ static ssize_t ntfs_owned_pread_full(int fd, void *buf, size_t count,
     return infiltratr_pread_full(fd, buf, count, at) == 0 ?
            (ssize_t)count : -1;
 }
+#ifndef IFS_NTFS_STANDALONE
 static ssize_t ntfs_owned_pwrite_full(int fd, const void *buf, size_t count,
                                       uint64_t at)
 {
@@ -309,12 +320,17 @@ static ssize_t ntfs_owned_pwrite_full(int fd, const void *buf, size_t count,
            (ssize_t)count : -1;
 }
 
+#endif
 static ssize_t ntfs_device_pread_full(const NtfsVolume *volume, void *data,
                                       size_t count, uint64_t offset)
 {
     return volume->host
         ? ntfs_host_transfer(volume->host, data, count, offset, false)
+#ifdef IFS_NTFS_STANDALONE
+        : -1;
+#else
         : ntfs_owned_pread_full(volume->fd, data, count, offset);
+#endif
 }
 
 static ssize_t ntfs_device_pwrite_full(const NtfsVolume *volume, const void *data,
@@ -322,13 +338,21 @@ static ssize_t ntfs_device_pwrite_full(const NtfsVolume *volume, const void *dat
 {
     return volume->host
         ? ntfs_host_transfer(volume->host, (void *)data, count, offset, true)
+#ifdef IFS_NTFS_STANDALONE
+        : -1;
+#else
         : ntfs_owned_pwrite_full(volume->fd, data, count, offset);
+#endif
 }
 
 int ntfs_sync_volume(const NtfsVolume *volume)
 {
     if (!volume) return -1;
+#ifdef IFS_NTFS_STANDALONE
+    if (!volume->host) return -1;
+#else
     if (!volume->host) return fsync(volume->fd);
+#endif
     if (!volume->host->flush) return -1;
     return volume->host->flush(volume->host->context);
 }
@@ -446,7 +470,9 @@ int ntfs_open_volume(const char *path, bool write, NtfsVolume *volume, char **er
 }
 void ntfs_close_volume(NtfsVolume *volume) {
     if (volume == NULL) return;
+#ifndef IFS_NTFS_STANDALONE
     if (volume->fd >= 0) close(volume->fd);
+#endif
     free(volume->path); memset(volume,0,sizeof(*volume)); volume->fd=-1;
 }
 

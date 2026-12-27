@@ -10,7 +10,7 @@ seed_tool=$(realpath "${5:?source-built NTFS fixture seeder required}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-objcopy --dump-section .infiltrator_boot=reader.elf "$module" copy.so
+cp -- "$module" "reader.elf"
 test -s reader.elf
 test -z "$(nm -Du reader.elf)"
 if readelf -dW reader.elf | grep '(NEEDED)' >/dev/null; then exit 1; fi

@@ -102,9 +102,7 @@ int main(int argc,char **argv)
         api=infiltrator_filesystem_api_v2();
     }
     CHECK(ifs_fs_api_v2_valid(api,"ntfs"));
-    CHECK(api->runtime_profiles==(firmware ?
-        (IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE):
-        IFS_FS_PROFILE_HOSTED));
+    CHECK(api->runtime_profiles==(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE));
     const IfsFsCoreOpsV2 *core=(const void *)
         ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     CHECK(core && core->probe && core->mount && core->unmount &&
@@ -193,7 +191,7 @@ int main(int argc,char **argv)
           entry.size_bytes==(uint64_t)initramfs.st_size);
     CHECK(verify_payload(core,mounted,"/kernel.img",argv[2])==0);
     CHECK(verify_payload(core,mounted,"/initramfs.img",initramfs_source)==0);
-    if(!firmware) {
+    {
         /* DEFRAG.MAP must use the same native MFT runlist as CORE.READ,
          * not a parallel NTFS-3G on-disk traversal. All returned addresses
          * are physical, partition-relative and bounded by the host. */

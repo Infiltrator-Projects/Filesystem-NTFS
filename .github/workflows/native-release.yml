@@ -152,7 +152,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 hosted native writer $version" \
-              --notes "Native Common V2 NTFS formatter, hosted CORE.CREATE/WRITE for regular files in the supported root namespace, and hosted/freestanding readers. Writable sessions use only the exclusive Common V2 host I/O interface and retain the volume dirty flag after a failed mutation. Real native disposable-media write/reopen, interleaved-file, map and read-only refusal tests pass, in addition to existing logical-sector, MFT, dirty-volume and firmware-read regressions. DEFRAG is map-only; no relocation or automatic journal replay claim. No external NTFS filesystem utility or NTFS-3G/FUSE runtime is required; pinned licensed helper source is compiled into the shared object. No V1 export or kernel module."
+              --notes "One standalone Common V2 NTFS driver for Boot and the operating system. Includes the existing licensed NTFS-3G codec and formatter sources. The host supplies storage, allocation and entropy. No second ELF or external NTFS runtime."
           fi
           mkdir -p "$RUNNER_TEMP/released"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/released"

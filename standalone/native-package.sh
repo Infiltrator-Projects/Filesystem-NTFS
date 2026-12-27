@@ -45,22 +45,10 @@ inspect() {
     grep -Fq 'DYN (Shared object file)' "$work/elf-header"
     grep -Fq 'Advanced Micro Devices X86-64' "$work/elf-header"
     [[ "$(nm -D --defined-only --format=posix "$so" | awk '{sub(/@.*/, "", $1); print $1}' | sort -u)" == infiltrator_filesystem_api_v2 ]]
-    readelf -dW "$so" > "$work/elf-dynamic"
-    local lib
-    depends=libc6
-    while IFS= read -r lib; do
-        case "$lib" in
-            libc.so.6|libpthread.so.0|libm.so.6|ld-linux-x86-64.so.2) ;;
-            libcrypto.so.3) depends+=', libssl3t64 | libssl3' ;;
-            libsqlite3.so.0) depends+=', libsqlite3-0' ;;
-            libstdc++.so.6) depends+=', libstdc++6' ;;
-            libgcc_s.so.1) depends+=', libgcc-s1' ;;
-            *) fail "Unexpected NTFS runtime dependency: $lib" ;;
-        esac
-    done < <(awk '/\(NEEDED\)/ {gsub(/[][]/, "", $NF); print $NF}' "$work/elf-dynamic" | sort -u)
+    bash "$root/tests/check-single-driver.sh" "$so"
 }
 build_package() {
-    local profile=$1 output=$2 stage="$work/stage" so doc ver lto depends
+    local profile=$1 output=$2 stage="$work/stage" so doc ver lto
     mkdir -p "$stage/System/Filesystems" "$stage/System/Resources/Documentation" "$stage/DEBIAN"
     so="$stage/System/Filesystems/$module"
     doc="$stage/System/Resources/Documentation/$repo.pdf"
@@ -84,7 +72,6 @@ build_package() {
         printf 'Package: %s\nVersion: %s\nArchitecture: amd64\n' "$package" "$ver"
         printf 'Section: admin\nPriority: optional\n'
         printf 'Maintainer: Infiltrator Projects <noreply@infiltrator-projects.invalid>\n'
-        printf 'Depends: %s\n' "$depends"
         printf 'X-Infiltrator-Source-Revision: %s\nX-Infiltrator-Native-Profile: %s\n' "$revision" "$profile"
         printf 'X-Infiltrator-LTO: %s\nX-Infiltrator-PGO: disabled\n' "$lto"
         printf 'X-Infiltrator-Cflags: %s\n' "${flags[*]}"

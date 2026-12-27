@@ -10,6 +10,8 @@
  * and reentrant host callbacks. This conservative nonblocking gate does not
  * claim parallel I/O: callers retry BUSY, and no callback can deadlock by
  * attempting to unmount an in-flight reader. */
+extern void fs_bind_allocator(const IfsFsHostRuntimeV2 *);
+extern int ifs_ntfs_errno;
 static atomic_flag operation_gate=ATOMIC_FLAG_INIT;
 static int enter_operation(void)
 {
@@ -17,6 +19,8 @@ static int enter_operation(void)
 }
 static int leave_operation(int rc)
 {
+    fs_bind_allocator(NULL);
+    ifs_ntfs_errno=0;
     atomic_flag_clear_explicit(&operation_gate,memory_order_release);
     return rc;
 }
@@ -65,7 +69,10 @@ static MountedNtfs *find_volume(void *handle)
     const uintptr_t token=(uintptr_t)handle;
     if (!token) return NULL;
     for (size_t i=0u;i<NTFS_V2_MAX_MOUNTS;++i)
-        if (mounted_sessions[i].token==token) return mounted_sessions[i].volume;
+        if (mounted_sessions[i].token==token) {
+            fs_bind_allocator(&mounted_sessions[i].volume->host);
+            return mounted_sessions[i].volume;
+        }
     return NULL;
 }
 static size_t free_session(void)
@@ -179,6 +186,7 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host,void **output,
     const size_t bytes=host->structure_bytes<sizeof(v->host)?
                        host->structure_bytes:sizeof(v->host);
     memcpy(&v->host,host,bytes);v->host.structure_bytes=(uint32_t)bytes;
+    fs_bind_allocator(&v->host);
     v->reader_host=v->host;
     v->reader_host.capabilities|=IFS_FS_HOST_READ_ONLY;
     v->reader_host.capabilities&=~(IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DISCARD);
@@ -587,6 +595,7 @@ static int native_format(const IfsFsHostRuntimeV2 *host, uint32_t variant,
     if (!enter_operation()) return IFS_FS_BUSY;
     for (size_t i=0u; i<NTFS_V2_MAX_MOUNTS; ++i)
         if (mounted_sessions[i].token) return leave_operation(IFS_FS_BUSY);
+    fs_bind_allocator(host);
     return leave_operation(ifs_ntfs_format(host,variant,label,flags));
 }
 
@@ -719,7 +728,7 @@ static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
 }
 static const IfsFsModuleApiV2 api = {
     IFS_FS_COMMON_ABI_V2, sizeof(IfsFsModuleApiV2), "ntfs",
-    IFS_FS_PROFILE_HOSTED, IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
+    (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE), IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME) | IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE), query

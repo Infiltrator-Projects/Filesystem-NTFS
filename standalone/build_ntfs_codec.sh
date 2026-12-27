@@ -28,6 +28,8 @@ mkdir -p "$build_root"
 (cd "$build_root" && CFLAGS="-O2 -fPIC" sh "$source_root/configure" \
     --disable-ntfs-3g --disable-ntfsprogs --disable-shared --enable-static \
     --with-fuse=none --disable-ldconfig --disable-nfconv)
+# A production build only needs the generated configuration header.
+if [ "${3:-ON}" = OFF ]; then exit 0; fi
 make -C "$build_root/libntfs-3g" -j2
 test -s "$archive" || {
     echo "Pinned NTFS helper PIC archive was not created" >&2

@@ -7,6 +7,9 @@
 #include "ntfs_v2_writer.h"
 #include "ntfs_native.h"
 #include <errno.h>
+extern int ifs_ntfs_errno;
+#undef errno
+#define errno ifs_ntfs_errno
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
