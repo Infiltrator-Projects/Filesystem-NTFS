@@ -222,3 +222,12 @@ char *strncpy(char *dest, const char *source, size_t n)
     if (used < n) memset(dest + used, 0, n - used);
     return dest;
 }
+
+int ffs(int value)
+{
+    unsigned bits = (unsigned)value;
+    if (!bits) return 0;
+    int index = 1;
+    while (!(bits & 1u)) { bits >>= 1; ++index; }
+    return index;
+}

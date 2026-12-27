@@ -5,6 +5,9 @@
 #pragma once
 #include <errno.h>
 #include <time.h>
+#include <stdlib.h>
+/* NTFS uses its UTF-8 path. Process locale conversion is unavailable. */
+#undef MB_CUR_MAX
 #include <stdarg.h>
 #include <stdint.h>
 #include <sys/types.h>
