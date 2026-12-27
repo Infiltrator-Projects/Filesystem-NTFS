@@ -36,6 +36,7 @@
 #define NTFS_UPCASE_TABLE_BYTES (UINT32_C(65536) * 2u)
 
 struct NtfsReadOnlyV2 {
+    int recovery_scan;
     IfsFsHostRuntimeV2 host;
     NtfsDiskGeometry geometry;
     uint8_t *mft, *upcase;
@@ -286,7 +287,12 @@ static int volume_clean(NtfsReadOnlyV2 *v)
     if(rc==IFS_FS_OK)rc=resident(attr,size,&data,&length);
     if(rc==IFS_FS_OK) {
         if(length<12u)rc=IFS_FS_CORRUPT;
-        else if(U16(data+10u)&0xc037u)rc=IFS_FS_UNSUPPORTED;
+        else if(v->recovery_scan){
+            /* A separate, internal metadata view accepts only the dirty
+             * bit, NTFS 3.1 and no other volume state. It cannot be used
+             * by the ordinary V2 reader, including the Boot path. */
+            if(U16(data+10u)!=1u||data[8u]!=3||data[9u]!=1)rc=IFS_FS_UNSUPPORTED;
+        }else if(U16(data+10u)&0xc037u)rc=IFS_FS_UNSUPPORTED;
     } else if(rc==IFS_FS_NOT_FOUND)rc=IFS_FS_CORRUPT;
     drop(v,record);
     return rc;
@@ -700,7 +706,7 @@ static int upcase_load(NtfsReadOnlyV2 *v)
     drop(v,record);
     return rc;
 }
-int ntfs_ro_open_v2(const IfsFsHostRuntimeV2 *host,
+static int open_view(const IfsFsHostRuntimeV2 *host,int recovery_scan,
                     NtfsReadOnlyV2 **output,IfsFsVolumeInfoV2 *info)
 {
     if(!output || !info || info->structure_bytes<sizeof(*info) ||
@@ -720,6 +726,7 @@ int ntfs_ro_open_v2(const IfsFsHostRuntimeV2 *host,
                     host->structure_bytes:sizeof(v->host);
     memcpy(&v->host,host,supplied);
     v->host.structure_bytes=(uint32_t)supplied;
+    v->recovery_scan=recovery_scan;
     v->geometry=g;
     v->mft=take(v,g.record_bytes);
     if(!v->mft){drop(v,v);return IFS_FS_NO_MEMORY;}
@@ -755,6 +762,10 @@ int ntfs_ro_open_v2(const IfsFsHostRuntimeV2 *host,
     *output=v;
     return IFS_FS_OK;
 }
+int ntfs_ro_open_v2(const IfsFsHostRuntimeV2 *host,NtfsReadOnlyV2 **v,IfsFsVolumeInfoV2 *info)
+{return open_view(host,0,v,info);}
+int ntfs_recovery_scan_v2(const IfsFsHostRuntimeV2 *host,NtfsReadOnlyV2 **v,IfsFsVolumeInfoV2 *info)
+{return open_view(host,1,v,info);}
 void ntfs_ro_close_v2(NtfsReadOnlyV2 *v)
 {
     if(!v)return;
@@ -1053,7 +1064,17 @@ int ntfs_ro_visit_records_v2(NtfsReadOnlyV2 *v,
         if(rc!=IFS_FS_OK)return rc;
         for(uint32_t i=0u;i<n;++i)for(unsigned j=0u;j<8u;++j) {
             uint64_t record=(offset+i)*8u+j;
-            if(record>=records || !(bits[i]&(1u<<j)))continue;
+            if(record>=records)continue;
+            if(!(bits[i]&(1u<<j))){
+                if(!v->recovery_scan)continue;
+                /* A live record omitted by a damaged MFT bitmap must
+                 * never be mistaken for unowned recoverable space. */
+                uint8_t *unused=NULL;
+                int state=record_load(v,record,&unused);
+                drop(v,unused);
+                if(state!=IFS_FS_NOT_FOUND)return IFS_FS_CORRUPT;
+                continue;
+            }
             if(v->host.cancelled && v->host.cancelled(v->host.context))
                 return IFS_FS_BUSY;
             uint8_t *fixed=NULL;
