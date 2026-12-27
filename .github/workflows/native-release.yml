@@ -126,7 +126,7 @@ jobs:
         with:
           name: native-filesystem-release
           path: dist
-      - name: Publish real NTFS Common V2 hosted and freestanding reader
+      - name: Publish the standalone NTFS Common V2 driver
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -151,8 +151,8 @@ jobs:
             (cd dist && sha256sum -- *.deb *.run)
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
-              --title "NTFS Common V2 hosted native writer $version" \
-              --notes "One standalone Common V2 NTFS driver for Boot and the operating system. Includes the existing licensed NTFS-3G codec and formatter sources. The host supplies storage, allocation and entropy. No second ELF or external NTFS runtime."
+              --title "NTFS Common V2 offline relocation and bounded recovery $version" \
+              --notes "One standalone Common V2 NTFS driver for Boot and the operating system. Reconciles proven redundant offline allocations on NTFS 3.1 with an empty log. General Windows journal replay is unsupported. Includes the existing licensed NTFS-3G codec and formatter sources. The host supplies storage, allocation and entropy. No second ELF or external NTFS runtime."
           fi
           mkdir -p "$RUNNER_TEMP/released"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/released"
