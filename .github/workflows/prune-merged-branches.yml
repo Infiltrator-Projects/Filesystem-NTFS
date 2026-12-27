@@ -46,17 +46,14 @@ jobs:
           fi
           [ -n "$PR_NUMBER" ] && [ -n "$PR_BRANCH" ] || exit 0
           [ "$PR_BRANCH" != main ] || exit 0
-          pr="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
-          if ! jq -e --arg repo "$REPOSITORY" --arg branch "$PR_BRANCH" \
-               --arg sha "$PR_HEAD_SHA" \
-               '.merged == true and .head.repo.full_name == $repo and
-                .head.ref == $branch and .head.sha == $sha' \
-               <<< "$pr" >/dev/null; then
+          pr="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --template '{{if and (eq .merged true) .head.repo}}{{printf "%s\t%s\t%s" .head.repo.full_name .head.ref .head.sha}}{{end}}')"
+          printf -v expected '%s\t%s\t%s' "$REPOSITORY" "$PR_BRANCH" "$PR_HEAD_SHA"
+          if ! [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ && -n "$PR_BRANCH" && "$pr" == "$expected" ]]; then
             echo "Not a verified merged local PR head; preserving branch"
             exit 0
           fi
           current="$(gh api "repos/$REPOSITORY/git/ref/heads/$PR_BRANCH" \
-            --jq '.object.sha' 2>/dev/null || true)"
+            --template '{{.object.sha}}' 2>/dev/null || true)"
           if [ "$current" != "$PR_HEAD_SHA" ]; then
             echo "Branch missing or changed since merge; preserving it"
             exit 0

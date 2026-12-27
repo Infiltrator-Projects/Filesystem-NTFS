@@ -139,7 +139,7 @@ jobs:
           test "$(find dist -maxdepth 1 -name '*.run' | wc -l)" -eq 1
           test -z "$(find dist -name '*.ko' -print -quit)"
           if gh release view "$tag" >/dev/null 2>&1; then
-            target="$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)"
+            target="$(gh release view "$tag" --json targetCommitish --template '{{.targetCommitish}}')"
             test "$target" = "$GITHUB_SHA" || {
               echo "Immutable $tag belongs to $target; no publication without VERSION bump"
               exit 0
