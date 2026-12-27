@@ -35,11 +35,14 @@ typedef struct {
     uint64_t record,first,clusters,reserve;
     uint32_t attribute_offset,attribute_type;
     int relocate;
+    uint16_t instance;
+    uint32_t resident_bytes;
 } NtfsV2Placement;
 typedef struct {
     NtfsV2Placement *items;
     size_t count,capacity;
     uint32_t policy;
+    int executed;
 } NtfsV2Plan;
 typedef struct {
     IfsFsHostRuntimeV2 host, reader_host;
@@ -326,7 +329,37 @@ static int planner_record(void *context,uint64_t record,const uint8_t *fixed,uin
     if(rc!=IFS_FS_OK)return rc;
     for(size_t i=0u;i<attrs.count;++i) {
         const NtfsAttribute *a=&attrs.items[i];
-        if(!a->nonresident)continue;
+        if(!a->nonresident) {
+            if(!selected || directory || a->type!=NTFS_ATTR_DATA ||
+               fixed[a->offset+9u])continue;
+            const uint32_t n=ntfs_u32(fixed,a->offset+16u);
+            const uint16_t off=ntfs_u16(fixed,a->offset+20u);
+            if(off<24u || off>a->length || n>a->length-off){rc=IFS_FS_CORRUPT;break;}
+            if(!n)continue;
+            /* A resident value can cross FILE update-sequence tails.
+             * Materialise only an unnamed, self-contained DATA attribute
+             * when relocation or a physical growth gap requires it. */
+            uint16_t usa=0,slots=0;
+            if(ntfs_disk_usa(fixed,bytes,v->media.bytes_per_sector,&usa,&slots)){
+                rc=IFS_FS_CORRUPT;break;
+            }
+            const uint32_t stride=bytes/(slots-1u);
+            const uint32_t start=a->offset+off;
+            if(!p->plan->policy && n<=stride-start%stride &&
+               stride-start%stride-n>=2u)continue;
+            if(a->flags || n>v->media.cluster_size || (uint64_t)used-a->length+88u>bytes){
+                rc=IFS_FS_UNSUPPORTED;break;
+            }
+            uint64_t destination=0u,reserve=p->plan->policy?1u:0u;
+            rc=planner_run(p,1u+reserve,&destination);
+            if(rc!=IFS_FS_OK)break;
+            bitmap_mark(p->reserved,destination);
+            if(reserve)bitmap_mark(p->reserved,destination+1u);
+            rc=planner_append(p,(NtfsV2Placement){record,destination,1u,reserve,
+                a->offset,a->type,1,ntfs_u16(fixed,a->offset+14u),n});
+            if(rc!=IFS_FS_OK)break;
+            continue;
+        }
         uint64_t count=0u,first=0u,end=0u;
         int packed=1,sparse=0;
         for(size_t j=0u;j<a->runs.count;++j) {
@@ -386,7 +419,7 @@ static int planner_record(void *context,uint64_t record,const uint8_t *fixed,uin
             for(uint64_t j=0u;j<reserve;++j)bitmap_mark(p->reserved,end+j);
         }
         rc=planner_append(p,(NtfsV2Placement){record,destination,count,reserve,
-            a->offset,a->type,!packed});
+            a->offset,a->type,!packed,ntfs_u16(fixed,a->offset+14u),0u});
         if(rc!=IFS_FS_OK)break;
     }
     ntfs_attributes_free(&attrs);return rc;
@@ -399,7 +432,6 @@ static int relocation_plan(void *handle,const char *path,uint32_t policy,void **
     if(!enter_operation())return IFS_FS_BUSY;
     MountedNtfs *v=find_volume(handle);
     if(!v)return leave_operation(IFS_FS_INVALID);
-    if(v->host.capabilities&IFS_FS_HOST_READ_ONLY)return leave_operation(IFS_FS_ACCESS);
     /* Planning itself must be write-free. A prior ordinary namespace write
      * session must first be independently committed by its caller. */
     if(v->writer || v->plan || next_plan_token==UINTPTR_MAX)return leave_operation(IFS_FS_BUSY);
@@ -455,9 +487,13 @@ static void relocation_release(void *handle,void *plan)
     (void)leave_operation(IFS_FS_OK);
 }
 
+#include "ntfs_v2_relocation.h"
+
 static const IfsFsDefragOpsV2 defrag_ops = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsDefragOpsV2),
-        IFS_FS_GROUP_DEFRAG, 0u, IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN },
+        IFS_FS_GROUP_DEFRAG, 0u, IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|
+        IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY },
+    .execute=relocation_execute,.verify=relocation_verify,
     .map = map_file,.plan=relocation_plan,.release_plan=relocation_release
 };
 
@@ -578,7 +614,8 @@ static const IfsFsFormatProfileOpsV2 format_profile_ops={
 };
 static const IfsFsVolumeOpsV2 volume_ops = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2),
-        IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_GET },
+        IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_GET | IFS_FS_VOLUME_CHECK },
+    .check=relocation_check,
     .query = ntfs_volume_query, .label=ntfs_label,
     .format = native_format
 };

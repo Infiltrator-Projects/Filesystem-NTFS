@@ -950,6 +950,11 @@ int ntfs_ro_map_v2(NtfsReadOnlyV2 *v,const char *path,uint64_t first,
         if(rc==IFS_FS_OK)rc=IFS_FS_UNSUPPORTED;
         else if(rc==IFS_FS_NOT_FOUND) {
             rc=file_data(v,record,&data,&data_bytes,&length);
+            /* A present index-only system record (e.g. $Extend/$ObjId)
+             * has no unnamed DATA stream. Path resolution already proved
+             * the record exists. A missing path still returns NOT_FOUND. */
+            if(rc==IFS_FS_NOT_FOUND)
+                rc=IFS_FS_END;
             if(rc==IFS_FS_OK) {
                 if(!data[8u])
                     rc=map_resident_v2(v,reference,record,data,data_bytes,
