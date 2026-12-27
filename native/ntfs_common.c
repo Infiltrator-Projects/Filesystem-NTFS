@@ -676,7 +676,8 @@ int ntfs_bitmap_bit(const NtfsLayout *layout,uint64_t cluster){if(cluster>=layou
 void ntfs_bitmap_set(NtfsLayout *layout,uint64_t cluster,bool used){if(cluster>=layout->bitmap_bytes*8U)return;uint8_t mask=(uint8_t)(1U<<(cluster&7U));if(used)layout->bitmap[cluster>>3U]|=mask;else layout->bitmap[cluster>>3U]&=(uint8_t)~mask;}
 int ntfs_write_bitmap(const NtfsVolume *volume,const NtfsLayout *layout,char **error){return ntfs_write_stream(volume,&layout->bitmap_runs,0,layout->bitmap,layout->bitmap_bytes,error);}
 
-int ntfs_set_volume_dirty(NtfsVolume *volume, NtfsLayout *layout, bool dirty, char **error)
+static int publish_volume_flags(NtfsVolume *volume, NtfsLayout *layout, bool dirty,
+                                bool stage_bitmap, char **error)
 {
     uint8_t *raw = NULL, *fixed = NULL, *mirror_raw = NULL, *mirror_fixed = NULL;
     int result = -1;
@@ -740,6 +741,10 @@ int ntfs_set_volume_dirty(NtfsVolume *volume, NtfsLayout *layout, bool dirty, ch
         ntfs_set_error(error, "writing NTFS mirrored volume state failed");
         goto done;
     }
+    /* Keep the dirty indication and the disjoint destination reservations
+     * in the same durability phase. No FILE record is touched before the
+     * whole reservation is synced and read back. */
+    if (stage_bitmap && ntfs_write_bitmap(volume, layout, error)) goto done;
     if (ntfs_sync_volume(volume) != 0) {
         ntfs_set_error(error, "syncing NTFS volume state failed");
         goto done;
@@ -752,3 +757,8 @@ done:
     free(mirror_fixed);
     return result;
 }
+
+int ntfs_set_volume_dirty(NtfsVolume *volume, NtfsLayout *layout, bool dirty, char **error)
+{return publish_volume_flags(volume,layout,dirty,false,error);}
+int ntfs_stage_relocation(NtfsVolume *volume, NtfsLayout *layout, char **error)
+{return publish_volume_flags(volume,layout,true,true,error);}

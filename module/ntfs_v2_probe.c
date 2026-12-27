@@ -51,7 +51,7 @@ typedef struct {
 typedef struct {
     IfsFsHostRuntimeV2 host, reader_host;
     IfsNtfsWriter *writer;
-    int fault;
+    int fault,recovery;
     NtfsVolume media;
     NtfsLayout layout;
     NtfsReadOnlyV2 *reader;
@@ -123,11 +123,12 @@ static void close_snapshot(MountedNtfs *v)
 static int open_snapshot(MountedNtfs *v)
 {
     IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
-    int rc=ntfs_ro_open_v2(&v->reader_host,&v->reader,&info);
+    int rc=v->recovery?ntfs_recovery_scan_v2(&v->reader_host,&v->reader,&info):
+        ntfs_ro_open_v2(&v->reader_host,&v->reader,&info);
     if(rc!=IFS_FS_OK)return rc;
     char *error=NULL;
     if(ntfs_open_host(&v->reader_host,&v->media,&error)!=0 ||
-       ntfs_read_layout(&v->media,false,&v->layout,&error)!=0) {
+       ntfs_read_layout(&v->media,v->recovery!=0,&v->layout,&error)!=0) {
         free(error);close_snapshot(v);return IFS_FS_CORRUPT;
     }
     free(error);
@@ -143,6 +144,7 @@ static int ensure_reader(MountedNtfs *v)
 {
     if(!v)return IFS_FS_INVALID;
     if(v->fault)return IFS_FS_IO_ERROR;
+    if(v->recovery)return IFS_FS_BUSY;
     if(v->writer) {
         int rc=ifs_ntfs_writer_close(v->writer,1);v->writer=NULL;
         if(rc!=IFS_FS_OK){v->fault=1;return rc;}
@@ -158,6 +160,7 @@ static int ensure_writer(MountedNtfs *v)
     if(!v)return IFS_FS_INVALID;
     if(v->host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     if(v->fault)return IFS_FS_IO_ERROR;
+    if(v->recovery)return IFS_FS_BUSY;
     if(v->plan)return IFS_FS_BUSY;
     if(v->writer)return IFS_FS_OK;
     int rc=ifs_ntfs_writer_open(&v->host,&v->writer);
@@ -165,6 +168,7 @@ static int ensure_writer(MountedNtfs *v)
     else if(rc==IFS_FS_IO_ERROR)v->fault=1;
     return rc;
 }
+static int admit_recovery(MountedNtfs *v);
 static int native_mount_impl(const IfsFsHostRuntimeV2 *host,void **output,
                              IfsFsVolumeInfoV2 *info)
 {
@@ -192,6 +196,7 @@ static int native_mount_impl(const IfsFsHostRuntimeV2 *host,void **output,
     v->reader_host.capabilities&=~(IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DISCARD);
     v->reader_host.write_at=NULL;v->reader_host.discard=NULL;
     int rc=open_snapshot(v);
+    if(write&&rc==IFS_FS_UNSUPPORTED)rc=admit_recovery(v);
     if(rc==IFS_FS_OK)rc=fill_volume(v,info);
     if(rc==IFS_FS_OK && write && v->media.bytes_per_sector<host->logical_sector_bytes)
         rc=IFS_FS_UNSUPPORTED;
@@ -496,11 +501,12 @@ static void relocation_release(void *handle,void *plan)
 }
 
 #include "ntfs_v2_relocation.h"
+#include "ntfs_v2_recovery.h"
 
 static const IfsFsDefragOpsV2 defrag_ops = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsDefragOpsV2),
-        IFS_FS_GROUP_DEFRAG, 0u, IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|
-        IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY },
+        IFS_FS_GROUP_DEFRAG, 0u, IFS_FS_DEFRAG_ALL },
+    .recover=relocation_recover,
     .execute=relocation_execute,.verify=relocation_verify,
     .map = map_file,.plan=relocation_plan,.release_plan=relocation_release
 };

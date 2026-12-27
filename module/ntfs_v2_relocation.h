@@ -2,7 +2,7 @@
  * Exclusive offline relocation of ordinary NTFS streams. The source
  * remains allocated through the durable MFT switch and byte comparison.
  * On any publication failure leave NTFS dirty and stop using the mount.
- * There is no private journal or claim of unattended crash recovery.
+ * Explicit recovery requires a complete on-disk ownership and copy audit.
  */
 static void put_length(uint8_t *p,uint32_t n)
 {
@@ -218,13 +218,17 @@ static int execute_impl(MountedNtfs *v,NtfsV2Plan *plan,uint64_t *moved)
     if(rc)goto done;
     if(v->host.cancelled && v->host.cancelled(v->host.context)){rc=IFS_FS_BUSY;goto done;}
     publishing=1;
-    if(ntfs_set_volume_dirty(&disk,&v->layout,true,&error)){rc=IFS_FS_IO_ERROR;goto done;}
     for(size_t i=0;i<plan->count;++i) {
         const NtfsV2Placement *e=&plan->items[i];
         if(e->relocate)for(uint64_t j=0;j<e->clusters;++j)
             ntfs_bitmap_set(&v->layout,e->first+j,true);
     }
-    rc=sync_bitmap(v,&disk,&error);
+    uint8_t *check=malloc(v->layout.bitmap_bytes);
+    if(!check){rc=IFS_FS_NO_MEMORY;goto done;}
+    if(ntfs_stage_relocation(&disk,&v->layout,&error) ||
+       ntfs_read_stream(&disk,&v->layout.bitmap_runs,0,check,v->layout.bitmap_bytes,&error) ||
+       memcmp(check,v->layout.bitmap,v->layout.bitmap_bytes))rc=IFS_FS_IO_ERROR;
+    free(check);
     for(size_t i=0;i<plan->count && !rc;++i)
         if(plan->items[i].relocate)
             rc=process_entry(v,&disk,&plan->items[i],SWITCH_RECORD,buffer,&error);

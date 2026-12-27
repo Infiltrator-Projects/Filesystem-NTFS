@@ -381,7 +381,7 @@ static int check_map(const char *path, const char *payload)
     const IfsFsCoreOpsV2 *core = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_CORE);
     const IfsFsDefragOpsV2 *ops = (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_DEFRAG);
     CHECK(image.fd >= 0 && source >= 0);
-    CHECK(core && ops && ops->header.capabilities == (IFS_FS_DEFRAG_MAP | IFS_FS_DEFRAG_PLAN | IFS_FS_DEFRAG_EXECUTE | IFS_FS_DEFRAG_VERIFY));
+    CHECK(core && ops && ops->header.capabilities == IFS_FS_DEFRAG_ALL && ops->recover);
     const IfsFsHostRuntimeV2 host = {
         .abi_version = IFS_FS_HOST_ABI_V2, .structure_bytes = sizeof(host),
         .capabilities = IFS_FS_HOST_READ_ONLY, .volume_bytes = IMAGE_BYTES,
@@ -694,7 +694,9 @@ static int check_writable(const char *path)
     CHECK(core->mount(&host,&mounted,&info)==IFS_FS_OK);
     const unsigned before_plan=image.writes;
     void *plan=NULL,*second=NULL;
-    CHECK(defrag->plan && defrag->release_plan && defrag->execute && defrag->verify && !defrag->recover);
+    CHECK(defrag->plan && defrag->release_plan && defrag->execute && defrag->verify && defrag->recover);
+    uint64_t repaired=UINT64_MAX;
+    CHECK(defrag->recover(mounted,0,&repaired)==IFS_FS_OK && !repaired && image.writes==before_plan);
     CHECK(defrag->plan(mounted,"/missing",0u,&plan)==IFS_FS_NOT_FOUND && !plan);
     CHECK(defrag->plan(mounted,"/",1u,&plan)==IFS_FS_INVALID && !plan);
     CHECK(defrag->plan(mounted,"/",0u,&plan)==IFS_FS_OK && plan);
