@@ -726,7 +726,69 @@ static int check_writable(const char *path)
     CHECK(defrag->execute(mounted,second,&relocated)==IFS_FS_ACCESS && !relocated);
     defrag->release_plan(mounted,second);
     CHECK(volume->check(mounted,0,&errors)==IFS_FS_OK && !errors);
+    CHECK(defrag->recover(mounted,0,&repaired)==IFS_FS_ACCESS&&!repaired);
     CHECK(image.writes==ro_writes);
+    CHECK(core->unmount(mounted)==IFS_FS_OK);mounted=NULL;
+    /* Take independent snapshots of the native bitmap on both sides of
+     * the reservation. A dirty mark alone must never justify recovery. */
+    NtfsVolume raw={.fd=-1};NtfsLayout before_move={0},staged={0};char *why=NULL;
+    CHECK(ntfs_open_host(&host,&raw,&why)==0);
+    CHECK(ntfs_read_layout(&raw,false,&before_move,&why)==0);
+    CHECK(ntfs_set_volume_dirty(&raw,&before_move,true,&why)==0);
+    unsigned guard=image.writes;
+    CHECK(core->mount(&host,&mounted,&info)!=IFS_FS_OK&&!mounted);
+    CHECK(image.writes==guard);
+    CHECK(ntfs_set_volume_dirty(&raw,&before_move,false,&why)==0);
+    CHECK(core->mount(&host,&mounted,&info)==IFS_FS_OK);
+    CHECK(defrag->plan(mounted,"/",10u,&plan)==IFS_FS_OK && plan);
+    image.fail_flush=image.flushes+2;
+    CHECK(defrag->execute(mounted,plan,&relocated)==IFS_FS_IO_ERROR&&!relocated);
+    image.fail_flush=0;
+    defrag->release_plan(mounted,plan);
+    CHECK(core->unmount(mounted)==IFS_FS_IO_ERROR);mounted=NULL;
+    CHECK(!fsync(image.fd));
+    CHECK(ntfs_read_layout(&raw,true,&staged,&why)==0&&staged.volume_dirty);
+    uint64_t copy_at=0,copies=0;
+    for(uint64_t b=0;b<raw.total_clusters;b++)
+        if(!ntfs_bitmap_bit(&before_move,b)&&ntfs_bitmap_bit(&staged,b)){
+            if(!copies)copy_at=b*raw.cluster_size;
+            copies++;
+        }
+    CHECK(copies>0&&copy_at);
+    guard=image.writes;
+    CHECK(core->mount(&reader,&mounted,&info)!=IFS_FS_OK&&!mounted);
+    unsigned char saved_byte=0;
+    CHECK(pread(image.fd,&saved_byte,1,(off_t)copy_at)==1);
+    unsigned char damaged_byte=(unsigned char)(saved_byte^0xa5);
+    CHECK(pwrite(image.fd,&damaged_byte,1,(off_t)copy_at)==1);
+    CHECK(core->mount(&host,&mounted,&info)!=IFS_FS_OK&&!mounted);
+    CHECK(image.writes==guard);
+    CHECK(pwrite(image.fd,&saved_byte,1,(off_t)copy_at)==1);
+    /* Simulate a non-empty native journal. It must stay untouched. */
+    uint8_t *log_raw=NULL,*log_fixed=NULL;
+    NtfsAttributeVec log_attrs={0};
+    CHECK(ntfs_read_record(&raw,&staged.mft_runs,2,&log_raw,&log_fixed,&why)==0);
+    CHECK(ntfs_parse_attributes(log_fixed,raw.record_size,&log_attrs,&why)==0);
+    uint64_t log_at=0;
+    for(size_t j=0;j<log_attrs.count;j++){
+        NtfsAttribute *s=log_attrs.items+j;
+        if(s->type==NTFS_ATTR_DATA&&s->nonresident&&s->runs.count)
+            log_at=s->runs.items[0].lcn*raw.cluster_size;
+    }
+    ntfs_attributes_free(&log_attrs);free(log_raw);free(log_fixed);
+    CHECK(log_at&&pread(image.fd,&saved_byte,1,(off_t)log_at)==1&&saved_byte==255);
+    CHECK(pwrite(image.fd,"R",1,(off_t)log_at)==1);
+    CHECK(core->mount(&host,&mounted,&info)!=IFS_FS_OK&&!mounted);
+    CHECK(image.writes==guard);
+    CHECK(pwrite(image.fd,&saved_byte,1,(off_t)log_at)==1);
+    ntfs_layout_free(&staged);ntfs_layout_free(&before_move);ntfs_close_volume(&raw);free(why);
+    CHECK(core->mount(&host,&mounted,&info)==IFS_FS_OK);
+    CHECK(core->create(mounted,"/not-during-recovery",IFS_FS_ENTRY_FILE)==IFS_FS_BUSY);
+    CHECK(defrag->plan(mounted,"/",10u,&plan)==IFS_FS_BUSY&&!plan);
+    CHECK(image.writes==guard);
+    CHECK(defrag->recover(mounted,0,&repaired)==IFS_FS_OK&&repaired==copies);
+    guard=image.writes;
+    CHECK(defrag->recover(mounted,0,&repaired)==IFS_FS_OK&&!repaired&&guard==image.writes);
     CHECK(core->unmount(mounted)==IFS_FS_OK);mounted=NULL;
     CHECK(core->mount(&host,&mounted,&info)==IFS_FS_OK);
     CHECK(defrag->plan(mounted,"/",10u,&plan)==IFS_FS_OK && plan);
