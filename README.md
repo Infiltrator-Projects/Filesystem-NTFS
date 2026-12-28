@@ -23,7 +23,7 @@ Boot geometry, master file table, allocation bitmap, attributes and runlists def
 
 ## 3. Common V2 implementation and capabilities
 
-The same standalone `NTFS.so` serves Boot and the operating system through `infiltrator_filesystem_api_v2`. It exposes probe, mount, stat, list, read, create, write, remove, truncate, query, label retrieval, format, checking, allocation and extent mapping, planning, relocation, verification and bounded recovery. Boot supplies a read-only host. Formatting supports logical sectors of 512, 1024, 2048 and 4096 bytes and labels of up to 128 UTF-16 code units. The existing formatter and namespace writer incorporate licensed NTFS-3G code. No external NTFS runtime is loaded.
+The same standalone `NTFS.so` serves Boot and the operating system through `infiltrator_filesystem_api_v2`. It exposes probe, mount, stat, list, read, create, write, remove, rename, truncate, query, label retrieval, format, checking, allocation and extent mapping, planning, relocation, verification and bounded recovery. Boot supplies a read-only host. Formatting supports logical sectors of 512, 1024, 2048 and 4096 bytes and labels of up to 128 UTF-16 code units. The existing formatter and namespace writer incorporate licensed NTFS-3G code. No external NTFS runtime is loaded.
 
 Relocation stages and verifies new copies, protects the native volume state and allocated clusters before changing FILE records, and retains old allocations until the new records are durable. Only an explicit exclusive recovery request can reconcile an interrupted reservation. Ordinary reads and writes remain blocked during recovery. The driver requires NTFS 3.1, the dirty flag alone, matching mirrored system records, an entirely empty native log, no hibernation file, and a complete allocation audit. Every surplus cluster must match a distinct live data or index cluster byte for byte. An unexplained dirty volume, a journal requiring replay, a torn record, unsupported attributes or an incomplete copy must be left for native system recovery.
 
@@ -57,3 +57,7 @@ The [engineering reference](docs/NTFS-TECHNICAL-REFERENCE.md) adds field-level o
 ### Native installation boundary
 
 The released RUN executes the revision-pinned shell packager. Compilation and packaging use `/Temporary`; no Python interpreter, profiling workload, functional test executable or test-media creation runs during installation. Native optimisation retains `-O3`, native CPU tuning and LTO; PGO is disabled because it requires execution of a training workload. CI separately qualifies the actual package and provider. The existing Python qualification tools are development-only.
+
+The offline writer supports regular-file rename, truncate and removal within the supported update profile. Release qualification exercises these operations on both installed builds with 512-byte and 4096-byte logical sectors.
+
+Rename accepts single-link regular files and refuses an existing destination. It adds a native filename and index entry and flushes before removing the original. A failure between those operations can leave two names on a dirty volume. Atomic Windows journal replay is outside this profile.

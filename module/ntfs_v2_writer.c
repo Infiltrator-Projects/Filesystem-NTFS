@@ -366,9 +366,9 @@ done:
  * before the mutating call. An unexpected failure after entry leaves the
  * volume dirty and prevents subsequent operations from hiding it.
  */
-int ifs_ntfs_writer_remove(IfsNtfsWriter *w,const char *path)
+static int remove_link(IfsNtfsWriter *w,const char *path)
 {
-    int rc=writable(w);if(rc!=IFS_FS_OK)return rc;
+    int rc;
     ntfschar name[255];u8 count=0;
     ntfs_inode *parent=NULL;
     rc=parent_inode(w,path,&parent,name,&count);
@@ -405,4 +405,57 @@ int ifs_ntfs_writer_close(IfsNtfsWriter *w,int commit)
     if(w->fault || failed || !commit){h->release(h->context,w);return IFS_FS_IO_ERROR;}
     const int rc=clear_dirty(h);
     h->release(h->context,w);return rc;
+}
+
+int ifs_ntfs_writer_remove(IfsNtfsWriter *w,const char *path)
+{
+    int rc=writable(w);
+    return rc==IFS_FS_OK?remove_link(w,path):rc;
+}
+
+/* Publish the new native FILE_NAME and directory index record before
+ * unlinking the original. Never delete the old name after a failed barrier.
+ * Interrupted updates may leave two valid names on a dirty volume. */
+int ifs_ntfs_writer_rename(IfsNtfsWriter *w,const char *path,const char *to)
+{
+    int rc=writable(w);if(rc)return rc;
+    ntfschar old_name[255],new_name[255];u8 old_len=0,new_len=0;
+    ntfs_inode *parent=NULL,*file=NULL;
+    rc=parent_inode(w,path,&parent,old_name,&old_len);if(rc)return rc;
+    u64 source=ntfs_inode_lookup_by_name(parent,old_name,old_len);
+    rc=source==(u64)-1?lookup_error():IFS_FS_OK;
+    if(close_inode(w,parent))return IFS_FS_IO_ERROR;
+    if(rc)return rc;
+    rc=parent_inode(w,to,&parent,new_name,&new_len);if(rc)return rc;
+    u64 dest=ntfs_inode_lookup_by_name(parent,new_name,new_len);
+    if(dest!=(u64)-1){
+        rc=source==dest&&!strcmp(path,to)?IFS_FS_OK:IFS_FS_EXISTS;
+        goto out;
+    }
+    if(errno!=ENOENT){rc=lookup_error();goto out;}
+    file=ntfs_inode_open(w->volume,source);
+    if(!file){rc=lookup_error();goto out;}
+    if(file->mft_no<24u||!file->mrec||
+       (le16_to_cpu(file->mrec->flags)&NTFS_RECORD_DIRECTORY)||
+       (file->flags&(FILE_ATTR_REPARSE_POINT|FILE_ATTR_READONLY))||
+       le16_to_cpu(file->mrec->link_count)!=1u){
+        rc=IFS_FS_UNSUPPORTED;goto out;
+    }
+    if(ntfs_link(file,parent,new_name,new_len)){
+        if(errno==EEXIST)rc=IFS_FS_EXISTS;
+        else {w->fault=1;rc=IFS_FS_IO_ERROR;}
+        goto out;
+    }
+    rc=close_inode(w,file);
+    if(close_inode(w,parent)||rc||w->fault||sync_dev(w->volume->dev)){
+        w->fault=1;return IFS_FS_IO_ERROR;
+    }
+    if(remove_link(w,path)||w->fault||sync_dev(w->volume->dev)){
+        w->fault=1;return IFS_FS_IO_ERROR;
+    }
+    return IFS_FS_OK;
+out:
+    if(file&&close_inode(w,file))rc=IFS_FS_IO_ERROR;
+    if(close_inode(w,parent))rc=IFS_FS_IO_ERROR;
+    return w->fault?IFS_FS_IO_ERROR:rc;
 }

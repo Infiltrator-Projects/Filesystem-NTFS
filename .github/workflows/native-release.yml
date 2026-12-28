@@ -93,6 +93,22 @@ jobs:
             LD_LIBRARY_PATH="$RUNNER_TEMP/$profile/System/Filesystems" \
               bash tests/disk-media.sh media-test/ntfs-disk-media media-test/ntfs-v2-namespace-test "$reader" media-test/ntfs-v2-format-test media-test/ntfs-native-seed-media
           done
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/Libraries
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
+          path: lifecycle-headers
+          persist-credentials: false
+      - name: Exercise persistent regular-file operations on both packaged modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -O2 -std=c11 -Wall -Wextra -Werror -Ilifecycle-headers/include tests/test_lifecycle.c -ldl -o "$RUNNER_TEMP/file-lifecycle"
+          for profile in portable installed; do
+            for sector in 512 4096; do
+              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so" ntfs "$sector"
+            done
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: native-filesystem-release
