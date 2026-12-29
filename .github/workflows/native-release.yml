@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: b30c84e3544629a14b84e9af04d61aa3161ee340
+          ref: 2ae380271b60df3b68f12fec36ec495ef4c0abb9
           path: lifecycle-headers
           persist-credentials: false
       - name: Exercise persistent regular-file operations on both packaged modules

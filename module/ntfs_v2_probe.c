@@ -2,7 +2,7 @@
  * Common V2 probing, volume accounting and offline formatting.
  * The host owns the partition lease and all raw I/O.
  */
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include <infiltratr/filesystem_module_v2.h>
 #include <stdint.h>
 #include <stdatomic.h>
