@@ -2,6 +2,7 @@
 // All destructive calls target memory owned by this test process.
 #include "encoding.hpp"
 #include <algorithm>
+#include "maintenance.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -300,7 +301,12 @@ static void run(Driver& mod,u32 s){
     REQUIRE(c->unmount(vol)!=0);d.fail_flush=0;
     REQUIRE(c->mount(&ro,&vol,&info)!=0&&!vol);OK(c->mount(&h,&vol,&info));
     REQUIRE(c->read(vol,file,0,out.data(),out.size())!=0);
+    auto interrupted=d.image;
     OK(df->recover(vol,0,&fixes));REQUIRE(fixes);
+    OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);OK(c->unmount(vol));
+    d.image=interrupted;OK(c->mount(&h,&vol,&info));
+    OK(v->repair(vol,0,&fixes));REQUIRE(fixes);
+    OK(v->repair(vol,0,&fixes));REQUIRE(!fixes);
     OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);
     OK(c->unmount(vol));REQUIRE(!d.allocated);
     d.image=clean;writes=d.io.writes;
@@ -317,6 +323,8 @@ static void run(Driver& mod,u32 s){
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
+    maintenance(driver,512,1);maintenance(driver,4096,1);
+    if(!std::strcmp(argv[2],"ufs1"))maintenance(driver,512,2);
     auto api=driver.api;
     REQUIRE(!ifs_fs_api_v2_valid(api,"other"));
     for(unsigned i=0;i<=10;i++){

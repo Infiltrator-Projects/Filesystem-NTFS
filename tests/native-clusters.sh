@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 so=$(realpath "$1")
 g++ -O2 -std=c++20 -Wall -Wextra -Werror -Iinclude -Imodule tests/native-clusters.cpp -ldl -o "$tmp/check"
+g++ -O2 -std=c++20 -Wall -Wextra -Werror -Iinclude -Imodule tests/listed.cpp -ldl -o "$tmp/listed"
 cd "$tmp"
 head -c 77767 /dev/urandom > original
 head -c 77767 /dev/urandom > second
@@ -28,4 +29,27 @@ for sector in 512 4096; do
         echo "NTFS sector $sector cluster $cluster independent exchange PASS"
         rm -- disk.img returned.img
     done
+done
+
+# Real extension records from an independent writer.
+for sector in 512 4096;do
+    truncate -s64M list.img
+    mkntfs -F -Q -s "$sector" -c 4096 list.img
+    printf main > value
+    ntfscp -f list.img value /series
+    for k in $(seq -w 0 31);do
+        printf 'native-%s' "$k" > value
+        ntfscp -f -N "side$k" list.img value /series
+    done
+    ./listed "$so" "$sector" list.img updated.img
+    test "$(ntfscat updated.img /series)" = done
+    test "$(ntfscat updated.img /adjacent)" = fresh
+    for k in $(seq -w 0 31);do
+        expected=native-$k
+        if [[ "$k" == 31 ]];then expected=edited-31;fi
+        test "$(ntfscat -n "side$k" updated.img /series)" = "$expected"
+    done
+    ntfsfix -n updated.img
+    echo "Independent named stream readback at sector $sector PASS"
+    rm -- list.img updated.img
 done

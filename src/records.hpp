@@ -83,9 +83,10 @@ struct Attr {
         return true;
     }
     template<class Visit>int runs(u64 clusters,Visit visit)const{
-        if(!remote()||r64(p+16)!=0)return unsupported;
+        if(!remote())return unsupported;
         u32 at=r16(p+32),limit=r32(p+4);
-        u64 vcn=0,lcn=0;
+        u64 vcn=r64(p+16),lcn=0;
+        if(vcn>=clusters)return corrupt;
         while(at<limit&&p[at]){
             u32 head=p[at++],width=head&15,delta=head>>4;
             if(!width||width>8||delta>8||width+delta>limit-at)return corrupt;

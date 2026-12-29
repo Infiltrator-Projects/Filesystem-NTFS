@@ -46,7 +46,7 @@
         for(u64 start=pos/unit*unit;start<stop;start+=unit){
             const u64 first=start/g.C;
             u32 live=0,covered=0;bool padding=false;
-            TRY(a.runs(g.clusters,[&](u64 v,u64 block,u64 count,bool hole){
+            TRY(file_runs(a,[&](u64 v,u64 block,u64 count,bool hole){
                 const u64 lo=max(first,v),hi=min(first+16,v+count);
                 if(lo>=hi)return ok;
                 covered+=hi-lo;

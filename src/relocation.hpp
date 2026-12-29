@@ -97,7 +97,7 @@
         Buffer owned,eligible;TRY(owned.alloc(h,bitmap.size));
         if(recoverable)TRY(eligible.alloc(h,bitmap.size));
         for(u32 i=0;i<count;i++)if(active(i)){
-            if(r64(rec(i)+32))return unsupported;
+            if(recoverable&&(listed(i)||r64(rec(i)+32)))return unsupported;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 if(!a.remote())return ok;
                 if(r16(a.p+12)&0x4000)return unsupported;
@@ -246,6 +246,7 @@
         auto movable=[](Attr a){return a.type()==stream||(a.type()==indexdata&&a.named("$I30"));};
         u32 slots=0;
         for(u32 i=27;i<count;i++)if(selected(i)){
+            if(listed(i)||r64(rec(i)+32))return unsupported;
             TRY(visit(rec(i),g.R,[&](Attr a){if(movable(a)&&a.size())++slots;return ok;}));
         }
         if(!slots)return ok;

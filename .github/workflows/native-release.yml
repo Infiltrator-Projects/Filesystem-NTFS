@@ -118,8 +118,8 @@ jobs:
           make PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
           for kind in provider native; do
-            build/exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img" links
-            build/exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img" links
+            build/exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img" lists
+            build/exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img" lists
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

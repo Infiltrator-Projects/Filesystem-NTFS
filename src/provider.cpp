@@ -187,6 +187,77 @@ static int recover(void*handle,u32 flags,u64*repaired){
     if(v.plan_id||cancelled(v.h))return busy;
     return v.dirty?v.recover(*repaired):ok;
 }
+// Repair uses only recovery states proved by the format-specific ownership
+// audit. A clean repair request checks the current disk without writing.
+static int repair(void*handle,u32 flags,u64*repairs){
+    if(!repairs)return invalid;
+    *repairs=0;if(flags)return unsupported;
+    LEASE;
+    if(readonly(v.h))return denied;
+    if(v.failed)return io;
+    if(v.plan_id||cancelled(v.h))return busy;
+    if(!v.dirty)return v.check();
+    TRY(v.recover(*repairs));
+    return v.check();
+}
+// Read every sector in this partition and verify the native metadata.
+// Neither format supplies a general content checksum for ordinary files.
+static int scrub(void*handle,u32 flags,u64*errors){
+    if(!errors)return invalid;
+    *errors=0;if(flags)return unsupported;
+    ACTIVE;
+    if(v.plan_id||cancelled(v.h))return busy;
+    int rc=v.check();
+    if(rc){if(rc==corrupt||rc==io)*errors=1;return rc;}
+    Buffer data;TRY(data.alloc(v.h,256*1024,false));
+    for(u64 pos=0;pos<v.h.volume_bytes;){
+        if(cancelled(v.h))return busy;
+        const u32 n=min(v.h.volume_bytes-pos,data.size);
+        rc=v.read(pos,data.p,n);
+        if(rc){if(rc==io||rc==corrupt)*errors=1;return rc;}
+        pos+=n;
+    }
+    return ok;
+}
+static int trim(void*handle,u64 offset,u64 length){
+    ACTIVE;
+    const auto&h=v.h;
+    if(readonly(h))return denied;
+    if(!h.discard||!(h.capabilities&IFS_FS_HOST_DISCARD))return unsupported;
+    if(!length||offset>h.volume_bytes||length>h.volume_bytes-offset)return invalid;
+    if(v.plan_id||cancelled(h))return busy;
+    const u64 unit=h.physical_sector_bytes;
+    const u64 chunk=h.maximum_transfer_bytes/unit*unit;
+    if(!chunk)return unsupported;
+    TRY(v.flush());
+    Volume snapshot(h);TRY(snapshot.open());
+    if(snapshot.dirty)return busy;
+    TRY(snapshot.prepare_writer());
+    if(snapshot.g.C!=v.g.C||snapshot.g.clusters!=v.g.clusters||
+       snapshot.g.mft!=v.g.mft||snapshot.g.mirror!=v.g.mirror||
+       snapshot.bitmap.size!=v.bitmap.size||!same(snapshot.bitmap.p,v.bitmap.p,v.bitmap.size))return corrupt;
+    // Intersect with the requested byte range, rounding inward. Never
+    // discard a partial physical sector or either end of the boot area.
+    const auto limit=min(offset+length,h.volume_bytes-h.logical_sector_bytes);
+    for(u64 pos=max(offset,8192);pos<limit;){
+        if(cancelled(h))return busy;
+        u64 end=0;
+        const auto state=snapshot.region(pos,end);
+        if(end<=pos||end>h.volume_bytes)return corrupt;
+        if(state==IFS_FS_SPACE_FREE){
+            u64 begin=align(pos,unit);
+            const auto last=min(end,limit)/unit*unit;
+            while(begin<last){
+                if(cancelled(h))return busy;
+                const u64 bytes=min(last-begin,chunk);
+                if(h.discard(h.context,begin,bytes))return io;
+                begin+=bytes;
+            }
+        }
+        pos=end;
+    }
+    return v.flush();
+}
 static int profile(Profile*p){
     if(!p||p->structure_bytes<sizeof(Profile))return invalid;
     *p=Volume::defaults;
@@ -194,8 +265,9 @@ static int profile(Profile*p){
 }
 constexpr IfsFsCoreOpsV2 core{{2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate};
 constexpr IfsFsVolumeOpsV2 volume{
-    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT},
-    query,label,set_label,sync,nullptr,check,nullptr,nullptr,nullptr,format};
+    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT|
+     IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM},
+    query,label,set_label,sync,nullptr,check,repair,scrub,trim,format};
 constexpr IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),4,0,IFS_FS_DEFRAG_ALL},map,plan,execute,verify,recover,release};
 constexpr IfsFsAllocationOpsV2 space{{2,sizeof(space),8,0,IFS_FS_ALLOCATION_MAP},allocation};
 constexpr IfsFsFormatProfileOpsV2 geometry{{2,sizeof(geometry),9,0,IFS_FS_FORMAT_PROFILE_DEFAULT},profile};

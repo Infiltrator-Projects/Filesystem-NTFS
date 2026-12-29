@@ -77,6 +77,7 @@
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement){
         if(parent!=5&&parent<27)return denied;
+        if(listed(parent))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
         TRY(keys.buf.alloc(h,min(4096,u64(count)+2)*sizeof(Key),false));
@@ -185,7 +186,7 @@
     // A fixed-length write cannot change allocation. Audit the entire runlist
     // before entering the dirty state. Data writes themselves are not atomic.
     int overwrite(u32 i,Attr data,const Change&ch,u64 when){
-        TRY(data.runs(g.clusters,[](u64,u64,u64,bool hole){return hole?unsupported:ok;}));
+        TRY(file_runs(data,[](u64,u64,u64,bool hole){return hole?unsupported:ok;}));
         if(cancelled(h))return busy;
         failed=true;TRY(set_dirty(true));
         TRY(transfer(data,ch.offset,const_cast<void*>(ch.data),ch.count,true));
@@ -193,6 +194,26 @@
             auto si=attr(rec(i),standard).value();
             w64(si+8,when);w64(si+16,when);TRY(save(i,rec(i)));
         }
+        TRY(flush());TRY(set_dirty(false));failed=false;return ok;
+    }
+    // Fixed-size writes keep list entries, instance IDs and VCNs stable.
+    // A resident stream can live in a different FILE from its timestamps.
+    int listed_write(u32 id,Attr a,const Change&ch){
+        if(!a||r16(a.p+12)||ch.op!=Edit::write||ch.offset>a.initial()||
+           ch.count>a.initial()-ch.offset)return unsupported;
+        if(!ch.count)return ok;
+        const u64 when=stamp(h);
+        if(a.remote())return overwrite(id,a,ch,when);
+        const auto actual=owner(a);
+        if(cancelled(h))return busy;
+        failed=true;TRY(set_dirty(true));
+        memcpy(a.value()+ch.offset,ch.data,ch.count);
+        if(h.realtime_ns){
+            auto si=attr(rec(id),standard).value();
+            w64(si+8,when);w64(si+16,when);
+        }
+        TRY(save(actual,rec(actual)));
+        if(actual!=id&&h.realtime_ns)TRY(save(id,rec(id)));
         TRY(flush());TRY(set_dirty(false));failed=false;return ok;
     }
     int check_destination(u32 parent,const char*name)const{
@@ -256,6 +277,10 @@
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
             if(r32(si.value()+32)&0x4401)return unsupported;
+            if(listed(i)){
+                if(r16(rec(i)+22)&2)return unsupported;
+                return listed_write(i,logical_attr(i,stream),ch);
+            }
         }
         const bool creating=ch.op==Edit::create;
         const bool directory=creating?ch.offset==dir:bool(r16(rec(i)+22)&2);

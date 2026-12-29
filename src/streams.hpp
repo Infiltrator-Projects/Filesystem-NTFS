@@ -13,7 +13,7 @@
     int stream_find(const Node&n,const StreamKey&key,Attr&found)const{
         if(n.type!=file&&n.type!=dir)return unsupported;
         found={};
-        TRY(visit(rec(n.id),g.R,[&](Attr a){
+        TRY(logical_visit(n.id,[&](Attr a){
             if(a.type()==stream&&a.p[9]&&!compare_stream(a,key)){
                 if(found)return corrupt;
                 found=a;
@@ -25,7 +25,7 @@
     int stream_name(const Node&n,u32 index,char*out,u32 cap,u32*size)const{
         if(n.type!=file&&n.type!=dir)return unsupported;
         u32 pos=0;
-        int rc=visit(rec(n.id),g.R,[&](Attr a){
+        int rc=logical_visit(n.id,[&](Attr a){
             if(a.type()!=stream||!a.p[9]||pos++!=index)return ok;
             char name[768];TRY(decode(a.p+r16(a.p+10),a.p[9],name,sizeof name));
             TRY(text(out,cap,size,name));return end;
@@ -45,6 +45,11 @@
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
+        if(listed(n.id)){
+            if(!old||remove)return unsupported;
+            TRY(prepare_writer());
+            return listed_write(n.id,old,{Edit::write,nullptr,nullptr,off,data,count});
+        }
         if(old&&((r16(old.p+12)&&!old.mapped())||(!old.mapped()&&old.initial()!=old.size())))return unsupported;
         if(old&&!remove&&!count)return ok;
         TRY(prepare_writer());
@@ -113,6 +118,7 @@
     }
     int set_meta(const Node&n,const Meta&m){
         if(n.id<27||(n.attrs&0x4400))return denied;
+        if(listed(n.id))return unsupported;
         if(!m.mask||(m.mask&~(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
              IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         const int64_t*values[]={&m.created_ns,&m.modified_ns,&m.changed_ns,&m.accessed_ns};

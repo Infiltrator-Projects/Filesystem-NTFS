@@ -46,6 +46,7 @@ struct Volume : Session {
     static int probe(const Host&h,u32&variant){
         Geometry layout;TRY(geometry(h,layout));variant=1;return ok;
     }
+#include "lists.hpp"
 #include "compression.hpp"
     int transfer(Attr a,u64 pos,void*p,u64 n,bool writing=false)const{
         if(!a||pos>a.size()||n>a.size()-pos)return corrupt;
@@ -60,7 +61,7 @@ struct Volume : Session {
         }
         auto dst=(u8*)p;
         u64 done=0;
-        TRY(a.runs(g.clusters,[&](u64 v,u64 block,u64 units,bool hole){
+        TRY(file_runs(a,[&](u64 v,u64 block,u64 units,bool hole){
             const u64 start=v*g.C,lo=max(pos,start),hi=min(pos+n,start+units*g.C);
             if(hi<=lo)return ok;
             u64 chunk=hi-lo;
@@ -85,6 +86,7 @@ struct Volume : Session {
         TRY(restore(p,g.R,"FILE"));
         if(!(r16(p+22)&1))return corrupt;
         u32 seen=0;
+        bool segmented=r64(p+32)!=0;
         return visit(p,g.R,[&](Attr a){
             // Several FILE_NAME aliases are legal. System attributes and the
             // unnamed data stream may only appear once in this record.
@@ -94,7 +96,12 @@ struct Volume : Session {
                 if(seen&mask)return corrupt;
                 seen|=mask;
             }
-            if(a.type()==attrlist)return unsupported;
+            if(a.type()==attrlist){
+                if(segmented||a.p[9]||r16(a.p+12)||!a.size()||a.size()!=a.initial()||
+                   (a.remote()&&r64(a.p+16)))return corrupt;
+                if(a.size()>256*1024)return unsupported;
+                segmented=true;
+            }
             if(a.remote()){
                 // An empty external attribute (for example $Repair) can
                 // have highest VCN -1. Require a genuinely empty runlist.
@@ -103,7 +110,9 @@ struct Volume : Session {
                        a.p[r16(a.p+32)])return corrupt;
                     return ok;
                 }
-                if(r64(a.p+24)>=g.clusters||a.size()>(r64(a.p+24)+1)*g.C)return corrupt;
+                if(r64(a.p+24)>=g.clusters)return corrupt;
+                if((!segmented||a.type()==attrlist)&&
+                   (r64(a.p+16)||a.size()>(r64(a.p+24)+1)*g.C))return corrupt;
                 return a.runs(g.clusters,[](u64,u64,u64,bool){return ok;});
             }
             return ok;
@@ -113,6 +122,8 @@ struct Volume : Session {
         TRY(geometry(h,g));
         Buffer first;TRY(first.alloc(h,g.R,false));TRY(read(g.mft*g.C,first.p,g.R));
         TRY(validate(first.p));
+        // Resolving the MFT itself requires a separate bootstrap algorithm.
+        if(attr(first.p,attrlist)||r64(first.p+32))return unsupported;
         Attr table=attr(first.p,stream),in_use=attr(first.p,bits);
         if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R||
            !in_use||in_use.size()<ceildiv(table.size()/g.R,8))return corrupt;
@@ -126,6 +137,7 @@ struct Volume : Session {
             else if(i<12)return corrupt;
         }
         if(!same(rec(0),first.p,g.R))return corrupt;
+        TRY(bind_lists());
         Attr v=attr(rec(3),volinfo),l=attr(rec(3),volname);
         if(!v||v.remote()||v.size()<12)return corrupt;
         if(l){
@@ -181,12 +193,13 @@ struct Volume : Session {
     }
     int node(u32 i,const char*name,Node&out)const{
         if(!active(i))return missing;
+        if(r64(rec(i)+32))return corrupt;
         auto p=rec(i);Attr si=attr(p,standard);
         if(!si||si.remote()||si.size()<36)return corrupt;
         out.id=i;out.attrs=r32(si.value()+32);
         out.type=(r16(p+22)&2)?dir:file;
         if(out.attrs&0x400)out.type=IFS_FS_ENTRY_LINK;
-        Attr a=attr(p,stream);out.size=a?a.size():0;
+        Attr a=logical_attr(i,stream);out.size=a?a.size():0;
         memcpy(out.name,name,len(name)+1);return ok;
     }
     // A directory is a native B-tree. Branch separator keys are entries
@@ -210,7 +223,7 @@ struct Volume : Session {
             if(flags&2)return ok;
             if(key<66||key!=66+2u*p[80]||!p[80])return corrupt;
             const u64 index_number=r64(p)&0xffffffffffffULL;
-            if(!active(index_number)||r16(rec(index_number)+16)!=r16(p+6))return corrupt;
+            if(!active(index_number)||r64(rec(index_number)+32)||r16(rec(index_number)+16)!=r16(p+6))return corrupt;
             TRY(fn(u32(index_number),p+16));
             pos+=n;
         }
@@ -218,10 +231,10 @@ struct Volume : Session {
     }
     template<class Fn>int entries(u32 index,Fn fn)const{
         if(!active(index)||!(r16(rec(index)+22)&2))return invalid;
-        Attr root=attr(rec(index),rootkey,"$I30");if(!root||root.remote()||root.size()<32)return corrupt;
+        Attr root=logical_attr(index,rootkey,"$I30");if(!root||root.remote()||root.size()<32)return corrupt;
         auto p=root.value();const u32 b=r32(p+8);
         if(r32(p)!=filename||!power(b)||b<512||b>65536)return corrupt;
-        auto a=attr(rec(index),indexdata,"$I30");u32 left=65536;
+        auto a=logical_attr(index,indexdata,"$I30");u32 left=65536;
         return walk(p+16,root.size()-16,a,b,0,left,fn);
     }
     int lookup(u32 parent,const char*name,u32&found)const{
@@ -261,7 +274,7 @@ struct Volume : Session {
         return status==end?ok:status?status:end;
     }
     int data(const Node&n,u64 at,void*p,u32 size)const{
-        return transfer(attr(rec(n.id),stream),at,p,size);
+        return transfer(logical_attr(n.id,stream),at,p,size);
     }
     int physical(u64 offset,u64&address)const{
         bool found=false;
@@ -273,11 +286,11 @@ struct Volume : Session {
     }
     int map(const Node&n,Page&page)const{
         if(n.type!=file)return unsupported;
-        const u8*r=rec(n.id);Attr a=attr(rec(n.id),stream);
+        Attr a=logical_attr(n.id,stream);
         if(!a)return missing;
         if(r16(a.p+12)&0x4001)return unsupported;
         if(a.remote()){
-            return a.runs(g.clusters,[&](u64 v,u64 l,u64 blocks,bool hole){
+            return file_runs(a,[&](u64 v,u64 l,u64 blocks,bool hole){
                 const u64 begin=v*g.C,stop=min(a.size(),begin+blocks*g.C);
                 if(stop<=begin)return ok;
                 if(!hole&&begin<a.initial()){
@@ -289,12 +302,13 @@ struct Volume : Session {
                 return ok;
             });
         }
+        const u32 id=owner(a);const u8*r=rec(id);
         // The last two bytes of a 512-byte stride live in the USA on disk.
         for(u32 i=0;i<a.size();){
             const u32 off=u32(a.value()-r)+i,slot=off%512;
             const u32 pos=slot<510?off:r16(r+4)+2*(off/512+1)+slot-510;
             const u32 take=min(a.size()-i,min((slot<510?510:512)-slot,g.C-pos%g.C));
-            u64 at=0;TRY(physical(n.id*g.R+pos,at));page.add(i,at,take);i+=take;
+            u64 at=0;TRY(physical(u64(id)*g.R+pos,at));page.add(i,at,take);i+=take;
         }
         return ok;
     }

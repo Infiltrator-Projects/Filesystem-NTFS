@@ -68,6 +68,17 @@ foreach ($kind in 'native','provider') {
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
         if ($VerifyReturn) {
+            $series = "$drive\series"
+            if ([IO.File]::ReadAllText($series) -cne 'done' -or
+                [IO.File]::ReadAllText("$drive\adjacent") -cne 'fresh') { throw 'Listed file edit failed' }
+            for ($j = 0; $j -lt 32; ++$j) {
+                $key = 'side{0:D2}' -f $j
+                $expected = if ($j -eq 31) { 'edited-31' } else { 'native-{0:D2}' -f $j }
+                if ([IO.File]::ReadAllText($series + ':' + $key) -cne $expected) {
+                    throw "Attribute list mismatch on $key"
+                }
+            }
+            Write-Output "Windows verified 32 named streams on $kind"
             $third = "$drive\lab\third"
             $final = "$drive\lab\final"
             if ([IO.File]::Exists($source) -or [IO.File]::Exists($aliasPath) -or
@@ -126,6 +137,11 @@ foreach ($kind in 'native','provider') {
             if ([IO.File]::ReadAllText($aliasPath) -cne 'source') { throw 'Missing link' }
             [IO.File]::WriteAllText($aliasPath,'native')
             if ([IO.File]::ReadAllText($source) -cne 'native') { throw 'Windows link write failed' }
+            $series = "$drive\series"
+            [IO.File]::WriteAllText($series,'main')
+            for ($j = 0; $j -lt 32; ++$j) {
+                [IO.File]::WriteAllText($series + (':side{0:D2}' -f $j),('native-{0:D2}' -f $j))
+            }
             [IO.File]::WriteAllText($path,'windows!')
             [IO.File]::WriteAllText($stream,'reply')
             [IO.File]::WriteAllBytes($sparse,$ascii.GetBytes('head'))
