@@ -99,8 +99,8 @@
         Builder b(t.record(t.n-1),g.R,parent,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
             if(a.named("$I30")&&(a.type()==rootkey||a.type()==indexdata||a.type()==bits))return retire(a,t.retired.p);
-            if(a.type()>rootkey)return unsupported;
-            return b.copy(a);
+            if(a.type()>=rootkey&&a.type()<=bits)return unsupported;
+            return a.type()>bits?ok:b.copy(a);
         }));
         Buffer pages;u32 blocks;
         TRY(index(b,keys,pages,blocks,parent==5));
@@ -109,7 +109,11 @@
             TRY(index_extents(b,at,blocks));
             TRY(write(u64(at)*g.C,pages.p,pages.size));TRY(verify(u64(at)*g.C,pages.p,pages.size));
         }
-        return ok;
+        // Native Windows roots can carry a $TXF_DATA utility stream
+        // after $I30. Keep later attributes in their original sort order.
+        return visit(old,g.R,[&](Attr a){
+            return a.type()>bits?b.copy(a):ok;
+        });
     }
 #include "pack.hpp"
     // Preserve complete prefix runs. Replace the modified suffix in free
