@@ -144,8 +144,49 @@ jobs:
         shell: pwsh
         run: ./tests/windows-vhd.ps1 -VerifyReturn
 
+  signed-boot:
+    name: Signed UEFI boot on ${{ matrix.sector }}-byte sectors
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sector: [512, 4096]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: Infiltrator-Projects/Boot
+          ref: 81c8f77bf41bf36a36dcf314245d27d1740d4639
+          path: .boot
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: Infiltrator-Projects/Libraries
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
+          path: .boot-common
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ntfs-common-v2-release
+          path: .candidate
+      - name: Prepare QEMU and the signed boot tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends build-essential gnu-efi binutils qemu-system-x86 dosfstools mtools gdisk efitools sbsigntool openssl busybox-static cpio
+      - name: Verify the portable DEB with a signed test payload and distribution kernel
+        env:
+          BOOT_V2_SECTOR: ${{ matrix.sector }}
+        run: bash tests/uefi.sh .boot .boot-common/include .candidate
+
   publish:
-    needs: [qualify, recheck]
+    needs: [qualify, recheck, signed-boot]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 40

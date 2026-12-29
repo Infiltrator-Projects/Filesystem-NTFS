@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.50
+## C++20 Common V2 provider 1.0.51
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -93,11 +93,17 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.50-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.51-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.
 
+## Signed UEFI boot tests
+
+The release workflow extracts this revision's portable DEB and tests its single driver with the [pinned BOOT loader](https://github.com/Infiltrator-Projects/Boot/tree/81c8f77bf41bf36a36dcf314245d27d1740d4639). Each job uses a fresh QEMU guest and disposable OVMF variables. The test creates a filesystem, writes a signed EFI payload, boots it and requires successful exit from Boot Services. A second boot loads a distribution kernel and RAM disk from the filesystem and checks the kernel release and early userspace result. Both tests verify Common V2 selection and compare the data volume byte for byte afterwards.
+
+The matrix covers 512 and 4096-byte logical sectors. Check the two signed boot jobs for the exact commit. These tests do not mount the volume as the kernel's root filesystem. They do not install packages or enrol keys on a user's computer.
+
 ## Qualification still required
 
-Use disposable images only. The Windows job attaches temporary fixed virtual disks, reads and modifies the provider's data, creates another volume with the Windows formatter and runs CHKDSK. Windows and the provider create hard links on separate images. Both Linux builds rename, write and remove individual names and edit the returned files, named stream, compressed data and sparse file. Windows writes through one surviving name and checks the other. The sparse test rewrites across a cluster boundary, shrinks and extends the file, and checks that discarded data remains zero. Both the compressed and sparse tests request a growth gap, verify the relocated data and check that another compaction moves no further bytes. They also check rejection of altered checkpoints and compare the log before and after edits. Windows also creates a file with 32 named streams. The driver edits the main stream and the last named stream, then Windows checks all 32. Windows reads back the portable edits, verifies both driver-created storage modes, appends data to a compressed named stream and runs CHKDSK again. Check the workflow result for the specific revision. A live or dirty Windows log remains outside the write profile. The hosted ELF test uses Boot's Common V2 loader. An actual UEFI boot, kernel loading, root mounting, native repair, genuine power interruption and the full range of variants remain unverified.
+Use disposable images only. The Windows job attaches temporary fixed virtual disks, reads and modifies the provider's data, creates another volume with the Windows formatter and runs CHKDSK. Windows and the provider create hard links on separate images. Both Linux builds rename, write and remove individual names and edit the returned files, named stream, compressed data and sparse file. Windows writes through one surviving name and checks the other. The sparse test rewrites across a cluster boundary, shrinks and extends the file, and checks that discarded data remains zero. Both the compressed and sparse tests request a growth gap, verify the relocated data and check that another compaction moves no further bytes. They also check rejection of altered checkpoints and compare the log before and after edits. Windows also creates a file with 32 named streams. The driver edits the main stream and the last named stream, then Windows checks all 32. Windows reads back the portable edits, verifies both driver-created storage modes, appends data to a compressed named stream and runs CHKDSK again. Check the workflow result for the specific revision. A live or dirty Windows log remains outside the write profile. The hosted ELF test uses Boot's Common V2 loader. Physical firmware boot, kernel root mounting, full native repair, genuine power interruption and the full range of variants remain unverified.
