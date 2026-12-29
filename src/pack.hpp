@@ -46,6 +46,27 @@
             list[count++]={at,n};return ok;
         }
     };
+    // Conversion is a full read of the logical stream. Only complete
+    // zero clusters become holes, including a zero-padded final cluster.
+    int make_sparse(EditSet&t,Builder&b,Attr old,const char*name){
+        Buffer buf;TRY(buf.alloc(h,g.C,false));
+        Spans spans;TRY(spans.init(h));
+        u64 next=1;
+        for(u64 start=0;start<old.size();start+=g.C){
+            if(cancelled(h))return busy;
+            memset(buf.p,0,g.C);
+            TRY(transfer(old,start,buf.p,min(g.C,old.size()-start)));
+            u32 j=0;while(j<g.C&&!buf.p[j])++j;
+            if(j==g.C){TRY(spans.append(0,1));continue;}
+            while(next<g.clusters&&bit(t.map.p,next))++next;
+            if(next>=g.clusters)return full;
+            const auto lcn=next++;mark(t.map.p,lcn,true);
+            TRY(write(lcn*g.C,buf.p,g.C));TRY(verify(lcn*g.C,buf.p,g.C));
+            TRY(spans.append(lcn,1));
+        }
+        TRY(retire(old,t.retired.p));
+        return b.remote(stream,old.size(),g.C,spans.list,spans.count,name,false,0x8000);
+    }
     // Retain unchanged initialized clusters and build a fresh run for
     // each changed range. Never promote stale uninitialized bytes to data.
     int sparse_payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,const char*name){
@@ -107,8 +128,7 @@
     // Re-encode the stream in native units, staging all new clusters
     // before replacing the FILE record. Sparse suffixes consume no LCNs.
     int compressed_payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,const char*name){
-        if(g.C>4096||!old||r16(old.p+12)!=1||
-           (old.remote()&&r16(old.p+34)!=4))return unsupported;
+        if(g.C>4096)return unsupported;
         const u32 unit=16*g.C;
         if(ceildiv(bytes,unit)*16>g.clusters)return full;
         Buffer plain,packed,last;
@@ -117,7 +137,7 @@
         for(u64 start=0;start<bytes;start+=unit){
             if(cancelled(h))return busy;
             memset(plain.p,0,unit);
-            const auto end=min(start+unit,bytes),keep=min(old.size(),end);
+            const auto end=min(start+unit,bytes),keep=old?min(old.size(),end):0;
             if(keep>start)TRY(transfer(old,start,plain.p,keep-start));
             const u64 lo=max(start,ch.offset),hi=min(end,ch.offset+ch.count);
             if(lo<hi)memcpy(plain.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);

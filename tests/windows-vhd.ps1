@@ -76,6 +76,23 @@ foreach ($kind in 'native','provider') {
             [IO.File]::WriteAllText($third,'shared')
             if ([IO.File]::ReadAllText($final) -cne 'shared') { throw 'Names do not share a record' }
             Write-Output "Windows verified hard links on $kind"
+            $encoded = "$drive\encoded"
+            $holes = "$drive\holes"
+            $side = $encoded + ':side'
+            $sideData = ('a' * 131072).Remove(65534,4).Insert(65534,'abcd')
+            if (!([IO.File]::GetAttributes($encoded) -band [IO.FileAttributes]::Compressed) -or
+                [IO.File]::ReadAllText($encoded) -cne ('abcd1234' * 24576) -or
+                [IO.File]::ReadAllText($side) -cne $sideData) { throw 'New compression or stream failed' }
+            $zeros = [byte[]]::new(327680)
+            $ascii.GetBytes('left').CopyTo($zeros,0)
+            $ascii.GetBytes('right').CopyTo($zeros,327675)
+            if (!([IO.File]::GetAttributes($holes) -band [IO.FileAttributes]::SparseFile) -or
+                ![System.Linq.Enumerable]::SequenceEqual[byte]($zeros,[IO.File]::ReadAllBytes($holes))) {
+                throw 'New sparse file or gap failed'
+            }
+            [IO.File]::AppendAllText($side,'end')
+            if ([IO.File]::ReadAllText($side) -cne ($sideData+'end')) { throw 'Named stream append failed' }
+            Write-Output "Windows verified driver-created compressed and sparse files on $kind"
             $want = [byte[]]::new(458752)
             $ascii.GetBytes('head').CopyTo($want,0)
             $ascii.GetBytes('abcd').CopyTo($want,131070)

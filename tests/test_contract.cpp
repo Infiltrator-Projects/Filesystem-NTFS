@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // All destructive calls target memory owned by this test process.
-#include "host.hpp"
+#include "encoding.hpp"
 #include <algorithm>
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
@@ -147,6 +147,7 @@ static void run(Driver& mod,u32 s){
         REQUIRE(streams&&meta&&streams->header.capabilities==IFS_FS_STREAM_ALL);
         char stream[64]{};u32 got=0;
         REQUIRE((meta->header.capabilities&IFS_FS_META_HARDLINK)&&meta->hardlink);
+        exercise_encoding(mod,vol,false);
         OK(c->create(vol,"/original",IFS_FS_ENTRY_FILE));
         OK(c->write(vol,"/original",0,"orig",4));
         for(auto dir:{"/one","/two","/three"})OK(c->create(vol,dir,IFS_FS_ENTRY_DIRECTORY));

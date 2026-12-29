@@ -41,16 +41,16 @@
         *got=size;return ok;
     }
     int stream_edit(const Node&n,const char*name,u64 off,const void*data,u32 count,bool remove){
-        if(n.id<27||n.attrs&0x4c01||r64(rec(n.id)+32))return denied;
+        if(n.id<27||n.attrs&0x4401||r64(rec(n.id)+32))return denied;
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
-        if(old&&(r16(old.p+12)||old.initial()!=old.size()))return unsupported;
+        if(old&&((r16(old.p+12)&&!old.mapped())||(!old.mapped()&&old.initial()!=old.size())))return unsupported;
         if(old&&!remove&&!count)return ok;
         TRY(prepare_writer());
         auto p=rec(n.id);auto when=stamp(h);
         Change change{Edit::write,nullptr,nullptr,off,data,count};
-        if(!remove&&old&&old.remote()&&off+count<=old.size())
+        if(!remove&&old&&old.remote()&&!old.mapped()&&off+count<=old.size())
             return overwrite(n.id,old,change,when);
         EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,n.id));
         Builder b(t.record(0),g.R,n.id,r16(p+16),r16(p+22),r16(p+18));
@@ -60,7 +60,8 @@
             if(remove)return retire(old,t.retired.p);
             char original[768];
             if(old)TRY(decode(old.p+r16(old.p+10),old.p[9],original,sizeof original));
-            return payload(t,b,old,max(old?old.size():0,off+count),change,old?original:name,remaining);
+            const int encoding=!old&&(n.attrs&0x800)?1:-1;
+            return payload(t,b,old,max(old?old.size():0,off+count),change,old?original:name,remaining,encoding);
         };
         TRY(visit(p,g.R,[&](Attr a){
             const u32 remaining=r32(p+24)-8-(a.p-p);
@@ -111,18 +112,60 @@
         return ok;
     }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id<27||n.attrs&0x4c01)return denied;
+        if(n.id<27||(n.attrs&0x4400))return denied;
         if(!m.mask||(m.mask&~(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
-                              IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED)))return unsupported;
+             IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         const int64_t*values[]={&m.created_ns,&m.modified_ns,&m.changed_ns,&m.accessed_ns};
+        for(u32 i=0;i<4;i++)if((m.mask&time_masks[i])&&*values[i]%100)return invalid;
         auto p=rec(n.id);
-        Buffer image;TRY(image.alloc(h,g.R,false));memcpy(image.p,p,g.R);
-        auto si=attr(image.p,standard).value();
-        for(u32 i=0;i<4;i++)if(m.mask&time_masks[i]){
-            if(*values[i]%100)return invalid;
-            w64(si+8*i,epoch+*values[i]/100);
-        }
-        TRY(prepare_writer());if(cancelled(h))return busy;
-        failed=true;TRY(set_dirty(true));TRY(save(n.id,image.p));TRY(flush());
-        TRY(set_dirty(false));failed=false;return ok;
+        const u32 flags=(m.mask&IFS_FS_METADATA_ATTRIBUTES)?m.attributes:n.attrs;
+        const u32 delta=flags^n.attrs;
+        // Read-only, hidden, system, archive, sparse, compressed and
+        // not-content-indexed. All other native bits are preserved.
+        if(delta&~0x2a27u)return unsupported;
+        if((n.attrs&1)&&(delta!=1||m.mask!=IFS_FS_METADATA_ATTRIBUTES))return denied;
+        if((delta&0xa00)&&n.type!=file)return unsupported;
+        if((flags&0xa00)==0xa00)return invalid;
+        if((delta&flags&0x800)&&g.C>4096)return unsupported;
+        if(!delta&&m.mask==IFS_FS_METADATA_ATTRIBUTES)return ok;
+        const u32 links=r16(p+18);
+        if(!links||links>g.R/88||r64(p+32))return unsupported;
+        TRY(prepare_writer());
+        EditSet t;TRY(t.prepare(*this,links+1));TRY(t.add(*this,n.id));
+        Builder b(t.record(0),g.R,n.id,r16(p+16),r16(p+22),links);
+        // Compression belongs to the file and applies to all its DATA
+        // streams. Sparseness can belong to one stream independently.
+        const Change preserve{Edit::write,nullptr,nullptr,0,nullptr,0};
+        TRY(visit(p,g.R,[&](Attr a){
+            if(a.type()!=stream||!(delta&0xa00))return b.copy(a);
+            const bool primary=!a.p[9];
+            int encoding=(flags&0x800)?1:((flags&0x200)&&primary)?0x8000:0;
+            if(!primary&&a.sparse()&&(flags&0x200))encoding=0x8000;
+            if(r16(a.p+12)==encoding)return b.copy(a);
+            char name[768]{};
+            if(!primary)TRY(decode(a.p+r16(a.p+10),a.p[9],name,sizeof name));
+            const u32 tail=r32(p+24)-8-((a.p-p)+r32(a.p+4));
+            return payload(t,b,a,a.size(),preserve,name,tail,encoding);
+        }));
+        auto si=attr(b.r,standard).value();
+        w32(si+32,flags);
+        for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(si+8*i,epoch+*values[i]/100);
+        Attr main=attr(b.r,stream);
+        if(n.type==file&&!main)return corrupt;
+        u32 names=0;
+        TRY(visit(b.r,g.R,[&](Attr a){
+            if(a.type()!=filename)return ok;
+            if(!valid_name(a))return corrupt;
+            auto fn=a.value();++names;
+            for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(fn+8+8*i,r64(si+8*i));
+            w32(fn+56,(r32(fn+56)&~delta)|(flags&delta));
+            if(delta&0xa00){
+                w64(fn+40,main.remote()?r64(main.p+(main.mapped()?64:40)):align(main.size(),8));
+                w64(fn+48,main.size());
+            }
+            return ok;
+        }));
+        if(names!=links)return corrupt;
+        TRY(refresh_names(t,n.id,b.r));
+        return commit(t);
     }

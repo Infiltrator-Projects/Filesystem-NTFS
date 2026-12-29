@@ -119,10 +119,18 @@
     // Preserve complete prefix runs. Replace the modified suffix in free
     // clusters, including explicit zeroes on extension and in tail slack.
     int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,
-                const char*name="",u32 trailing=0){
+                const char*name="",u32 trailing=0,int encoding=-1){
         if(bytes>h.volume_bytes)return invalid;
-        if(old&&old.sparse())return sparse_payload(t,b,old,bytes,ch,name);
-        if(old&&r16(old.p+12)==1)return compressed_payload(t,b,old,bytes,ch,name);
+        if(old&&r16(old.p+12)&&!old.mapped())return unsupported;
+        if(encoding<0)encoding=old?r16(old.p+12):0;
+        if(encoding==0x8000){
+            if(!old)return unsupported;
+            if(old.sparse())return sparse_payload(t,b,old,bytes,ch,name);
+            if(bytes!=old.size()||ch.count)return invalid;
+            return make_sparse(t,b,old,name);
+        }
+        if(encoding==1)return compressed_payload(t,b,old,bytes,ch,name);
+        if(encoding)return unsupported;
         const u64 keep=old?min(old.size(),bytes):0;
         Buffer buf;TRY(buf.alloc(h,max(g.C,g.R)));
         auto fill=[&](u64 off,u32 n){
@@ -137,7 +145,7 @@
             TRY(fill(0,bytes));TRY(retire(old,t.retired.p));return b.local(stream,buf.p,bytes,name);
         }
         if(!bytes)return full;
-        const u64 prefix=old&&old.remote()?min(ch.offset,keep)/g.C:0;
+        const u64 prefix=old&&old.remote()&&!old.mapped()?min(ch.offset,keep)/g.C:0;
         Buffer storage;TRY(storage.alloc(h,2048*sizeof(Run)));auto runs=(Run*)storage.p;
         u32 num=0;
         auto append=[&](u64 at,u64 blocks){
@@ -146,8 +154,8 @@
             else {if(num>=2048)return full;runs[num++]={at,blocks};}
             return ok;
         };
-        if(old&&old.remote()){
-            if(old.initial()!=old.size()||r16(old.p+12))return unsupported;
+        if(prefix){
+            if(old.initial()!=old.size())return unsupported;
             TRY(old.runs(g.clusters,[&](u64 v,u64 l,u64 blocks,bool hole){
                 if(hole)return unsupported;
                 return v<prefix?append(l,min(blocks,prefix-v)):ok;

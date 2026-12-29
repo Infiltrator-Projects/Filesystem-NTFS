@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test-only, single 128 MiB partition exchanged with the Windows job.
 #include "sparse.hpp"
+#include "encoding.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
@@ -76,6 +77,7 @@ int main(int argc,char**argv){
                 OK(c->rename(v,"/lab/source","/lab/final"));
                 OK(c->write(v,"/lab/third",0,"provider",8));
                 OK(c->remove(v,"/alias"));
+                exercise_encoding(driver,v,true);
                 OK(c->read(v,"/lab/final",0,buf,8));REQUIRE(!std::memcmp(buf,"provider",8));
             }
             REQUIRE(sparse||!std::strcmp(argv[5],"compressed"));
