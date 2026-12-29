@@ -102,7 +102,7 @@
                 if(!a.remote())return ok;
                 if(r16(a.p+12)&0x4000)return unsupported;
                 if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
-                const bool can_move=i>=27&&!r16(a.p+12)&&
+                const bool can_move=i>=27&&(!r16(a.p+12)||a.mapped())&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
                 return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
@@ -197,6 +197,19 @@
     }
     Buffer jobs,placement;u32 pending=0,changed=0;
     void clear_plan(){jobs.reset();placement.reset();pending=changed=0;}
+    // Preserve the VCN ranges of sparse holes and compressed unit tails.
+    // Only the stored clusters consume a destination LCN. No dictionary
+    // is changed and interleaved raw, compressed and empty units survive.
+    int relocate_packed(Builder&b,Attr a,const Move&m,const char*name)const{
+        Spans spans;TRY(spans.init(h));u32 next=m.at;
+        TRY(a.runs(g.clusters,[&](u64,u64,u64 length,bool hole){
+            TRY(spans.append(hole?0:next,length));
+            if(!hole)next+=length;
+            return ok;
+        }));
+        if(next!=m.at+m.n)return corrupt;
+        return b.remote(stream,a.size(),g.C,spans.list,spans.count,name,false,r16(a.p+12),r16(a.p+34));
+    }
     // Rebuild each record once even when several streams move together.
     // Building a full preview during planning prevents an overfull FILE
     // record from being discovered after staging the replacement clusters.
@@ -212,6 +225,7 @@
             const auto&m=list[cursor++];
             char name[768]{};
             if(a.p[9])TRY(decode(a.p+r16(a.p+10),a.p[9],name,sizeof name));
+            if(a.mapped())return relocate_packed(b,a,m,name);
             TRY(b.extent(a.type(),a.size(),g.C,m.at,name));
             if(a.type()==stream&&!a.p[9]&&!a.remote()){
                 auto fn=attr(b.r,filename);
@@ -245,12 +259,32 @@
             TRY(visit(rec(i),g.R,[&](Attr a){
                 Move m{i,ordinal++};
                 if(!movable(a)||!a.size())return ok;
-                if(r16(a.p+12)||a.initial()!=a.size())return unsupported;
+                const bool compressed=r16(a.p+12)==1;
+                if((r16(a.p+12)&&!a.mapped())||a.initial()!=a.size())return unsupported;
                 const bool index=a.type()==indexdata;
                 if(a.size()>g.bytes)return corrupt;
                 m.n=ceildiv(a.size(),g.C);
                 m.gap=policy&&!index?ceildiv(m.n,10):0;
-                if(a.remote()){
+                if(a.mapped()){
+                    if(index||!a.remote()||r16(a.p+32)<72||
+                       (compressed&&(g.C>4096||r16(a.p+34)!=4))||
+                       (!compressed&&r16(a.p+34)&&r16(a.p+34)!=4))return unsupported;
+                    const u64 virtual_size=(r64(a.p+24)+1)*g.C;
+                    if(r64(a.p+40)!=virtual_size||
+                       (compressed&&virtual_size!=align(a.size(),16*g.C)))return unsupported;
+                    u32 next=0,live=0;
+                    bool gap=false,fragmented=false;
+                    TRY(a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
+                        if(hole){gap=true;return ok;}
+                        if(compressed&&gap&&v%16)return corrupt;
+                        if(next&&l!=next)fragmented=true;
+                        gap=false;next=l+n;live+=n;
+                        return ok;
+                    }));
+                    if(u64(live)*g.C!=r64(a.p+64))return corrupt;
+                    if(!live||(!m.gap&&!fragmented))return ok;
+                    m.n=live;
+                }else if(a.remote()){
                     if(r64(a.p+40)!=align(a.size(),g.C))return unsupported;
                     u32 runs=0;
                     TRY(a.runs(g.clusters,[&](u64,u64,u64,bool hole){++runs;return hole?unsupported:ok;}));
@@ -293,11 +327,13 @@
                 mark(reserved.p,m.at,true);mark(final.p,m.at,true);
                 bytes+=a.size();continue;
             }
-            TRY(a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
-                if(hole||v+n>m.n)return unsupported;
+            u32 physical=0;
+            TRY(a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+                if(hole)return a.mapped()?ok:unsupported;
+                if(physical+n>m.n)return corrupt;
                 for(u64 k=0;k<n;){
                     if(cancelled(h))return busy;
-                    const u64 dst=m.at+v+k;
+                    const u64 dst=m.at+physical+k;
                     const u32 blocks=min(n-k,batch/g.C),length=blocks*g.C;
                     for(u32 q=0;q<blocks;q++)if(bit(reserved.p,dst+q))return corrupt;
                     TRY(read((l+k)*g.C,data.p,length));
@@ -310,8 +346,9 @@
                     }
                     k+=blocks;
                 }
-                return ok;
+                physical+=n;return ok;
             }));
+            if(physical!=m.n)return corrupt;
             bytes+=a.size();
         }
         TRY(flush());if(cancelled(h))return busy;
@@ -328,9 +365,13 @@
         TRY(check());
         for(u32 j=0;j<pending;j++){
             auto&m=((Move*)jobs.p)[j];auto a=payload_for(m);if(!a||!a.remote())return corrupt;
-            TRY(a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
-                return v||hole||l!=m.at||n!=m.n?corrupt:ok;
+            u32 physical=0;
+            TRY(a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+                if(hole)return a.mapped()?ok:corrupt;
+                if(l!=m.at+physical||physical+n>m.n)return corrupt;
+                physical+=n;return ok;
             }));
+            if(physical!=m.n)return corrupt;
             for(u32 k=0;k<m.gap;k++)if(bit(bitmap.p,m.at+m.n+k))return corrupt;
         }
         return ok;

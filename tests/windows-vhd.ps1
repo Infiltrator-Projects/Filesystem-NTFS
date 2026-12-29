@@ -62,8 +62,18 @@ foreach ($kind in 'native','provider') {
         $path = "$drive\lab\proof.bin"
         $stream = "$path`:test"
         $packed = "$drive\lab\packed"
+        $sparse = "$drive\lab\sparse"
+        $ascii = [Text.Encoding]::ASCII
         $pattern = 'abcdefgh' * 24576
         if ($VerifyReturn) {
+            $want = [byte[]]::new(458752)
+            $ascii.GetBytes('head').CopyTo($want,0)
+            $ascii.GetBytes('abcd').CopyTo($want,131070)
+            $ascii.GetBytes('last').CopyTo($want,458748)
+            if (![System.Linq.Enumerable]::SequenceEqual[byte]($want,[IO.File]::ReadAllBytes($sparse)) -or
+                !([IO.File]::GetAttributes($sparse) -band [IO.FileAttributes]::SparseFile)) {
+                throw 'Sparse data or attribute mismatch'
+            }
             $expected = $pattern.Remove(65532,9).Insert(65532,'boundary!')
             if ([IO.File]::ReadAllText($packed) -cne $expected -or
                 !([IO.File]::GetAttributes($packed) -band [IO.FileAttributes]::Compressed)) {
@@ -84,6 +94,15 @@ foreach ($kind in 'native','provider') {
             }
             [IO.File]::WriteAllText($path,'windows!')
             [IO.File]::WriteAllText($stream,'reply')
+            [IO.File]::WriteAllBytes($sparse,$ascii.GetBytes('head'))
+            fsutil.exe sparse setflag $sparse
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to mark test file sparse' }
+            $file = [IO.File]::Open($sparse,'Open','Write','None')
+            try {
+                $file.Position = 327676
+                $file.Write($ascii.GetBytes('tail'),0,4)
+                $file.Flush($true)
+            } finally { $file.Dispose() }
             [IO.File]::WriteAllText($packed,$pattern)
             compact.exe /C /F /Q $packed
             if ($LASTEXITCODE -ne 0 -or !([IO.File]::GetAttributes($packed) -band [IO.FileAttributes]::Compressed)) {

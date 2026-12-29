@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Test-only, single 128 MiB partition exchanged with the Windows job.
-#include "host.hpp"
+#include "sparse.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
@@ -63,7 +63,9 @@ int main(int argc,char**argv){
         OK(c->write(v,path,0,"updated!",8));
         OK(a->write(v,path,"test",0,"again",5,&count));REQUIRE(count==5);
         if(argc==6){
-            REQUIRE(!std::strcmp(argv[5],"compressed"));
+            const bool sparse=!std::strcmp(argv[5],"compressed-and-sparse");
+            REQUIRE(sparse||!std::strcmp(argv[5],"compressed"));
+            if(sparse)exercise_sparse(driver,v,"/lab/sparse");
             Entry entry{};entry.structure_bytes=sizeof entry;
             const char*packed="/lab/packed";
             OK(c->stat(v,packed,&entry));
@@ -73,6 +75,14 @@ int main(int argc,char**argv){
             OK(c->read(v,packed,0,actual.data(),actual.size()));REQUIRE(actual==expected);
             OK(c->write(v,packed,65532,"boundary!",9));
             std::memcpy(expected.data()+65532,"boundary!",9);
+            void* plan=nullptr;u64 moved=0;
+            OK(driver.df->plan(v,packed,10,&plan));
+            OK(driver.df->execute(v,plan,&moved));REQUIRE(moved==expected.size());
+            OK(driver.df->verify(v,plan));driver.df->release_plan(v,plan);
+            OK(driver.c->read(v,packed,0,actual.data(),actual.size()));REQUIRE(actual==expected);
+            OK(driver.df->plan(v,packed,0,&plan));
+            OK(driver.df->execute(v,plan,&moved));REQUIRE(!moved);
+            OK(driver.df->verify(v,plan));driver.df->release_plan(v,plan);
             OK(c->read(v,packed,0,actual.data(),actual.size()));REQUIRE(actual==expected);
         }
         u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);

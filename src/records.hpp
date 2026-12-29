@@ -71,6 +71,8 @@ struct Attr {
     explicit operator bool()const{return p!=nullptr;}
     u32 type()const{return r32(p);}
     bool remote()const{return p[8]!=0;}
+    bool sparse()const{return r16(p+12)==0x8000;}
+    bool mapped()const{return sparse()||r16(p+12)==1;}
     u64 size()const{return remote()?r64(p+48):r32(p+16);}
     u64 initial()const{return remote()?r64(p+56):size();}
     u8*value()const{return p+r16(p+20);}
@@ -169,7 +171,7 @@ struct Builder {
         if(n)memcpy(p+off,data,n);
         return ok;
     }
-    int remote(u32 t,u64 bytes,u32 unit,const Run*runs,u32 count,const char*name="",bool sparse=false,u16 encoding=0){
+    int remote(u32 t,u64 bytes,u32 unit,const Run*runs,u32 count,const char*name="",bool sparse=false,u16 encoding=0,u16 shift=4){
         u8 pairs[4096];u32 n=0;u64 blocks=0,prev=0,stored=0;
         for(u32 j=0;j<count;j++){
             const auto&run=runs[j];
@@ -189,7 +191,7 @@ struct Builder {
         pairs[n++]=0;
         auto p=begin(t,name,n,true,encoding);if(!p)return full;
         const u32 off=align((encoding?72:64)+2*p[9],8);
-        if(encoding){w16(p+12,encoding);w16(p+34,4);w64(p+64,stored*unit);}
+        if(encoding){w16(p+12,encoding);w16(p+34,shift);w64(p+64,stored*unit);}
         w64(p+24,blocks-1);w16(p+32,off);w64(p+40,blocks*unit);w64(p+48,bytes);
         w64(p+56,sparse?0:bytes);memcpy(p+off,pairs,n);return ok;
     }

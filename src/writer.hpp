@@ -46,7 +46,7 @@
     int retire(Attr a,u8*released,u64 skip=0)const{
         if(!a||!a.remote())return ok;
         return a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
-            if(hole)return r16(a.p+12)==1?ok:unsupported;
+            if(hole)return a.mapped()?ok:unsupported;
             for(u64 j=0;j<n;j++)if(v+j>=skip)mark(released,l+j,true);
             return ok;
         });
@@ -102,6 +102,7 @@
     int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,
                 const char*name="",u32 trailing=0){
         if(bytes>h.volume_bytes)return invalid;
+        if(old&&old.sparse())return sparse_payload(t,b,old,bytes,ch,name);
         if(old&&r16(old.p+12)==1)return compressed_payload(t,b,old,bytes,ch,name);
         const u64 keep=old?min(old.size(),bytes):0;
         Buffer buf;TRY(buf.alloc(h,max(g.C,g.R)));
@@ -215,7 +216,7 @@
         const u64 when=stamp(h);
         if(ch.op==Edit::write){
             auto a=attr(p,stream);
-            if(!a||r16(a.p+12)>1)return unsupported;
+            if(!a||(r16(a.p+12)&&!a.mapped()))return unsupported;
             if(!ch.count)return ok;
             if(a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
                 return overwrite(i,a,ch,when);
@@ -256,7 +257,7 @@
             w64(attr(b.r,standard).value()+16,when);
         }else{
             Attr old=attr(p,stream);
-            if(!old||r16(old.p+12)>1)return unsupported;
+            if(!old||(r16(old.p+12)&&!old.mapped()))return unsupported;
             const u64 bytes=ch.op==Edit::write?max(old.size(),ch.offset+ch.count):
                 ch.offset;
             if(bytes>h.volume_bytes)return invalid;
@@ -278,7 +279,7 @@
             auto fresh=attr(b.r,stream);
             w64(si+8,when);w64(fn+16,when);
             w64(si+16,when);w64(fn+24,when);w64(fn+48,bytes);
-            w64(fn+40,fresh.remote()?r64(fresh.p+(r16(fresh.p+12)==1?64:40)):align(bytes,8));
+            w64(fn+40,fresh.remote()?r64(fresh.p+(fresh.mapped()?64:40)):align(bytes,8));
         }
         TRY(parent_edit(t,parent,i,parent==dest_parent?b.r:nullptr));
         if(dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r));

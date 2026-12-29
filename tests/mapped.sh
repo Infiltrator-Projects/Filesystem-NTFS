@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+so=$(realpath "$1")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/mapped-fixture.c -lntfs-3g -lpthread -o "$tmp/oracle"
+for test in sparse compression;do
+    g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule "tests/$test.cpp" -ldl -o "$tmp/$test"
+done
+cd "$tmp"
+python3 - <<'PY'
+from pathlib import Path
+import random
+sample=bytearray(b'thesame!'*8192+bytes(65536)+random.Random(771).randbytes(65536)+b'aBCDxyz123'*10501+bytes(123))
+Path("content").write_bytes(sample)
+sample[65532:65541]=b'boundary!'
+Path("compressed.expected").write_bytes(sample)
+sample=bytearray(458752)
+sample[:4]=b'head'
+sample[131070:131074]=b'abcd'
+sample[-4:]=b'last'
+Path("sparse.expected").write_bytes(sample)
+PY
+touch empty
+for cluster in 512 1024 2048 4096 8192 16384 32768 65536;do
+    for kind in sparse compressed;do
+        if [[ $kind == compressed && $cluster -gt 4096 ]];then continue;fi
+        truncate -s64M disk.img
+        mkntfs -F -Q -s 512 -c "$cluster" disk.img
+        ntfscp -f disk.img empty /fixture
+        ./oracle disk.img "$kind" <content
+        if [[ $kind == compressed ]];then
+            ./compression "$so" disk.img /fixture content returned.img
+        else
+            ./sparse "$so" disk.img returned.img
+        fi
+        ntfscat returned.img /fixture |cmp - "$kind.expected"
+        ntfsfix -n returned.img
+        echo "Independent $kind test passed for $cluster byte clusters"
+        rm -- disk.img returned.img
+    done
+done

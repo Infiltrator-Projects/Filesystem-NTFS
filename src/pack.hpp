@@ -26,6 +26,84 @@
         if(dst>=4098){w16(output,0x3fff);memcpy(output+2,src,4096);return 4098;}
         w16(output,0xb000|(dst-3));return dst;
     }
+    // All nonresident DATA with holes uses the same signed LCN deltas.
+    // Keep holes apart from adjacent physical runs, including LCN 1.
+    struct Spans {
+        Buffer storage;Run*list=nullptr;u32 count=0;
+        int init(const Host&host){
+            TRY(storage.alloc(host,2048*sizeof(Run),false));
+            list=(Run*)storage.p;return ok;
+        }
+        int append(u64 at,u64 n){
+            if(!n)return ok;
+            if(count){
+                auto&prev=list[count-1];
+                if((!at&&!prev.at)||(at&&prev.at&&prev.at+prev.count==at)){
+                    prev.count+=n;return ok;
+                }
+            }
+            if(count==2048)return full;
+            list[count++]={at,n};return ok;
+        }
+    };
+    // Retain unchanged initialized clusters and build a fresh run for
+    // each changed range. Never promote stale uninitialized bytes to data.
+    int sparse_payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,const char*name){
+        if(!old.remote()||r16(old.p+32)<72||
+           (r16(old.p+34)&&r16(old.p+34)!=4))return unsupported;
+        const u64 total=ceildiv(bytes,g.C),keep=min(old.initial(),bytes);
+        if(total>g.clusters)return full;
+        Spans spans;TRY(spans.init(h));
+        Buffer data;TRY(data.alloc(h,g.C,false));
+        const u64 first=ch.count?ch.offset/g.C:total;
+        const u64 past=ch.count?ceildiv(ch.offset+ch.count,g.C):total;
+        auto range=[&](u64 v,u64 l,u64 length,bool hole){
+            const u64 end=v+length,stop=min(end,total);
+            if(!hole&&!l)return corrupt;
+            for(u64 pos=v;pos<end;){
+                if(cancelled(h))return busy;
+                const u64 from=l+pos-v;
+                if(pos>=stop){
+                    if(!hole)for(u64 k=pos;k<end;k++)mark(t.retired.p,l+k-v,true);
+                    break;
+                }
+                const bool write_here=pos>=first&&pos<past;
+                const u64 next=min(stop,pos<first?first:write_here?past:stop);
+                const u64 offset=pos*g.C;
+                if(!write_here&&(hole||offset>=keep)){
+                    TRY(spans.append(0,next-pos));
+                    if(!hole)for(u64 k=pos;k<next;k++)mark(t.retired.p,l+k-v,true);
+                    pos=next;continue;
+                }
+                if(!write_here&&pos<keep/g.C){
+                    const u64 n=min(next,keep/g.C)-pos;
+                    TRY(spans.append(from,n));pos+=n;continue;
+                }
+                const u64 n=write_here?next-pos:1;
+                const u64 at=take(t.map.p,n);if(!at)return full;
+                TRY(spans.append(at,n));
+                for(u64 k=0;k<n;k++){
+                    const u64 start=offset+k*g.C;
+                    const u64 lo=max(start,ch.offset),hi=min(start+g.C,ch.offset+ch.count);
+                    if(cancelled(h))return busy;
+                    memset(data.p,0,g.C);
+                    if(!hole){
+                        if(start<keep&&(lo>start||hi<min(keep,start+g.C)))
+                            TRY(read((from+k)*g.C,data.p,min(g.C,keep-start)));
+                        mark(t.retired.p,from+k,true);
+                    }
+                    if(hi>lo)memcpy(data.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
+                    TRY(write((at+k)*g.C,data.p,g.C));TRY(verify((at+k)*g.C,data.p,g.C));
+                }
+                pos+=n;
+            }
+            return ok;
+        };
+        TRY(old.runs(g.clusters,range));
+        const u64 prev=r64(old.p+24)+1;
+        if(total>prev)TRY(range(prev,0,total-prev,true));
+        return b.remote(stream,bytes,g.C,spans.list,spans.count,name,false,0x8000,r16(old.p+34));
+    }
     // Re-encode the stream in native units, staging all new clusters
     // before replacing the FILE record. Sparse suffixes consume no LCNs.
     int compressed_payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,const char*name){
@@ -33,21 +111,9 @@
            (old.remote()&&r16(old.p+34)!=4))return unsupported;
         const u32 unit=16*g.C;
         if(ceildiv(bytes,unit)*16>g.clusters)return full;
-        Buffer plain,packed,last,storage;
+        Buffer plain,packed,last;
         TRY(plain.alloc(h,unit));TRY(packed.alloc(h,unit+64));
-        TRY(last.alloc(h,8192,false));TRY(storage.alloc(h,2048*sizeof(Run)));
-        auto runs=(Run*)storage.p;u32 used_runs=0;
-        auto append=[&](u64 lcn,u64 n){
-            if(!n)return ok;
-            if(used_runs){
-                auto&prev=runs[used_runs-1];
-                if((!lcn&&!prev.at)||(lcn&&prev.at&&prev.at+prev.count==lcn)){
-                    prev.count+=n;return ok;
-                }
-            }
-            if(used_runs==2048)return full;
-            runs[used_runs++]={lcn,n};return ok;
-        };
+        TRY(last.alloc(h,8192,false));Spans spans;TRY(spans.init(h));
         for(u64 start=0;start<bytes;start+=unit){
             if(cancelled(h))return busy;
             memset(plain.p,0,unit);
@@ -56,7 +122,7 @@
             const u64 lo=max(start,ch.offset),hi=min(end,ch.offset+ch.count);
             if(lo<hi)memcpy(plain.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
             u32 first=0;while(first<unit&&!plain.p[first])++first;
-            if(first==unit){TRY(append(0,16));continue;}
+            if(first==unit){TRY(spans.append(0,16));continue;}
             u32 size=0;
             for(u32 j=0;j<unit;j+=4096)
                 size+=chunk_encode(plain.p+j,packed.p+size,(u16*)last.p);
@@ -65,8 +131,8 @@
             if(n<16)memset(packed.p+size,0,g.C*n-size);
             auto src=n==16?plain.p:packed.p;
             TRY(write(u64(at)*g.C,src,g.C*n));TRY(verify(u64(at)*g.C,src,g.C*n));
-            TRY(append(at,n));TRY(append(0,16-n));
+            TRY(spans.append(at,n));TRY(spans.append(0,16-n));
         }
         TRY(retire(old,t.retired.p));
-        return b.remote(stream,bytes,g.C,runs,used_runs,name,false,1);
+        return b.remote(stream,bytes,g.C,spans.list,spans.count,name,false,1);
     }
