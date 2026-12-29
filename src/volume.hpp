@@ -91,6 +91,13 @@ struct Volume : Session {
             }
             if(a.type()==attrlist)return unsupported;
             if(a.remote()){
+                // An empty external attribute (for example $Repair) can
+                // have highest VCN -1. Require a genuinely empty runlist.
+                if(r64(a.p+24)==UINT64_MAX){
+                    if(r64(a.p+16)||r64(a.p+40)||a.size()||a.initial()||
+                       a.p[r16(a.p+32)])return corrupt;
+                    return ok;
+                }
                 if(r64(a.p+24)>=g.clusters||a.size()>(r64(a.p+24)+1)*g.C)return corrupt;
                 return a.runs(g.clusters,[](u64,u64,u64,bool){return ok;});
             }
@@ -122,7 +129,9 @@ struct Volume : Session {
         }
         if(v.value()[8]!=3||v.value()[9]>1)return unsupported;
         const u16 flags=r16(v.value()+10);
-        if(flags&~1u)return unsupported;
+        // Native Windows can leave bit 7 on a clean volume. Accept it
+        // only for reads. The writer must never discard volume flags.
+        if(flags&~(readonly(h)?0x81u:1u))return unsupported;
         dirty=flags&1;
         if(dirty&&readonly(h))return unsupported;
         const Attr allocation=attr(rec(6),stream);
