@@ -2,6 +2,7 @@
  * Common V2 probing, volume accounting and offline formatting.
  * The host owns the partition lease and all raw I/O.
  */
+#include <infiltratr/filesystem_partition_provider_v2.h>
 #include <infiltratr/filesystem_module_v2.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -741,12 +742,15 @@ static const IfsFsGroupHeaderV2 *query(uint32_t id, uint32_t lo, uint32_t hi) {
     if (id == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_ops.header;
     return NULL;
 }
-static const IfsFsModuleApiV2 api = {
-    IFS_FS_COMMON_ABI_V2, sizeof(IfsFsModuleApiV2), "ntfs",
+static const IfsPartitionModuleV2 api = {
+    {
+    IFS_FS_COMMON_ABI_V2, sizeof(IfsPartitionModuleV2), "ntfs",
     (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE), IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME) | IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION) |
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE), query
+},
+    IFS_PARTITION_PROVIDER_V2
 };
 __attribute__((visibility("default")))
-const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void) { return &api; }
+const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void) { return &api.base; }
