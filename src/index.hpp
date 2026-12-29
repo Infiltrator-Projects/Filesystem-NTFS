@@ -8,6 +8,7 @@
             memcpy(dst+16,data,bytes());
         }
     };
+    static constexpr u32 max_keys=16384,max_pages=4096;
     struct Keys {
         Buffer buf;
         u32 used=0;
@@ -18,8 +19,8 @@
         if(keys.used>=keys.buf.size/sizeof(Key)){
             // The number of links in a directory can exceed the number
             // of FILE records. Grow independently of the MFT capacity.
-            if(keys.used>=4096)return full;
-            Buffer next;TRY(next.alloc(h,min(4096,2*(keys.used+1))*sizeof(Key),false));
+            if(keys.used>=max_keys)return full;
+            Buffer next;TRY(next.alloc(h,min(max_keys,2*(keys.used+1))*sizeof(Key),false));
             if(keys.used)memcpy(next.p,keys.buf.p,keys.used*sizeof(Key));
             keys.buf.reset();keys.buf.owner=&h;keys.buf.p=next.p;keys.buf.size=next.size;
             next.p=nullptr;
@@ -59,46 +60,70 @@
             for(u32 j=0;j<keys.used;j++){k[j].emit(root+off);off+=k[j].slot();}
             terminator(root+off,false);return b.local(rootkey,root,n,"$I30");
         }
-        u32 separators[64]{},from[64]{},cursor=0;
+        // Pack leaves first, promoting one real key between neighbours.
+        // At each higher level children are consecutive in page order.
+        // A child's boundary is the key after the whole subtree. The
+        // rightmost boundary is a sentinel and is never emitted.
+        struct NodePage {u32 first,past,boundary;};
+        Buffer storage;
+        TRY(storage.alloc(h,min(max_pages,2*u64(keys.used)+1)*sizeof(NodePage),false));
+        auto layout=(NodePage*)storage.p;
+        auto append=[&](u32 first,u32 past,u32 boundary){
+            if(blocks>=storage.size/sizeof(NodePage))return full;
+            layout[blocks++]={first,past,boundary};return ok;
+        };
+        u32 cursor=0;
         do{
-            if(blocks>=63)return full;
-            from[blocks]=cursor;
+            const u32 first=cursor;
             u32 at=64;
             while(cursor<keys.used&&at+k[cursor].slot()+16<=4096)at+=k[cursor++].slot();
-            separators[blocks++]=cursor;
+            if(cursor+1==keys.used)--cursor;
+            TRY(append(first,cursor,cursor));
             if(cursor==keys.used)break;
-            if(cursor+1==keys.used)--separators[blocks-1];else ++cursor;
+            ++cursor;
         }while(cursor<keys.used);
-        if(separators[blocks-1]!=keys.used){
-            // Leave an actual entry for the final leaf.
-            from[blocks]=keys.used-1;separators[blocks++]=keys.used;
-        }
         const u32 leaves=blocks;
-        // When a cluster exceeds the index page, child VCNs use 512-byte
-        // units. Allocation still owns whole clusters, including tail slack.
-        const u64 scale=4096/(g.C<=4096?g.C:512);
-        TRY(pages.alloc(h,align((leaves+(leaves>1))*4096,g.C)));
-        auto page=[&](u32 i){
-            u8*p=pages.p+4096*i;
-            memcpy(p,"INDX",4);w16(p+4,40);w16(p+6,9);w64(p+16,i*scale);
-            return p;
-        };
-        for(u32 j=0;j<leaves;j++){
-            u8*p=page(j);u32 at=64;
-            for(u32 v=from[j];v<separators[j];v++){k[v].emit(p+at);at+=k[v].slot();}
-            terminator(p+at,false);key_header(p+24,40,at+16-24,4096-24,false);
-            protect(p);
-        }
-        if(leaves>1){
-            u8*p=page(leaves);u32 at=64;
-            for(u32 j=0;j+1<leaves;j++){
-                auto&key=k[separators[j]];const u32 bytes=key.slot()+8;
-                if(at+bytes+24>4096)return full;
-                key.emit(p+at);w16(p+at+8,bytes);w16(p+at+12,1);
-                w64(p+at+bytes-8,j*scale);at+=bytes;
+        u32 level=0;
+        while(blocks-level>1){
+            const u32 last=blocks;
+            cursor=level;level=last;
+            while(cursor<last){
+                u32 first=cursor,at=64;
+                while(cursor+1<last){
+                    const u32 boundary=layout[cursor].boundary;
+                    if(boundary>=keys.used)return corrupt;
+                    const u32 bytes=k[boundary].slot()+8;
+                    if(at+bytes+24>4096)break;
+                    at+=bytes;++cursor;
+                }
+                ++cursor; // Right child of the final separator.
+                if(cursor+1==last)--cursor; // Never leave a lone child.
+                if(cursor-first<2)return corrupt;
+                TRY(append(first,cursor,layout[cursor-1].boundary));
             }
-            terminator(p+at,true,(leaves-1)*scale);
-            key_header(p+24,40,at,4096-24,true);protect(p);++blocks;
+        }
+        const u64 scale=4096/(g.C<=4096?g.C:512);
+        TRY(pages.alloc(h,align(u64(blocks)*4096,g.C)));
+        for(u32 j=0;j<blocks;j++){
+            if(cancelled(h))return busy;
+            const auto&node=layout[j];
+            auto p=pages.p+4096*j;
+            memcpy(p,"INDX",4);w16(p+4,40);w16(p+6,9);w64(p+16,j*scale);
+            u32 at=64;
+            if(j<leaves){
+                for(u32 v=node.first;v<node.past;v++){k[v].emit(p+at);at+=k[v].slot();}
+                terminator(p+at,false);at+=16;
+            }else{
+                for(u32 child=node.first;child+1<node.past;child++){
+                    const auto&key=k[layout[child].boundary];
+                    const u32 bytes=key.slot()+8;
+                    key.emit(p+at);w16(p+at+8,bytes);w16(p+at+12,1);
+                    w64(p+at+bytes-8,child*scale);at+=bytes;
+                }
+                terminator(p+at,true,(node.past-1)*scale);at+=24;
+            }
+            key_header(p+24,40,at-24,4096-24,j>=leaves);
+            protect(p);
         }
         root_header(root,56,true);terminator(root+32,true,(blocks-1)*scale);
         return b.local(rootkey,root,56,"$I30");
@@ -106,6 +131,8 @@
     int index_extents(Builder&b,u64 at,u32 blocks){
         if(!blocks)return ok;
         TRY(b.extent(indexdata,blocks*4096,g.C,at,"$I30"));
-        u8 map[8]{};for(u32 i=0;i<blocks;i++)mark(map,i,true);
-        return b.local(bits,map,8,"$I30");
+        if(blocks>max_pages)return full;
+        u8 map[max_pages/8]{};
+        for(u32 i=0;i<blocks;i++)mark(map,i,true);
+        return b.local(bits,map,align(ceildiv(blocks,8),8),"$I30");
     }

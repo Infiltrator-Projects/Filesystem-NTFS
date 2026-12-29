@@ -3,6 +3,7 @@
 #include "sparse.hpp"
 #include "encoding.hpp"
 #include "listed.hpp"
+#include "deep.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
@@ -71,7 +72,10 @@ int main(int argc,char**argv){
         if(argc==6){
             const bool listed=!std::strcmp(argv[5],"lists");
             const bool links=listed||!std::strcmp(argv[5],"links");
-            if(listed)listed_streams(driver,v,true,false);
+            if(listed){
+                listed_streams(driver,v,true,false);
+                deep_index(driver,v,true);
+            }
             const bool sparse=links||!std::strcmp(argv[5],"compressed-and-sparse");
             if(links){
                 OK(c->read(v,"/alias",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));

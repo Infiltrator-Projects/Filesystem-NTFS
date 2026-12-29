@@ -48,6 +48,7 @@ jobs:
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/native-clusters.sh "$so"
+            bash tests/deep.sh "$so"
             bash tests/mapped.sh "$so"
             bash tests/process-exits.sh "$so"
           done

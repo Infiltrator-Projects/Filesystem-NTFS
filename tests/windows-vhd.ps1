@@ -79,6 +79,20 @@ foreach ($kind in 'native','provider') {
                 }
             }
             Write-Output "Windows verified 32 named streams on $kind"
+            $tree = "$drive\tree"
+            $files = [IO.Directory]::GetFiles($tree)
+            if ($files.Length -ne 536) { throw 'Wrong directory count' }
+            [Array]::Sort($files,[StringComparer]::Ordinal)
+            for ($j = 0; $j -lt 536; ++$j) {
+                if ([IO.Path]::GetFileName($files[$j]) -cne $j.ToString().PadLeft(230,'0')) {
+                    throw "Index name mismatch at $j"
+                }
+            }
+            if ([IO.File]::ReadAllText($files[511]) -cne 'branch') { throw 'Deep lookup failed' }
+            [IO.File]::WriteAllText("$tree\inserted",'branch')
+            if ([IO.File]::ReadAllText("$tree\inserted") -cne 'branch') { throw 'Deep insertion failed' }
+            [IO.File]::Delete("$tree\inserted")
+            Write-Output "Windows verified 536 long names and an insertion on $kind"
             $third = "$drive\lab\third"
             $final = "$drive\lab\final"
             if ([IO.File]::Exists($source) -or [IO.File]::Exists($aliasPath) -or
