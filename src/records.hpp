@@ -116,6 +116,7 @@ template<class F>int visit(u8*r,u32 size,F fn){
         const u32 n=r32(p+4),prefix=p[8]?64:24;
         if(n<prefix||n%8||n>used-at||p[8]>1)return corrupt;
         if(p[9]&&(r16(p+10)<prefix||r16(p+10)+2u*p[9]>n))return corrupt;
+        if(p[9]&&r16(p+10)+2u*p[9]>r16(p+(p[8]?32:20)))return corrupt;
         if(p[8]){
             if(r16(p+32)<64||r16(p+32)>=n||r64(p+56)>r64(p+48))return corrupt;
         }else if(r16(p+20)<24||r16(p+20)>n||r32(p+16)>n-r16(p+20))return corrupt;
@@ -150,18 +151,20 @@ struct Builder {
         memcpy(r+at,a.p,n);w16(r+at+14,next++);finish(at+n);return ok;
     }
     u8*begin(u32 type,const char*name,u32 bytes,bool nonresident){
-        const u32 at=r32(r+24)-8,ns=len(name),base=nonresident?64:24;
+        const u32 at=r32(r+24)-8,base=nonresident?64:24;
+        u8 encoded[510];u32 ns;
+        if(encode(name,encoded,255,ns))return nullptr;
         const u32 off=align(base+2*ns,8),n=align(off+bytes,8);
         if(n>cap-at-8)return nullptr;
         auto p=r+at;w32(p,type);w32(p+4,n);p[8]=nonresident;p[9]=ns;
         w16(p+10,base);w16(p+14,next++);
-        for(u32 k=0;k<ns;k++)w16(p+base+2*k,name[k]);
+        if(ns)memcpy(p+base,encoded,2*ns);
         finish(at+n);return p;
     }
     int local(u32 t,const void*data,u32 n,const char*name=""){
         if(n>cap)return full;
         auto p=begin(t,name,n,false);if(!p)return full;
-        w32(p+16,n);const u32 off=align(24+2*len(name),8);w16(p+20,off);
+        w32(p+16,n);const u32 off=align(24+2*p[9],8);w16(p+20,off);
         if(t==filename)p[22]=1;
         if(n)memcpy(p+off,data,n);
         return ok;
@@ -184,7 +187,7 @@ struct Builder {
         }
         pairs[n++]=0;
         auto p=begin(t,name,n,true);if(!p)return full;
-        const u32 off=align(64+2*len(name),8);
+        const u32 off=align(64+2*p[9],8);
         w64(p+24,blocks-1);w16(p+32,off);w64(p+40,blocks*unit);w64(p+48,bytes);
         w64(p+56,sparse?0:bytes);memcpy(p+off,pairs,n);return ok;
     }

@@ -17,9 +17,13 @@ for sector in 512 4096; do
         truncate -s64M disk.img
         mkntfs -F -Q -s "$sector" -c "$cluster" -L Test disk.img
         ntfscp -f disk.img original /proof.bin
+        ntfscp -f -N Native disk.img original /proof.bin
         ./check "$so" ntfs "$sector" disk.img original /proof.bin returned.img second
         ntfscat returned.img /RETURN.BIN |cmp - second
         ntfscat returned.img /proof.bin |cmp - expected
+        ntfscat -n Native returned.img /proof.bin |cmp - expected
+        ntfscat -n Reply returned.img /RETURN.BIN |cmp - original
+        test "$(ntfscat -n Tiny returned.img /RETURN.BIN)" = native-test
         ntfsfix -n returned.img
         echo "NTFS sector $sector cluster $cluster independent exchange PASS"
         rm -- disk.img returned.img

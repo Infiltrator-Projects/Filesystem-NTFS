@@ -56,8 +56,72 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  prepare-media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Generate a populated NTFS data volume
+        run: |
+          set -euo pipefail
+          make
+          mkdir media
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
+          build/exchange build/NTFS.so create media/provider.img
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ntfs-provider-volume
+          path: media/provider.img
+          retention-days: 1
+          if-no-files-found: error
+  windows:
+    needs: prepare-media
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ntfs-provider-volume
+          path: media
+      - name: Check disposable VHDs with native Windows NTFS
+        shell: pwsh
+        run: ./tests/windows-vhd.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ntfs-returned-volumes
+          path: media/*-return.img
+          retention-days: 1
+          if-no-files-found: error
+  read-windows-media:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ntfs-returned-volumes
+          path: media
+      - name: Reopen both Windows images in both providers
+        run: |
+          set -euo pipefail
+          make
+          make PROFILE=aggressive
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
+          for so in build/NTFS.so build/native/NTFS.so; do
+            build/exchange "$so" returned media/provider-return.img
+            build/exchange "$so" returned media/native-return.img
+          done
+
   publish:
-    needs: qualify
+    needs: [qualify, read-windows-media]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 40

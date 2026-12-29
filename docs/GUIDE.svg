@@ -3,7 +3,7 @@
 <rect x="0" y="0" width="595" height="159" rx="0" fill="#152943"/>
 <rect x="0" y="0" width="595" height="5" rx="0" fill="#2458ac"/>
 <text x="38" y="34" font-size="9.5" font-weight="700" fill="#ffffff">INFILTRATOROS     /     FILESYSTEM ENGINEERING</text>
-<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.43</text>
+<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.44</text>
 <text x="35" y="92" font-size="47" font-weight="700" fill="#ffffff">NTFS</text>
 <text x="38" y="128" font-size="15" font-weight="400" fill="#ffffff">NTFS 3.1 data volumes</text>
 <rect x="417" y="67" width="14" height="16" rx="2" fill="#354c67"/>
@@ -50,8 +50,8 @@
 <rect x="38" y="424" width="519" height="1" rx="0" fill="#cdd9e5"/>
 <text x="38" y="451" font-size="13" font-weight="700" fill="#152943">What the writer supports</text>
 <text x="38" y="473" font-size="10.4" font-weight="400" fill="#405771">Format a data volume with 512, 1024, 2048 or 4096-byte logical sectors. The writer</text>
-<text x="38" y="488" font-size="10.4" font-weight="400" fill="#405771">requires an empty native log and an audited allocation map. Files,</text>
-<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">nested directories and single-link file renames are supported within that profile.</text>
+<text x="38" y="488" font-size="10.4" font-weight="400" fill="#405771">requires a blank log and verified allocation. It supports directory moves, named</text>
+<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">data streams, volume labels and all four native timestamps on supported records.</text>
 <text x="38" y="518" font-size="10.4" font-weight="400" fill="#405771">Windows log replay, encrypted files and compressed data are outside this build.</text>
 <text x="38" y="551" font-size="13" font-weight="700" fill="#152943">Partitioning and defragmentation</text>
 <text x="38" y="573" font-size="10.4" font-weight="400" fill="#405771">Plan the partition before writing a GPT. Confirm the device independently. The</text>
@@ -62,8 +62,8 @@
 <text x="51" y="667" font-size="12" font-weight="700" fill="#78460c">Qualification limits</text>
 <text x="51" y="687" font-size="10.4" font-weight="400" fill="#405771">Use disposable images. A failed write can leave partial data. Stop after an error.</text>
 <text x="51" y="702" font-size="10.4" font-weight="400" fill="#405771">Recovery handles a limited set of interrupted moves. Keep the image unchanged</text>
-<text x="51" y="717" font-size="10.4" font-weight="400" fill="#405771">when ownership is uncertain. Native Windows checks and a full firmware boot</text>
-<text x="51" y="732" font-size="10.4" font-weight="400" fill="#405771">remain unverified.</text>
+<text x="51" y="717" font-size="10.4" font-weight="400" fill="#405771">when ownership is uncertain. See the release workflow for Windows results.</text>
+<text x="51" y="732" font-size="10.4" font-weight="400" fill="#405771">Boot through real firmware remains unverified.</text>
 <text x="38" y="778" font-size="9.5" font-weight="400" fill="#405771">The following 17 pages preserve the earlier technical reference and its original pagination.</text>
 <text x="38" y="794" font-size="9.5" font-weight="400" fill="#405771">Use this page and the current README for this build’s capabilities and limits.</text>
 <rect x="38" y="809" width="519" height="1" rx="0" fill="#cdd9e5"/>

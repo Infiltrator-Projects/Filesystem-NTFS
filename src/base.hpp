@@ -157,7 +157,7 @@ inline int component(const char*&path,char*name){
     ++path;
     unsigned n=0;
     while(*path && *path!='/'){
-        if(n==255)return invalid;
+        if(n==765)return invalid;
         name[n++]=*path++;
     }
     name[n]=0;

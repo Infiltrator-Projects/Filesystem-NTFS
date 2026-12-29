@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fixed VHDs are created inside the disposable Windows job. Resolve the
+# disk object from each attached image and check the one partition by extent.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Import-Module Storage -ErrorAction Stop
+$work = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+New-Item -Path $work -ItemType Directory | Out-Null
+$bytes = 128MB
+$inputFile = (Resolve-Path 'media/provider.img').Path
+if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
+[System.Environment]::OSVersion.VersionString
+foreach ($kind in 'provider','native') {
+    $image = Join-Path $work "$kind.vhd"
+    $script = Join-Path $work 'create.txt'
+    @("create vdisk file=`"$image`" maximum=132 type=fixed",'exit') | Set-Content -LiteralPath $script -Encoding ascii
+    diskpart.exe /s $script
+    if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $image).Length -lt (130MB+512)) { throw 'VHD creation failed' }
+    $file = [IO.File]::Open($image,'Open','ReadWrite','None')
+    try {
+        $mbr = [byte[]]::new(512)
+        [BitConverter]::GetBytes([int](Get-Random -Minimum 1 -Maximum 2147483647)).CopyTo($mbr,440)
+        $mbr[450] = 7
+        [BitConverter]::GetBytes([int]2048).CopyTo($mbr,454)
+        [BitConverter]::GetBytes([int]($bytes/512)).CopyTo($mbr,458)
+        $mbr[510] = 85
+        $mbr[511] = 170
+        $file.Write($mbr,0,512)
+        if ($kind -eq 'provider') {
+            $file.Position = 1MB
+            $src = [IO.File]::OpenRead($inputFile)
+            try { $src.CopyTo($file) } finally { $src.Dispose() }
+        }
+        $file.Flush($true)
+    } finally { $file.Dispose() }
+    $attached = Mount-DiskImage -ImagePath $image -StorageType VHD -Access ReadWrite -PassThru
+    try {
+        $disk = @($attached | Get-Disk)
+        if ($disk.Count -ne 1 -or $disk[0].IsSystem -or $disk[0].IsBoot -or $disk[0].Size -gt 133MB -or $disk[0].Size -lt 130MB) {
+            throw 'VHD identity mismatch'
+        }
+        $part = @($disk[0] | Get-Partition)
+        if ($part.Count -ne 1 -or $part[0].Offset -ne 1MB -or $part[0].Size -ne $bytes -or $part[0].IsBoot -or $part[0].IsSystem) {
+            throw 'Unexpected VHD layout'
+        }
+        $part = $part[0]
+        if ($kind -eq 'native') {
+            Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
+        }
+        if (![char]::IsLetter($part.DriveLetter)) {
+            $part | Add-PartitionAccessPath -AssignDriveLetter
+        }
+        $letter = ($disk[0] | Get-Partition).DriveLetter
+        $check = Get-Partition -DriveLetter $letter
+        if ($check.DiskNumber -ne $disk[0].Number -or $check.Offset -ne 1MB) { throw 'Drive mismatch' }
+        $drive = "$letter`:"
+        $path = "$drive\lab\proof.bin"
+        $stream = "$path`:test"
+        if ($kind -eq 'provider') {
+            if ([IO.File]::ReadAllText($path) -cne 'provider' -or [IO.File]::ReadAllText($stream) -cne 'named') {
+                throw 'Windows read failed'
+            }
+        } else {
+            New-Item -ItemType Directory -Path "$drive\lab" | Out-Null
+        }
+        [IO.File]::WriteAllText($path,'windows!')
+        [IO.File]::WriteAllText($stream,'reply')
+        if ([IO.File]::ReadAllText($path) -cne 'windows!' -or [IO.File]::ReadAllText($stream) -cne 'reply') { throw 'Windows update failed' }
+        chkdsk.exe $drive
+        if ($LASTEXITCODE -ne 0) { throw "CHKDSK failed for $kind with code $LASTEXITCODE" }
+        Write-Output "Windows checked $kind"
+    } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
+    $src = [IO.File]::OpenRead($image)
+    try {
+        $src.Position = 1MB
+        $out = [IO.File]::Open((Join-Path $PWD "media/$kind-return.img"),'CreateNew','Write','None')
+        try {
+            $chunk = [byte[]]::new(1MB)
+            for ($left = $bytes; $left -gt 0; $left -= $chunk.Length) {
+                $src.ReadExactly($chunk,0,$chunk.Length)
+                $out.Write($chunk,0,$chunk.Length)
+            }
+        } finally { $out.Dispose() }
+    } finally { $src.Dispose() }
+}

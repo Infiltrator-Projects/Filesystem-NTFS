@@ -98,9 +98,10 @@
     }
     // Preserve complete prefix runs. Replace the modified suffix in free
     // clusters, including explicit zeroes on extension and in tail slack.
-    int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch){
+    int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,
+                const char*name="",u32 trailing=0){
         if(bytes>h.volume_bytes)return invalid;
-        const u64 keep=min(old.size(),bytes);
+        const u64 keep=old?min(old.size(),bytes):0;
         Buffer buf;TRY(buf.alloc(h,max(g.C,g.R)));
         auto fill=[&](u64 off,u32 n){
             memset(buf.p,0,n);
@@ -109,10 +110,12 @@
             if(lo<hi)memcpy(buf.p+(lo-off),(const u8*)ch.data+(lo-ch.offset),hi-lo);
             return ok;
         };
-        if(bytes<=g.R && r32(b.r+24)+24+align(bytes,8)<=g.R){
-            TRY(fill(0,bytes));TRY(retire(old,t.retired.p));return b.local(stream,buf.p,bytes);
+        u8 utf[510];u32 units;TRY(encode(name,utf,255,units));
+        if(bytes<=g.R && r32(b.r+24)+align(24+2*units,8)+align(bytes,8)+trailing<=g.R){
+            TRY(fill(0,bytes));TRY(retire(old,t.retired.p));return b.local(stream,buf.p,bytes,name);
         }
-        const u64 prefix=old.remote()?min(ch.offset,keep)/g.C:0;
+        if(!bytes)return full;
+        const u64 prefix=old&&old.remote()?min(ch.offset,keep)/g.C:0;
         Buffer storage;TRY(storage.alloc(h,2048*sizeof(Run)));auto runs=(Run*)storage.p;
         u32 num=0;
         auto append=[&](u64 at,u64 blocks){
@@ -121,7 +124,7 @@
             else {if(num>=2048)return full;runs[num++]={at,blocks};}
             return ok;
         };
-        if(old.remote()){
+        if(old&&old.remote()){
             if(old.initial()!=old.size()||r16(old.p+12))return unsupported;
             TRY(old.runs(g.clusters,[&](u64 v,u64 l,u64 blocks,bool hole){
                 if(hole)return unsupported;
@@ -138,7 +141,7 @@
                 TRY(fill((prefix+i)*g.C,g.C));TRY(write((at+i)*g.C,buf.p,g.C));
             }
         }
-        return b.remote(stream,bytes,g.C,runs,num);
+        return b.remote(stream,bytes,g.C,runs,num,name);
     }
     int editable_name(const char*name)const{
         if(!*name||name[0]=='$'||name[len(name)-1]==' '||name[len(name)-1]=='.')return invalid;
@@ -170,7 +173,7 @@
         return compare(x,n,y,m)==0?denied:ok;
     }
     int change(const Change&ch){
-        u32 parent,i;char name[256];
+        u32 parent,i;char name[768];
         TRY(resolve(ch.path,parent,name));TRY(editable_name(name));
         TRY(prepare_writer());
         int status=lookup(parent,name,i);
@@ -194,15 +197,14 @@
         const bool directory=creating?ch.offset==dir:bool(r16(rec(i)+22)&2);
         u32 dest_parent=parent;
         if(ch.op==Edit::rename){
-            if(directory)return unsupported;
-            TRY(resolve(ch.to,dest_parent,name));TRY(editable_name(name));
+            TRY(resolve(ch.to,dest_parent,name,directory?i:0));TRY(editable_name(name));
             TRY(check_destination(dest_parent,name));
             u32 other;int rc=lookup(dest_parent,name,other);
             if(!rc&&i!=other)return exists;
             if(rc&&rc!=missing)return rc;
             if(!rc&&equal(ch.path,ch.to))return ok;
         }
-        if(directory&&!creating){
+        if(directory&&!creating&&ch.op!=Edit::rename){
             if(ch.op!=Edit::unlink)return invalid;
             TRY(entries(i,[](u32,const u8*){return busy;}));
         }
@@ -232,30 +234,45 @@
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
             }else TRY(b.local(stream,nullptr,0));
             mark(t.mft_bits.p,i,true);
+        }else if(ch.op==Edit::rename){
+            // Keep every time, flag and stream. A directory's children refer
+            // to its stable FILE reference, not its name in its old parent.
+            u32 names=0;
+            TRY(visit(p,g.R,[&](Attr a){
+                if(a.type()!=filename)return b.copy(a);
+                if(++names>1||a.remote()||a.size()<66||a.size()!=66+2u*a.value()[64]||
+                   r64(a.value())!=reference(rec(parent)))return unsupported;
+                u8 raw[576];memcpy(raw,a.value(),66);u32 units;
+                TRY(encode(name,raw+66,255,units));
+                w64(raw,reference(rec(dest_parent)));w64(raw+24,when);
+                raw[64]=units;raw[65]=1;
+                return b.local(filename,raw,66+units*2);
+            }));
+            if(names!=1)return unsupported;
+            w64(attr(b.r,standard).value()+16,when);
         }else{
             Attr old=attr(p,stream);
             if(!old||r16(old.p+12))return unsupported;
             const u64 bytes=ch.op==Edit::write?max(old.size(),ch.offset+ch.count):
-                ch.op==Edit::shrink?ch.offset:old.size();
+                ch.offset;
             if(bytes>h.volume_bytes)return invalid;
             if(ch.op==Edit::shrink&&bytes==old.size())return ok;
             unsigned names=0,streams=0;
             TRY(visit(p,g.R,[&](Attr a){
                 if(a.type()==filename){
                     if(++names>1||a.remote()||a.size()<66)return unsupported;
-                    if(ch.op==Edit::rename)return file_name(b,reference(rec(dest_parent)),name,r32(a.value()+56),
-                        r64(a.value()+8),bytes,old.remote()?r64(old.p+40):align(bytes,8),1);
                 }
                 if(a.type()==stream&&a.named("")){
                     if(++streams>1)return corrupt;
-                    if(ch.op!=Edit::rename)return payload(t,b,old,bytes,ch);
+                    auto trailing=r32(p+24)-8-((a.p-p)+r32(a.p+4));
+                    return payload(t,b,old,bytes,ch,"",trailing);
                 }
                 return b.copy(a);
             }));
             if(names!=1||streams!=1)return unsupported;
             auto si=attr(b.r,standard).value(),fn=attr(b.r,filename).value();
             auto fresh=attr(b.r,stream);
-            if(ch.op!=Edit::rename){w64(si+8,when);w64(fn+16,when);}
+            w64(si+8,when);w64(fn+16,when);
             w64(si+16,when);w64(fn+24,when);w64(fn+48,bytes);
             w64(fn+40,fresh.remote()?r64(fresh.p+40):align(bytes,8));
         }

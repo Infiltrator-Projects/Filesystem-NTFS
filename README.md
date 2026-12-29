@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.43
+## C++20 Common V2 provider 1.0.44
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -23,7 +23,9 @@ The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified p
 | Group | Operations |
 | --- | --- |
 | CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
-| VOLUME | Query, read label, check the supported layout and format |
+| VOLUME | Query, get or set label, sync, check the supported layout and format |
+| STREAMS | List, read, write and remove named DATA attributes |
+| METADATA | Get and set four native timestamps at 100 ns precision |
 | ALLOCATION | Partition-relative ranges, including partial pages |
 | DEFRAG | Map, plan, execute, verify, release and recover |
 | FORMAT_PROFILE | Default geometry, layout and format variant |
@@ -37,13 +39,13 @@ The registry issues opaque session and plan tokens. A non-blocking gate prevents
 
 The reader checks boot geometry, file and index update sequences, attribute limits, duplicate singleton attributes, UTF-16 names and runlists. A resident value can span a protected 512-byte boundary. The mapping operation locates the corresponding bytes in the update sequence array. Sparse reads return zeroes. Mounted records are bounded by 256 MiB and the volume bitmap by 512 MiB.
 
-Formatting accepts 512, 1024, 2048 and 4096-byte logical sectors, a label of up to 128 UTF-16 code units and host entropy for the serial number. The profile retains the previous 8 MiB to 256 TiB format bounds. Large geometries are unqualified. The writer requires NTFS 3.1 with power-of-two clusters from 512 bytes to 64 KiB, at least as large as the logical sector, at most 16,777,216 clusters, records no larger than 4 KiB, matching critical mirrors and a blank native log. It supports files, nested directory creation and empty directory removal. Rename requires a single-link regular file and a free destination. Compressed, encrypted, reparse and attribute-list variants are outside the writable profile.
+Formatting accepts 512, 1024, 2048 and 4096-byte logical sectors, a label of up to 128 UTF-16 code units and host entropy for the serial number. The profile retains the previous 8 MiB to 256 TiB format bounds. Large geometries are unqualified. The writer requires NTFS 3.1 with power-of-two clusters from 512 bytes to 64 KiB, at least as large as the logical sector, at most 16,777,216 clusters, records no larger than 4 KiB, matching critical mirrors and a blank native log. It supports files, nested directories, empty directory removal and moves of single-link files and directories. Moves refuse existing destinations and directory cycles. Each component may contain up to 255 UTF-16 units. Named streams use the separate STREAMS group, with case comparisons from the volume's uppercase table. A name and its mapping pairs must fit in the base FILE record. The default unnamed stream remains accessible through CORE. Metadata updates preserve unselected fields and reject timestamps that are not multiples of 100 ns. Compressed, encrypted, reparse and attribute-list variants are outside the writable profile.
 
 On clean writable mounts the driver checks the critical mirror and the first 8 KiB of the native log. The first edit or relocation plan checks the entire log, hibernation state and cluster ownership before any write. A nonempty journal tail can therefore reject an edit after a successful mount. A dirty mount runs the full recovery audit immediately. The driver loads the native uppercase table at first lookup and defers unused trailing MFT slots until reuse. New or extended file data is staged before its FILE reference changes. A fixed-length write inside initialised external data uses the audited mapping directly. The record update sequence advances with each rewrite. Neither writes nor cross-directory renames are atomic transactions. Windows log replay is outside this implementation.
 
-Defrag policy 10 can move a small resident value into its own cluster and leave the next cluster free. The driver can also compact fragmented user directory indexes. It refuses unsupported named nonresident streams. Recovery compares every surplus cluster against a distinct live copy, including padded resident values. The driver checks mirror agreement, log state and allocation before reconciling reservations. Dirty state without this evidence is refused. Recovery is bounded to 262,144 surplus clusters.
+Defrag policy 10 can move a small resident value into its own cluster and leave the next cluster free. The driver can also compact fragmented user directory indexes. It plans named and unnamed data together, reserves separate growth gaps and replaces the FILE record once for all its streams. Recovery compares every surplus cluster against a distinct live copy, including padded resident values. The driver checks mirror agreement, log state and allocation before reconciling reservations. Dirty state without this evidence is refused. Recovery is bounded to 262,144 surplus clusters.
 
-The interoperability test covers 13 sector and cluster size combinations with NTFS-3G. Its tools are only used for testing. The default formatter continues to use 4 KiB clusters on small volumes.
+The interoperability test covers reads, writes, independent stream exchange and defrag across 13 sector and cluster size combinations with NTFS-3G. Its tools are only used for testing. The default formatter continues to use 4 KiB clusters on small volumes.
 
 The [format data provenance](docs/provenance/README.md) describes the static system tables.
 
@@ -77,11 +79,11 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.43-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.44-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.
 
 ## Qualification still required
 
-Use disposable images only. The hosted ELF test uses Boot's Common V2 loader. An actual UEFI boot, kernel loading, root mounting, bidirectional exchange with Windows, native checks and repair, genuine power interruption and the full range of variants remain unverified.
+Use disposable images only. The Windows job attaches temporary fixed virtual disks, reads and modifies the provider's data, creates another volume with the Windows formatter and runs CHKDSK. Both Linux builds read the returned data and named stream. Check the workflow result for the specific revision. The test does not qualify changes to volumes with a live Windows log. The hosted ELF test uses Boot's Common V2 loader. An actual UEFI boot, kernel loading, root mounting, native repair, genuine power interruption and the full range of variants remain unverified.

@@ -1,0 +1,128 @@
+    // Native streams are named DATA attributes, separate from file names.
+    // Compare UTF-16 via this volume's UpCase table, including on lookup.
+    struct StreamKey {u8 name[510];u32 units=0;};
+    int stream_key(const char*name,StreamKey&key)const{
+        if(!name||!*name)return invalid;
+        for(const char*p=name;*p;p++)
+            if(*p==':'||*p=='/'||*p=='\\')return invalid;
+        TRY(encode(name,key.name,255,key.units));return load_case();
+    }
+    int compare_stream(Attr a,const StreamKey&key)const{
+        return compare(a.p+r16(a.p+10),a.p[9],key.name,key.units);
+    }
+    int stream_find(const Node&n,const StreamKey&key,Attr&found)const{
+        if(n.type!=file&&n.type!=dir)return unsupported;
+        found={};
+        TRY(visit(rec(n.id),g.R,[&](Attr a){
+            if(a.type()==stream&&a.p[9]&&!compare_stream(a,key)){
+                if(found)return corrupt;
+                found=a;
+            }
+            return ok;
+        }));
+        return found?ok:missing;
+    }
+    int stream_name(const Node&n,u32 index,char*out,u32 cap,u32*size)const{
+        if(n.type!=file&&n.type!=dir)return unsupported;
+        u32 pos=0;
+        int rc=visit(rec(n.id),g.R,[&](Attr a){
+            if(a.type()!=stream||!a.p[9]||pos++!=index)return ok;
+            char name[768];TRY(decode(a.p+r16(a.p+10),a.p[9],name,sizeof name));
+            TRY(text(out,cap,size,name));return end;
+        });
+        return rc==end?ok:rc?rc:end;
+    }
+    int stream_read(const Node&n,const char*name,u64 off,void*out,u32 count,u32*got)const{
+        StreamKey key;TRY(stream_key(name,key));
+        Attr a;TRY(stream_find(n,key,a));
+        if(off>a.size())return invalid;
+        u32 size=min(count,a.size()-off);
+        if(size)TRY(transfer(a,off,out,size));
+        *got=size;return ok;
+    }
+    int stream_edit(const Node&n,const char*name,u64 off,const void*data,u32 count,bool remove){
+        if(n.id<27||n.attrs&0x4c01||r64(rec(n.id)+32))return denied;
+        StreamKey key;TRY(stream_key(name,key));
+        Attr old;int rc=stream_find(n,key,old);
+        if(rc&&(rc!=missing||remove))return rc;
+        if(old&&(r16(old.p+12)||old.initial()!=old.size()))return unsupported;
+        if(old&&!remove&&!count)return ok;
+        TRY(prepare_writer());
+        auto p=rec(n.id);auto when=stamp(h);
+        Change change{Edit::write,nullptr,nullptr,off,data,count};
+        if(!remove&&old&&old.remote()&&off+count<=old.size())
+            return overwrite(n.id,old,change,when);
+        EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,n.id));
+        Builder b(t.table[0].p,g.R,n.id,r16(p+16),r16(p+22),r16(p+18));
+        bool done=false;
+        auto insert_stream=[&](u32 remaining){
+            done=true;
+            if(remove)return retire(old,t.retired.p);
+            char original[768];
+            if(old)TRY(decode(old.p+r16(old.p+10),old.p[9],original,sizeof original));
+            return payload(t,b,old,max(old?old.size():0,off+count),change,old?original:name,remaining);
+        };
+        TRY(visit(p,g.R,[&](Attr a){
+            const u32 remaining=r32(p+24)-8-(a.p-p);
+            if(a.p==old.p)return insert_stream(remaining-r32(a.p+4));
+            if(!done&&!old&&(a.type()>stream||
+               (a.type()==stream&&a.p[9]&&compare_stream(a,key)>0)))TRY(insert_stream(remaining));
+            return b.copy(a);
+        }));
+        if(!done)TRY(insert_stream(0));
+        auto si=attr(b.r,standard).value();w64(si+8,when);w64(si+16,when);
+        return commit(t);
+    }
+    int set_label(const char*name){
+        u8 value[256];u32 units;TRY(encode(name,value,128,units));
+        TRY(prepare_writer());
+        if(equal(name,label))return ok;
+        auto p=rec(3);Buffer image;TRY(image.alloc(h,g.R));
+        Builder b(image.p,g.R,3,r16(p+16),r16(p+22),r16(p+18));
+        bool added=false;
+        TRY(visit(p,g.R,[&](Attr a){
+            if(!added&&a.type()>=volname){
+                TRY(b.local(volname,value,units*2));added=true;
+            }
+            if(a.type()==volname)return a.named("")?ok:unsupported;
+            return b.copy(a);
+        }));
+        auto info=attr(image.p,volinfo);
+        if(!info||!added)return corrupt;
+        if(cancelled(h))return busy;
+        // Record 3 is itself the dirty marker. Keep the bit set while
+        // updating the name in both copies, then clear it after the flush.
+        w16(info.value()+10,1);
+        failed=true;TRY(set_dirty(true));TRY(save(3,image.p));TRY(flush());
+        TRY(set_dirty(false));memcpy(label,name,len(name)+1);failed=false;return ok;
+    }
+    static constexpr u32 time_masks[]={IFS_FS_METADATA_CREATED,IFS_FS_METADATA_MODIFIED,
+                                       IFS_FS_METADATA_CHANGED,IFS_FS_METADATA_ACCESSED};
+    static constexpr u64 epoch=116444736000000000ULL;
+    int get_meta(const Node&n,Meta&m)const{
+        auto si=attr(rec(n.id),standard).value();
+        m={sizeof m,IFS_FS_METADATA_ATTRIBUTES};m.attributes=n.attrs;
+        int64_t*values[]={&m.created_ns,&m.modified_ns,&m.changed_ns,&m.accessed_ns};
+        for(u32 i=0;i<4;i++){
+            u64 ticks=r64(si+8*i);
+            if(ticks<epoch-INT64_MAX/100||ticks>epoch+INT64_MAX/100)continue;
+            *values[i]=(int64_t(ticks)-int64_t(epoch))*100;m.mask|=time_masks[i];
+        }
+        return ok;
+    }
+    int set_meta(const Node&n,const Meta&m){
+        if(n.id<27||n.attrs&0x4c01)return denied;
+        if(!m.mask||(m.mask&~(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
+                              IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED)))return unsupported;
+        const int64_t*values[]={&m.created_ns,&m.modified_ns,&m.changed_ns,&m.accessed_ns};
+        auto p=rec(n.id);
+        Buffer image;TRY(image.alloc(h,g.R,false));memcpy(image.p,p,g.R);
+        auto si=attr(image.p,standard).value();
+        for(u32 i=0;i<4;i++)if(m.mask&time_masks[i]){
+            if(*values[i]%100)return invalid;
+            w64(si+8*i,epoch+*values[i]/100);
+        }
+        TRY(prepare_writer());if(cancelled(h))return busy;
+        failed=true;TRY(set_dirty(true));TRY(save(n.id,image.p));TRY(flush());
+        TRY(set_dirty(false));failed=false;return ok;
+    }

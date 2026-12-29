@@ -101,6 +101,18 @@ static int label(void*handle,char*out,u32 cap,u32*size){
     if(size)*size=0;
     ACTIVE;return text(out,cap,size,v.label);
 }
+static int set_label(void*handle,const char*name){
+    if(!name)return invalid;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    return v.set_label(name);
+}
+static int sync(void*handle){
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    return v.flush();
+}
 static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(!ifs_fs_host_v2_valid(h))return invalid;
     if(readonly(*h))return denied;
@@ -182,24 +194,52 @@ static int profile(Profile*p){
 }
 constexpr IfsFsCoreOpsV2 core{{2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate};
 constexpr IfsFsVolumeOpsV2 volume{
-    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT},
-    query,label,nullptr,nullptr,nullptr,check,nullptr,nullptr,nullptr,format};
+    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT},
+    query,label,set_label,sync,nullptr,check,nullptr,nullptr,nullptr,format};
 constexpr IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),4,0,IFS_FS_DEFRAG_ALL},map,plan,execute,verify,recover,release};
 constexpr IfsFsAllocationOpsV2 space{{2,sizeof(space),8,0,IFS_FS_ALLOCATION_MAP},allocation};
 constexpr IfsFsFormatProfileOpsV2 geometry{{2,sizeof(geometry),9,0,IFS_FS_FORMAT_PROFILE_DEFAULT},profile};
-#ifdef NATIVE_MODE
-static int mode(void*handle,const char*path,Meta*m){
-    if(!m||m->structure_bytes<sizeof(Meta))return invalid;
-    ACTIVE;Node n;TRY(v.find(path,n));*m={sizeof(Meta),IFS_FS_METADATA_MODE|IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP};
-    m->mode=n.mode;m->owner=n.uid;m->group=n.gid;return ok;
+static int list_stream(void*handle,const char*path,u32 index,char*out,u32 cap,u32*size){
+    if(!size)return invalid;
+    *size=0;
+    ACTIVE;Node n;TRY(v.find(path,n));
+    return v.stream_name(n,index,out,cap,size);
 }
-constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,IFS_FS_META_GET_MODE},mode};
-#endif
+static int read_stream(void*handle,const char*path,const char*name,u64 at,void*out,u32 count,u32*got){
+    if(!got)return invalid;
+    *got=0;
+    if(!out&&count)return invalid;
+    ACTIVE;Node n;TRY(v.find(path,n));return v.stream_read(n,name,at,out,count,got);
+}
+static int modify_stream(void*handle,const char*path,const char*name,u64 off,const void*data,u32 count,bool remove){
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    if((!data&&count)||off>UINT64_MAX-count||(!count&&off))return invalid;
+    Node n;TRY(v.find(path,n));return v.stream_edit(n,name,off,data,count,remove);
+}
+static int write_stream(void*h,const char*path,const char*name,u64 off,const void*data,u32 count,u32*written){
+    if(!written)return invalid;
+    *written=0;TRY(modify_stream(h,path,name,off,data,count,false));*written=count;return ok;
+}
+static int remove_stream(void*h,const char*path,const char*name){
+    return modify_stream(h,path,name,0,nullptr,0,true);
+}
+static int get_times(void*handle,const char*path,Meta*m){
+    if(!m||m->structure_bytes<sizeof(Meta))return invalid;
+    ACTIVE;Node n;TRY(v.find(path,n));return v.get_meta(n,*m);
+}
+static int set_times(void*handle,const char*path,const Meta*m){
+    if(!m||m->structure_bytes<sizeof(Meta))return invalid;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
+}
+constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES},get_times,set_times};
+constexpr IfsFsStreamsOpsV2 streams{{2,sizeof(streams),5,0,IFS_FS_STREAM_ALL},list_stream,read_stream,write_stream,remove_stream};
 constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
-#ifdef NATIVE_MODE
- &metadata.header
-#endif
-};
+                                 &metadata.header,&streams.header};
 constexpr u64 mask(){
     u64 m=0;for(auto*g:groups)m|=IFS_FS_GROUP_BIT(g->group_id);return m;
 }

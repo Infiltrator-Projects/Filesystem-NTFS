@@ -222,12 +222,12 @@ struct Volume : Session {
         }));
         return found==UINT32_MAX?missing:ok;
     }
-    int resolve(const char*path,u32&parent,char*name)const{
+    int resolve(const char*path,u32&parent,char*name,u32 avoid=0)const{
         if(!path||path[0]!='/'||!path[1])return invalid;
         parent=5;
         while(*path){
             TRY(component(path,name));if(!*path)return ok;
-            u32 i;TRY(lookup(parent,name,i));
+            u32 i;TRY(lookup(parent,name,i));if(i==avoid)return invalid;
             if(!(r16(rec(i)+22)&2))return invalid;
             parent=i;
         }
@@ -235,7 +235,7 @@ struct Volume : Session {
     }
     int find(const char*path,Node&n)const{
         if(path&&equal(path,"/"))return node(5,"/",n);
-        char name[256];u32 parent,i;TRY(resolve(path,parent,name));TRY(lookup(parent,name,i));
+        char name[768];u32 parent,i;TRY(resolve(path,parent,name));TRY(lookup(parent,name,i));
         return node(i,name,n);
     }
     int list(const Node&parent,u32 index,Node&n)const{
@@ -287,6 +287,7 @@ struct Volume : Session {
 #include "index.hpp"
 #include "format.hpp"
 #include "writer.hpp"
+#include "streams.hpp"
 #include "relocation.hpp"
 };
 }

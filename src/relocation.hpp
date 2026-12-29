@@ -74,7 +74,7 @@
                 if(!a.remote())return ok;
                 if(r16(a.p+12)&0x4001)return unsupported;
                 const bool can_move=i>=27&&!r16(a.p+12)&&
-                    ((a.type()==stream&&a.named(""))||(a.type()==indexdata&&a.named("$I30")));
+                    (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
                 return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
                     for(u64 j=0;j<n;j++){
@@ -130,9 +130,10 @@
         // live copy in the MFT. The staged cluster must match all its
         // bytes including zero-filled slack. Consume each such value once.
         for(u32 i=27;left&&i<count;i++)if(active(i)){
-            Attr a=attr(rec(i),stream);
-            if(!a||a.remote()||!a.size()||a.size()>g.C||r16(a.p+12))continue;
-            memset(live.p,0,g.C);memcpy(live.p,a.value(),a.size());TRY(consume());
+            TRY(visit(rec(i),g.R,[&](Attr a){
+                if(!left||a.type()!=stream||a.remote()||!a.size()||a.size()>g.C||r16(a.p+12))return ok;
+                memset(live.p,0,g.C);memcpy(live.p,a.value(),a.size());return consume();
+            }));
         }
         if(left)return corrupt;
         TRY(recovered.alloc(h,bitmap.size,false));memcpy(recovered.p,bitmap.p,bitmap.size);
@@ -154,45 +155,87 @@
         TRY(store_map(fresh.recovered.p));TRY(flush());TRY(set_dirty(false));
         recount();TRY(check());number=fresh.surplus;dirty=failed=false;return ok;
     }
-    struct Move {u32 i,at,n,gap;bool index;};
+    // The ordinal within the FILE record survives a resident/nonresident
+    // conversion. Native attribute instance numbers need not be consecutive.
+    struct Move {u32 i,ordinal,at,n,gap;};
     Attr payload_for(const Move&m)const{
-        return m.index?attr(rec(m.i),indexdata,"$I30"):attr(rec(m.i),stream);
+        auto r=rec(m.i),p=r+r16(r+20);
+        for(u32 j=0;j<m.ordinal;j++){
+            if(r32(p)==UINT32_MAX)return {};
+            p+=r32(p+4);
+        }
+        return r32(p)==UINT32_MAX?Attr{}:Attr{p};
     }
-    Buffer jobs,placement;u32 pending=0;
-    void clear_plan(){jobs.reset();placement.reset();pending=0;}
+    Buffer jobs,placement;u32 pending=0,changed=0;
+    void clear_plan(){jobs.reset();placement.reset();pending=changed=0;}
+    // Rebuild each record once even when several streams move together.
+    // Building a full preview during planning prevents an overfull FILE
+    // record from being discovered after staging the replacement clusters.
+    int moved_record(u32&cursor,u8*out)const{
+        const auto list=(const Move*)jobs.p;
+        const u32 first=cursor,i=list[first].i;
+        auto r=rec(i);
+        Builder b(out,g.R,i,r16(r+16),r16(r+22),r16(r+18));
+        u32 ordinal=0;
+        TRY(visit(r,g.R,[&](Attr a){
+            const u32 pos=ordinal++;
+            if(cursor>=pending||list[cursor].i!=i||list[cursor].ordinal!=pos)return b.copy(a);
+            const auto&m=list[cursor++];
+            char name[768]{};
+            if(a.p[9])TRY(decode(a.p+r16(a.p+10),a.p[9],name,sizeof name));
+            TRY(b.extent(a.type(),a.size(),g.C,m.at,name));
+            if(a.type()==stream&&!a.p[9]&&!a.remote()){
+                auto fn=attr(b.r,filename);
+                if(!fn||fn.remote()||fn.size()<66)return corrupt;
+                w64(fn.value()+40,g.C);
+            }
+            return ok;
+        }));
+        if(cursor==first||(cursor<pending&&list[cursor].i==i))return corrupt;
+        return ok;
+    }
     int plan(const Node&target,u32 policy){
         if(target.id!=5&&((target.type!=file&&target.type!=dir)||target.id<27))return unsupported;
         if(g.clusters>16777216)return unsupported;
         if(readonly(h))TRY(audit(false,false));
         else TRY(prepare_writer());
-        TRY(jobs.alloc(h,count*sizeof(Move)));TRY(placement.alloc(h,bitmap.size,false));
+        auto selected=[&](u32 i){return active(i)&&(target.id==5||target.id==i);};
+        auto movable=[](Attr a){return a.type()==stream||(a.type()==indexdata&&a.named("$I30"));};
+        u32 slots=0;
+        for(u32 i=27;i<count;i++)if(selected(i)){
+            TRY(visit(rec(i),g.R,[&](Attr a){if(movable(a)&&a.size())++slots;return ok;}));
+        }
+        if(!slots)return ok;
+        TRY(jobs.alloc(h,u64(slots)*sizeof(Move)));TRY(placement.alloc(h,bitmap.size,false));
         memcpy(placement.p,bitmap.p,bitmap.size);
-        for(u32 i=27;i<count;i++)if(active(i)&&(target.id==5||target.id==i)){
+        Buffer preview;TRY(preview.alloc(h,g.R));
+        for(u32 i=27;i<count;i++)if(selected(i)){
             if(cancelled(h))return busy;
-            const bool index=bool(r16(rec(i)+22)&2);
             if(attr(rec(i),0xc0))return unsupported;
+            u32 ordinal=0,start=pending;
             TRY(visit(rec(i),g.R,[&](Attr a){
-                return a.type()==stream&&a.remote()&&!a.named("")?unsupported:ok;
+                Move m{i,ordinal++};
+                if(!movable(a)||!a.size())return ok;
+                if(r16(a.p+12)||a.initial()!=a.size())return unsupported;
+                const bool index=a.type()==indexdata;
+                if(a.size()>g.bytes)return corrupt;
+                m.n=ceildiv(a.size(),g.C);
+                m.gap=policy&&!index?ceildiv(m.n,10):0;
+                if(a.remote()){
+                    if(r64(a.p+40)!=align(a.size(),g.C))return unsupported;
+                    u32 runs=0;
+                    TRY(a.runs(g.clusters,[&](u64,u64,u64,bool hole){++runs;return hole?unsupported:ok;}));
+                    if(!m.gap&&runs<2)return ok;
+                }else{
+                    if(index||a.size()>g.C)return unsupported;
+                    const u32 off=(a.value()-rec(i))%512;
+                    if(!policy&&off+a.size()<=510)return ok;
+                }
+                m.at=take(placement.p,m.n,m.gap);if(!m.at)return full;
+                ((Move*)jobs.p)[pending++]=m;
+                return ok;
             }));
-            Move m{i,0,0,0,index};
-            Attr a=payload_for(m);
-            if(!a||!a.size())continue;
-            if(r16(a.p+12)||a.initial()!=a.size())return unsupported;
-            m.n=ceildiv(a.size(),g.C);
-            m.gap=policy&&!index?ceildiv(m.n,10):0;
-            if(a.remote()){
-                if(r64(a.p+40)!=align(a.size(),g.C))return unsupported;
-                u32 runs=0;
-                TRY(a.runs(g.clusters,[&](u64,u64,u64,bool hole){++runs;return hole?unsupported:ok;}));
-                if(!m.gap&&runs<2)continue;
-            }else{
-                if(index||a.size()>g.C)return unsupported;
-                const u32 off=(a.value()-rec(i))%512;
-                if(!policy&&off+a.size()<=510)continue;
-                if(r32(rec(i)+24)-r32(a.p+4)+88>g.R)return full;
-            }
-            m.at=take(placement.p,m.n,m.gap);if(!m.at)return full;
-            ((Move*)jobs.p)[pending++]=m;
+            if(start!=pending){TRY(moved_record(start,preview.p));++changed;}
         }
         return ok;
     }
@@ -203,23 +246,23 @@
         TRY(reserved.alloc(h,bitmap.size,false));memcpy(reserved.p,bitmap.p,bitmap.size);
         TRY(final.alloc(h,bitmap.size,false));memcpy(final.p,bitmap.p,bitmap.size);
         const u32 batch=max(g.C,min(h.maximum_transfer_bytes,65536)/g.C*g.C);
-        TRY(copies.alloc(h,u64(pending)*g.R));TRY(data.alloc(h,batch,false));
+        TRY(copies.alloc(h,u64(changed)*g.R));TRY(data.alloc(h,batch,false));
         TRY(proof.alloc(h,batch,false));
+        u32 cursor=0;
+        for(u32 recno=0;recno<changed;recno++){
+            if(cursor>=pending)return corrupt;
+            TRY(moved_record(cursor,copies.p+u64(recno)*g.R));
+        }
+        if(cursor!=pending)return corrupt;
         for(u32 j=0;j<pending;j++){
-            const auto&m=((Move*)jobs.p)[j];auto r=rec(m.i);Attr a=payload_for(m);
-            Builder b(copies.p+j*g.R,g.R,m.i,r16(r+16),r16(r+22),r16(r+18));
-            TRY(visit(r,g.R,[&](Attr item){
-                if(item.p!=a.p)return b.copy(item);
-                return b.extent(item.type(),a.size(),g.C,m.at,m.index?"$I30":"");
-            }));
+            const auto&m=((Move*)jobs.p)[j];Attr a=payload_for(m);
+            if(!a)return corrupt;
             if(!a.remote()){
                 if(m.n!=1||bit(reserved.p,m.at))return corrupt;
                 memset(data.p,0,g.C);memcpy(data.p,a.value(),a.size());
                 TRY(write(u64(m.at)*g.C,data.p,g.C));TRY(verify(u64(m.at)*g.C,data.p,g.C));
                 mark(reserved.p,m.at,true);mark(final.p,m.at,true);
-                auto fn=attr(b.r,filename);
-                if(!fn||fn.remote()||fn.size()<66)return corrupt;
-                w64(fn.value()+40,g.C);bytes+=a.size();continue;
+                bytes+=a.size();continue;
             }
             TRY(a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
                 if(hole||v+n>m.n)return unsupported;
@@ -248,7 +291,7 @@
         failed=true;
         w16(attr(rec(3),volinfo).value()+10,1);TRY(save(3,rec(3)));
         TRY(store_map(reserved.p));TRY(flush());
-        for(u32 j=0;j<pending;j++)TRY(save(((Move*)jobs.p)[j].i,copies.p+j*g.R));
+        for(u32 j=0;j<changed;j++)TRY(save(r32(copies.p+u64(j)*g.R+44),copies.p+u64(j)*g.R));
         TRY(flush());TRY(store_map(final.p));TRY(flush());TRY(set_dirty(false));
         failed=false;recount();return ok;
     }
