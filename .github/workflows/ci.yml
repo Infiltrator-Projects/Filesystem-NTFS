@@ -1,51 +1,22 @@
-name: Build independent NTFS SO
+name: Common V2 build and tests
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   ntfs:
     runs-on: [self-hosted, Linux, X64, linux-native]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - run: |
-          for p in libssl-dev libsqlite3-dev cmake busybox-static cpio autoconf automake libtool libgcrypt20-dev; do
-            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
-            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
-          done
-      - name: Exercise a clean checkout through the public CMake entry point
-        run: test ! -e vendor/ntfs-3g
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-      - run: cmake --build build --parallel 2
-      - run: ctest --test-dir build --output-on-failure
-      - name: Test V2 host boundaries with AddressSanitizer
-        run: |
-          cmake -S . -B build-asan -DBUILD_TESTING=ON \
-            -DCMAKE_C_FLAGS='-fsanitize=address -fno-omit-frame-pointer' \
-            -DCMAKE_CXX_FLAGS='-fsanitize=address -fno-omit-frame-pointer' \
-            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address \
-            -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address
-          cmake --build build-asan --parallel 2
-          ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-asan \
-            -R '^ntfs-(native-v2-format|workspace-safety)$' --output-on-failure
-      - run: |
-          test -f build/NTFS.so
-          nm -D --defined-only build/NTFS.so | grep -F infiltrator_filesystem_api_v2
-          ! nm -D --defined-only build/NTFS.so | grep -E 'infiltrator_filesystem_.*_v1|ifs_bind_services|ifs_ntfs_worker_main'
-          ! nm -a build/NTFS.so | grep -E 'infiltrator_filesystem_ntfs_v1|ifs_bind_services|ifs_ntfs_worker_main'
-          bash tests/check_production_v2.sh build/NTFS.so
-          ! readelf -d build/NTFS.so | grep -Ei 'NEEDED.*(ntfs-3g|fuse)'
-          ! nm -D --defined-only build/NTFS.so | grep -E 'ntfs_(stage|verify|place|restore)_host_workspace'
-
-      - name: Verify exactly one PDF per runtime SO
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="$(mktemp -d)"
-          trap 'rm -rf "$stage"' EXIT
-          DESTDIR="$stage" cmake --install build
-          test "$(find "$stage" -type f | wc -l)" -eq 2
-          test -f "$stage/System/Filesystems/NTFS.so"
-          test -f "$stage/System/Resources/Documentation/Filesystem-NTFS.pdf"
-          test "$(head -c 5 "$stage/System/Resources/Documentation/Filesystem-NTFS.pdf")" = '%PDF-'
-    if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: make -j2 check
+      - run: make -j2 PROFILE=aggressive check
+      - run: make sanitise
+      - run: make packages run

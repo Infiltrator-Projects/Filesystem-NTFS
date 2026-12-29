@@ -12,52 +12,76 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
+## C++20 Common V2 provider 1.0.43
 
-## 1. Purpose and format scope
+One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
-NTFS, including native NTFS 3.1 data-volume formatting. This repository owns the format-specific implementation of `NTFS.so` for InfiltratorOS.
+The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified public header are pinned to [Libraries 40229eeab443](https://github.com/Infiltrator-Projects/Libraries/tree/40229eeab44333eb49039826aca43e6e70e5259b). The partition extension remains in this driver. The build checks inputs against [the recorded digests](tools/contracts.sha256).
 
-## 2. On-disk architecture and invariants
+## Operation contract
 
-Boot geometry, master file table, allocation bitmap, attributes and runlists define file and allocation ownership. Update-sequence fixups validate torn-write protection, including 512-byte subrecords within genuine 4Kn media. Resident data has no separate physical extent; sparse mappings contain logical gaps.
+| Group | Operations |
+| --- | --- |
+| CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
+| VOLUME | Query, read label, check the supported layout and format |
+| ALLOCATION | Partition-relative ranges, including partial pages |
+| DEFRAG | Map, plan, execute, verify, release and recover |
+| FORMAT_PROFILE | Default geometry, layout and format variant |
+| Partition descriptor suffix | Plan a slot and write the GPT, both tables and protective MBR |
 
-## 3. Common V2 implementation and capabilities
+The host selects and confirms the device and must independently establish exclusive unmounted ownership before any write. Each slot planner checks its own filesystem geometry. The GPT writer accepts a mixed layout, writes the backup first and verifies it before changing the primary. Formatting is separate.
 
-The same standalone `NTFS.so` serves Boot and the operating system through `infiltrator_filesystem_api_v2`. It exposes probe, mount, stat, list, read, create, write, remove, rename, truncate, query, label retrieval, format, checking, allocation and extent mapping, planning, relocation, verification and bounded recovery. Boot supplies a read-only host. Formatting supports logical sectors of 512, 1024, 2048 and 4096 bytes and labels of up to 128 UTF-16 code units. The existing formatter and namespace writer incorporate licensed NTFS-3G code. No external NTFS runtime is loaded.
+The registry issues opaque session and plan tokens. A non-blocking gate prevents reentrant changes, including a callback attempting to unmount its own session. Up to 32 read-only sessions may coexist. A writer excludes other sessions in the module. Consumers must negotiate groups and respect error returns. Optional features without capability bits are unavailable.
 
-Relocation stages and verifies new copies, protects the native volume state and allocated clusters before changing FILE records, and retains old allocations until the new records are durable. Only an explicit exclusive recovery request can reconcile an interrupted reservation. Ordinary reads and writes remain blocked during recovery. The driver requires NTFS 3.1, the dirty flag alone, matching mirrored system records, an entirely empty native log, no hibernation file, and a complete allocation audit. Every surplus cluster must match a distinct live data or index cluster byte for byte. An unexplained dirty volume, a journal requiring replay, a torn record, unsupported attributes or an incomplete copy must be left for native system recovery.
+### NTFS 3.1
 
-The scan is bounded to 16,777,216 clusters, a 256 MiB master file table, a 256 MiB log, 64 KiB clusters and 262,144 surplus clusters. The test contract covers process exits following successful flushes. General Windows journal replay, physical power-loss guarantees, rename and full original-system compatibility remain unqualified.
+The reader checks boot geometry, file and index update sequences, attribute limits, duplicate singleton attributes, UTF-16 names and runlists. A resident value can span a protected 512-byte boundary. The mapping operation locates the corresponding bytes in the update sequence array. Sparse reads return zeroes. Mounted records are bounded by 256 MiB and the volume bitmap by 512 MiB.
 
-## 4. Integrity, mutation, allocation and recovery
+Formatting accepts 512, 1024, 2048 and 4096-byte logical sectors, a label of up to 128 UTF-16 code units and host entropy for the serial number. The profile retains the previous 8 MiB to 256 TiB format bounds. Large geometries are unqualified. The writer requires NTFS 3.1 with power-of-two clusters from 512 bytes to 64 KiB, at least as large as the logical sector, at most 16,777,216 clusters, records no larger than 4 KiB, matching critical mirrors and a blank native log. It supports files, nested directory creation and empty directory removal. Rename requires a single-link regular file and a free destination. Compressed, encrypted, reparse and attribute-list variants are outside the writable profile.
 
-Compressed, encrypted and reparse-point files are outside the documented physical-map contract. Formatting leaves unallocated sectors untouched; full writable namespace, relocation, recovery and physical-media crash safety are separate qualifications. For destructive operations, require the applicable exclusive writable host, durability contract and format-specific validation. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success. Preserve original disk-format semantics; relocation and recovery are separate from ordinary file I/O.
+On clean writable mounts the driver checks the critical mirror and the first 8 KiB of the native log. The first edit or relocation plan checks the entire log, hibernation state and cluster ownership before any write. A nonempty journal tail can therefore reject an edit after a successful mount. A dirty mount runs the full recovery audit immediately. The driver loads the native uppercase table at first lookup and defers unused trailing MFT slots until reuse. New or extended file data is staged before its FILE reference changes. A fixed-length write inside initialised external data uses the audited mapping directly. The record update sequence advances with each rewrite. Neither writes nor cross-directory renames are atomic transactions. Windows log replay is outside this implementation.
 
-## 5. Build, installation and release
+Defrag policy 10 can move a small resident value into its own cluster and leave the next cluster free. The driver can also compact fragmented user directory indexes. It refuses unsupported named nonresident streams. Recovery compares every surplus cluster against a distinct live copy, including padded resident values. The driver checks mirror agreement, log state and allocation before reconciling reservations. Dirty state without this evidence is refused. Recovery is bounded to 262,144 surplus clusters.
 
-The target installation is `/System/Filesystems/NTFS.so` and `/System/Resources/Documentation/Filesystem-NTFS.pdf`. The project release policy is a portable amd64 DEB and a CPU-native source-first RUN, with GitHub's automatic source archive; do not treat this policy statement as verification of the current installer payload. The release workflow is the authoritative executable build and package specification. Historical adapters and test artifacts are not additional production filesystem authorities.
+The interoperability test covers 13 sector and cluster size combinations with NTFS-3G. Its tools are only used for testing. The default formatter continues to use 4 KiB clusters on small volumes.
 
-## 6. Qualification and limitations
+The [format data provenance](docs/provenance/README.md) describes the static system tables.
 
-[Recorded qualification workflow](https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions/runs/45526878687) · [Current workflows](https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions?query=branch%3Amain). A successful workflow establishes the tested scope only, not complete original-format parity, physical-media crash safety, or production BOOT/kernel integration. Use disposable images for destructive qualification.
+## Interruption and growth
 
-## 7. Technical references and provenance
+Defrag policy 0 requests contiguous data. Policy 10 requests adjacent free growth space rounded up to at least one public allocation unit per nonempty file. The extra gap stays out of other planned destinations and remains free after commit. Later filesystem activity can consume it. Verification checks the new layout, free space and native ownership.
 
-- [Provider implementation](module/ntfs_v2_probe.c)
-- [Native design or source provenance](native/filesystems/ntfs/DESIGN.md)
-- [Migration and source history](MIGRATION_STATUS.md)
-- [Original-format reference source](docs/NTFS.pdfstreams) and [PDF](docs/NTFS.pdf)
-- [Project philosophy](docs/PHILOSOPHY.md)
-- [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
+A failed host write can leave partial data. Stop using a faulted session, unmount, preserve the image and inspect a fresh copy. Recovery is an explicit maintenance operation for supported interruption states. There is no private on-disk marker, journal or recovery file.
 
-The original-format reference and historical migration notes describe different evidence from the current production provider. When descriptions disagree, the current exported descriptor, implementation, executable tests and exact-revision release evidence take precedence.
+## Offline build and qualification
 
-The [engineering reference](docs/NTFS-TECHNICAL-REFERENCE.md) adds field-level original-format guidance. The earlier manual is retained as a historical appendix in the PDF.
+Use GCC with C++20 support, GNU Make, binutils and Bash on amd64 Linux. Debian packaging also uses dpkg and xz. Sanitizers and PDF authoring tools are development-only. Builds use the reviewed [PDF](docs/NTFS.pdf). Its editable opening page is [GUIDE.svg](docs/GUIDE.svg). The previous technical reference follows with the original pagination. The [format notes](docs/NTFS-TECHNICAL-REFERENCE.md) and [historical material](docs/history/README.md) are separate from this build's implementation limits.
 
-### Native installation boundary
+```
+make
+make check
+make PROFILE=aggressive check
+make sanitise
+make packages
+make run
+make -s benchmark BASELINE=/absolute/path/to/released/NTFS.so > comparison.csv
+make -s exchange BASELINE=/absolute/path/to/released/NTFS.so
+```
 
-The released RUN executes the revision-pinned shell packager. Compilation and packaging use `/Temporary`; no Python interpreter, profiling workload, functional test executable or test-media creation runs during installation. Native optimisation retains `-O3`, native CPU tuning and LTO; PGO is disabled because it requires execution of a training workload. CI separately qualifies the actual package and provider. The existing Python qualification tools are development-only.
+Tests use disposable images. Each driver edits the other version's image during the exchange test. The benchmark alternates execution order and checks bytes after a fresh mount. Its memory host counts barriers and excludes physical storage latency. The combined rows include mount plus first create, read-only mount plus the first 64 KiB read, and a defrag session from mount through the initial map, relocation and unmount. As an optional fourth argument after the two module paths and format ID, the benchmark executable accepts an earlier build path to run all six orderings of three drivers.
 
-The offline writer supports regular-file rename, truncate and removal within the supported update profile. Release qualification exercises these operations on both installed builds with 512-byte and 4096-byte logical sectors.
+The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resources/Documentation/Filesystem-NTFS.pdf`. The offline RUN from make run produces a CPU-native DEB offline with native tuning and link-time optimisation. It uses a writable /Temporary when available and otherwise a disposable temporary directory. It performs no installation, profiling, functional tests or media creation. The package tests run separately under an isolated dpkg root.
 
-Rename accepts single-link regular files and refuses an existing destination. It adds a native filename and index entry and flushes before removing the original. A failure between those operations can leave two names on a dirty volume. Atomic Windows journal replay is outside this profile.
+### GitHub releases
+
+A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
+
+~~~sh
+bash filesystem-ntfs-1.0.43-native-installer.run --profile aggressive --build-only --output packages
+~~~
+
+The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.
+
+## Qualification still required
+
+Use disposable images only. The hosted ELF test uses Boot's Common V2 loader. An actual UEFI boot, kernel loading, root mounting, bidirectional exchange with Windows, native checks and repair, genuine power interruption and the full range of variants remain unverified.

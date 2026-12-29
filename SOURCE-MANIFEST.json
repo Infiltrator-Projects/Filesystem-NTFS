@@ -1,0 +1,9 @@
+{
+  "repository": "Infiltrator-Projects/Filesystem-NTFS",
+  "original_revision": "0fd0b68a1260dfa1dd1bf0d6a7234290b3a89b16",
+  "original_version": "1.0.42",
+  "common_header_revision": "40229eeab44333eb49039826aca43e6e70e5259b",
+  "common_repository": "Infiltrator-Projects/Libraries",
+  "export": "infiltrator_filesystem_api_v2",
+  "version": "1.0.43"
+}

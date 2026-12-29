@@ -1,0 +1,135 @@
+    static int format(const Host&host,const char*label){
+        Volume v(host);u8 name[256];u32 units=0;
+        TRY(encode(label,name,128,units));
+        u64 serial=0;TRY(ifs_fs_host_random_bytes_v2(&host,&serial,sizeof(serial)));
+        return v.initialise(name,units,serial);
+    }
+    int initialise(const u8*title,u32 units,u64 serial){
+        // Generate a data volume from native NTFS attributes. No prebuilt
+        // MFT, foreign volume image, helper program or embedded ELF.
+        const u32 sector=h.logical_sector_bytes;
+        const u64 bytes=h.volume_bytes-sector;
+        u32 cluster=4096;
+        while(bytes/cluster>UINT32_MAX&&cluster<65536)cluster*=2;
+        const u32 rs=max(1024,sector);const u64 n=bytes/cluster;
+        g={sector,cluster,rs,n,4,n/2,bytes};
+        count=64; // Grow in 64-record steps when file numbers run out.
+        TRY(records.alloc(h,count*rs));TRY(used.alloc(h,count/8));
+        TRY(bitmap.alloc(h,align(ceildiv(n,8),8)));
+        TRY(uppercase.alloc(h,131072));
+        for(u32 i=0;i<65536;i++)w16(uppercase.p+2*i,i);
+        for(auto&r:tables::upper)
+            for(u32 i=r[0];i<=r[1];i++)w16(uppercase.p+2*i,r[2]+i-r[0]);
+        for(u64 i=n;i<bitmap.size*8;i++)mark(bitmap.p,i,true);
+        auto own=[&](u64 lcn,u64 length){
+            for(u64 i=0;i<ceildiv(length,cluster);i++)mark(bitmap.p,lcn+i,true);
+        };
+        own(0,8192);own(2,used.size);own(g.mft,records.size);
+        u64 here=g.mft+ceildiv(records.size,cluster);
+        auto reserve=[&](u64 length){
+            u64 block=here;own(here,length);here+=ceildiv(length,cluster);return block;
+        };
+        const u64 defs=reserve(sizeof(tables::attrdef)),acl=reserve(sizeof(tables::acl_dir));
+        const u64 root=reserve(4096),map=reserve(bitmap.size),sds=reserve(262144+sizeof(tables::sds));
+        const u64 upper=reserve(uppercase.size),mirror_size=max(4*rs,cluster);
+        const u64 log=g.mirror+ceildiv(mirror_size,cluster),log_size=2*MiB;
+        if(here>g.mirror||log+ceildiv(log_size,cluster)>n)return full;
+        own(g.mirror,mirror_size);own(log,log_size);
+        const u64 when=stamp(h);
+        const char*system_names[]={"$MFT","$MFTMirr","$LogFile","$Volume","$AttrDef",".",
+            "$Bitmap","$Boot","$BadClus","$Secure","$UpCase","$Extend"};
+        const char*extensions[]={"$Quota","$ObjId","$Reparse"};
+        Keys roots,extra;Buffer tree;
+        TRY(roots.buf.alloc(h,12*sizeof(Key)));TRY(extra.buf.alloc(h,3*sizeof(Key)));
+        for(u32 i=0;i<count;i++){
+            const bool named=i<12||(i>=24&&i<27),allocated=named||i<16;
+            mark(used.p,i,allocated);
+            const u16 flags=!allocated?0:(i==5||i==11)?3:i==9?9:i>=24?13:1;
+            Builder b(rec(i),rs,i,i>0&&i<16?i:1,flags,named?1:0);
+            if(!allocated)continue;
+            const bool legacy=(i==3||i==4||i==5||i==7||!named);
+            const u32 attrs=i>=24?0x20000026:i==9?0x20000006:i==5?0x26:6;
+            TRY(attributes(b,when,attrs,legacy?0:(i==9||i==11||i>=24?257:256)));
+            if(named){
+                const char*name=i<12?system_names[i]:extensions[i-24];
+                const u64 parent=i<12?0x5000000000005ULL:0xb00000000000bULL;
+                const u64 size=i==0?records.size:i==1?mirror_size:i==2?log_size:i==4?sizeof(tables::attrdef):
+                    i==6?bitmap.size:i==7?8192:i==10?uppercase.size:0;
+                TRY(file_name(b,parent,name,(flags&2)?0x10000006:attrs,when,size,align(size,cluster),3));
+            }
+            if(legacy){
+                if(i==5)TRY(b.extent(security,sizeof(tables::acl_dir),cluster,acl));
+                else if(i==4)TRY(b.local(security,tables::acl_attr,sizeof(tables::acl_attr)));
+                else TRY(b.local(security,tables::acl,sizeof(tables::acl)));
+            }
+            switch(i){
+            case 0:
+                TRY(b.extent(stream,records.size,cluster,g.mft));
+                TRY(b.extent(bits,used.size,cluster,2));break;
+            case 1:TRY(b.extent(stream,mirror_size,cluster,g.mirror));break;
+            case 2:TRY(b.extent(stream,log_size,cluster,log));break;
+            case 3:{
+                const u8 version[12]={0,0,0,0,0,0,0,0,3,1,0,0};
+                TRY(b.local(volname,title,units*2));TRY(b.local(volinfo,version,12));
+                TRY(b.local(stream,nullptr,0));break;
+            }
+            case 4:TRY(b.extent(stream,sizeof(tables::attrdef),cluster,defs));break;
+            case 5:case 11:break;
+            case 6:TRY(b.extent(stream,bitmap.size,cluster,map));break;
+            case 7:TRY(b.extent(stream,8192,cluster,0));break;
+            case 8:
+                TRY(b.local(stream,nullptr,0));TRY(b.extent(stream,n*cluster,cluster,0,"$Bad",true));break;
+            case 9:
+                TRY(b.extent(stream,262144+sizeof(tables::sds),cluster,sds,"$SDS"));
+                TRY(b.local(rootkey,tables::hash_index,sizeof(tables::hash_index),"$SDH"));
+                TRY(b.local(rootkey,tables::id_index,sizeof(tables::id_index),"$SII"));break;
+            case 10:
+                TRY(b.extent(stream,uppercase.size,cluster,upper));
+                TRY(b.local(stream,tables::case_info,sizeof(tables::case_info),"$Info"));break;
+            case 24:
+                TRY(b.local(rootkey,tables::owner_index,sizeof(tables::owner_index),"$O"));
+                TRY(b.local(rootkey,tables::quota_index,sizeof(tables::quota_index),"$Q"));break;
+            case 25:TRY(b.local(rootkey,tables::object_index,sizeof(tables::object_index),"$O"));break;
+            case 26:TRY(b.local(rootkey,tables::reparse_index,sizeof(tables::reparse_index),"$R"));break;
+            default:TRY(b.local(stream,nullptr,0));break;
+            }
+            if(named)TRY(insert(i<12?roots:extra,reference(b.r),attr(b.r,filename).value()));
+        }
+        for(unsigned i=0;i<2;i++){
+            const u32 id=i?5:11;Buffer temp;TRY(temp.alloc(h,rs,false));
+            Builder b(temp.p,rs,id,id,3);
+            TRY(visit(rec(id),rs,[&](Attr a){return b.copy(a);}));
+            u32 blocks=0;TRY(index(b,i?roots:extra,tree,blocks,i!=0));
+            if(blocks!=i)return corrupt;
+            TRY(index_extents(b,root,blocks));memcpy(rec(id),temp.p,rs);
+        }
+        for(u32 i=0;i<count;i++)protect(rec(i));
+        Buffer boot,scratch;TRY(boot.alloc(h,8192));TRY(scratch.alloc(h,65536));
+        u8*p=boot.p;p[0]=0xeb;p[1]=0x52;p[2]=0x90;memcpy(p+3,"NTFS    ",8);
+        w16(p+11,sector);p[13]=cluster/sector;p[21]=0xf8;p[36]=128;p[38]=128;
+        w64(p+40,bytes/sector);w64(p+48,g.mft);w64(p+56,g.mirror);
+        p[64]=rs==cluster?1:u8(-__builtin_ctz(rs));
+        p[68]=cluster==4096?1:u8(-12);w64(p+72,serial);w16(p+510,0xaa55);
+        if(cancelled(h))return busy;
+        // No signature is published until the record table, both allocation
+        // maps, index, mirror and log are complete and durable.
+        TRY(write(0,scratch.p,sector));TRY(write(bytes,scratch.p,sector));TRY(flush());
+        TRY(write(sector,boot.p+sector,8192-sector));TRY(write(2*cluster,used.p,used.size));
+        TRY(write(g.mft*cluster,records.p,records.size));
+        TRY(write(g.mirror*cluster,records.p,mirror_size));
+        TRY(write(defs*cluster,tables::attrdef,sizeof(tables::attrdef)));
+        TRY(write(acl*cluster,tables::acl_dir,sizeof(tables::acl_dir)));
+        TRY(write(root*cluster,tree.p,4096));TRY(write(map*cluster,bitmap.p,bitmap.size));
+        for(u32 k=0;k<4;k++)TRY(write(sds*cluster+k*65536,scratch.p,65536));
+        TRY(write(sds*cluster,tables::sds,sizeof(tables::sds)));
+        TRY(write(sds*cluster+262144,tables::sds,sizeof(tables::sds)));
+        TRY(write(upper*cluster,uppercase.p,uppercase.size));
+        memset(scratch.p,255,scratch.size);
+        for(u64 k=0;k<log_size;k+=scratch.size){
+            if(cancelled(h))return busy;
+            TRY(write(log*cluster+k,scratch.p,scratch.size));
+        }
+        TRY(flush());
+        TRY(write(bytes,p,sector));TRY(flush());TRY(verify(bytes,p,sector));
+        TRY(write(0,p,sector));TRY(flush());return verify(0,p,sector);
+    }

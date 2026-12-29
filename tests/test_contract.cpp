@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// All destructive calls target memory owned by this test process.
+#include "host.hpp"
+#include <algorithm>
+static constexpr char file[]="/PROOF.BIN";
+static u64 get(const u8*p,unsigned n){
+    u64 v=0;while(n)v=(v<<8)|p[--n];return v;
+}
+static u32 crc(const u8*p,u32 bytes){
+    u32 table[256];
+    for(u32 i=0;i<256;i++){
+        u32 a=i;for(int j=0;j<8;j++)a=(a&1)?(a>>1)^0xedb88320u:a>>1;
+        table[i]=a;
+    }
+    u32 v=~0u;
+    while(bytes--)v=(v>>8)^table[(v^*p++)&255];
+    return ~v;
+}
+static void partition(Driver& mod,Disk& d){
+    const auto* ext=ifs_fs_partition_v2(mod.api);REQUIRE(ext);
+    auto h=d.host();u32 s=d.sector;
+    auto plan=[&](IfsPartitionV2& slot,u64 previous=0){
+        return ext->plan_partition(mod.api,d.image.size(),s,previous,&slot);
+    };
+    IfsPartitionV2 slots[]={{0,16<<20,"A"},{0,16<<20,"B"}};
+    IfsPartitionV2 bad{0,1048576,"small"};
+    REQUIRE(plan(bad)!=0);
+    OK(plan(slots[0]));OK(plan(slots[1],slots[0].offset+slots[0].bytes));
+    REQUIRE(slots[0].offset==1048576&&slots[1].offset==(17<<20));
+    std::vector<u8> mem(ifs_partition_workspace_v2(s));
+    IfsPartitionHostV2 ph{sizeof ph,IFS_PARTITION_V2_EXCLUSIVE,d.image.size(),s,s,
+        &d,h.read_at,h.write_at,h.flush,h.random_bytes,mem.data(),u32(mem.size()),0};
+    auto apply=[&]{return ext->create_partitions(&ph,slots,2);};
+    ph.flags=0;REQUIRE(apply()!=0);ph.flags=IFS_PARTITION_V2_EXCLUSIVE;
+    --ph.workspace_bytes;REQUIRE(apply()!=0);++ph.workspace_bytes;
+    --slots[1].offset;REQUIRE(apply()!=0);++slots[1].offset;
+    d.no_entropy=true;REQUIRE(apply()!=0&&!d.io.writes);d.no_entropy=false;
+    d.fail_flush=1;REQUIRE(apply()!=0&&d.io.writes==1&&d.io.flushes==1);
+    REQUIRE(!get(d.image.data()+510,2));
+    d.fail_flush=0;d.io={};
+    d.fail_read=1;REQUIRE(apply()!=0&&d.io.writes==1);d.fail_read=0;d.io={};
+    OK(apply());REQUIRE(d.io.writes==2&&d.io.flushes==2);
+    REQUIRE(get(d.image.data()+510,2)==0xaa55&&d.image[450]==0xee);
+    u64 last=d.image.size()/s-1;
+    for(u64 k:{u64(1),last}){
+        u8* p=d.image.data()+k*s;
+        REQUIRE(!std::memcmp(p,"EFI PART",8)&&get(p+24,8)==k&&get(p+32,8)==last+1-k);
+        u8 buf[92];std::memcpy(buf,p,92);std::memset(buf+16,0,4);
+        REQUIRE(get(p+12,4)==92&&crc(buf,92)==get(p+16,4));
+        auto lba=get(p+72,8);REQUIRE(lba==(k==1?2:last-16384/s));
+        u8* entries=d.image.data()+lba*s;
+        REQUIRE(crc(entries,16384)==get(p+88,4));
+        REQUIRE(!std::memcmp(entries,d.image.data()+2*s,16384));
+        for(int j=0;j<2;j++){
+            auto row=entries+j*128;
+            REQUIRE(get(row+32,8)*s==slots[j].offset);
+            REQUIRE((get(row+40,8)+1)*s==slots[j].offset+slots[j].bytes);
+        }
+    }
+    std::fill(d.image.begin(),d.image.end(),0);d.io={};
+}
+static void mapping(Driver& mod,Disk& d,void* v,const u8*p,u32 n){
+    u64 pos=0;u32 count=0;
+    for(u32 i=0;i<4096;i++){
+        IfsFsExtentV2 e{};int rc=mod.df->map(v,file,i,&e,1,&count);
+        if(rc==IFS_FS_END){REQUIRE(pos==n&&!count);break;}
+        REQUIRE(!rc&&count==1&&e.logical_offset==pos&&!e.flags&&e.length&&e.length<=n-pos);
+        REQUIRE(e.physical_offset<d.image.size()&&e.length<=d.image.size()-e.physical_offset);
+        REQUIRE(!std::memcmp(p+pos,d.image.data()+e.physical_offset,e.length));pos+=e.length;
+    }
+    REQUIRE(pos==n);
+    Info info{};info.structure_bytes=sizeof info;OK(mod.v->query(v,&info));
+    u64 at=0,unknown=0,available=0;
+    for(u32 i=0;i<10000;i++){
+        IfsFsAllocationRangeV2 range{};
+        int rc=mod.space->map(v,at,&range,1,&count);
+        REQUIRE(ifs_fs_allocation_page_v2_valid(d.image.size(),at,rc,&range,1,count,&at,&unknown));
+        if(rc==IFS_FS_END)break;
+        if(range.state==IFS_FS_SPACE_FREE)available+=range.length;
+    }
+    REQUIRE(at==d.image.size()&&!unknown&&available==info.free_bytes);
+    IfsFsAllocationRangeV2 range{};
+    REQUIRE(mod.space->map(v,at+1,&range,1,&count)!=0&&!count);
+}
+static void run(Driver& mod,u32 s){
+    bool nt=!std::strcmp(mod.api->format_id,"ntfs");
+    Disk d(s);partition(mod,d);
+    d.limit=4096;auto h=d.host();auto ro=d.host(true);
+    auto c=mod.c;auto v=mod.v;auto df=mod.df;
+    void* vol=nullptr;Info info{};info.structure_bytes=sizeof info;
+    u32 variant=42;
+    REQUIRE(c->probe(&ro,&variant)==IFS_FS_NOT_FOUND&&variant==0);
+    auto bad=h;bad.capabilities&=~IFS_FS_HOST_DURABLE;
+    REQUIRE(v->format(&bad,1,"",0)!=0&&v->format(&ro,1,"",0)!=0);
+    bad=h;bad.legacy_codepage=437;REQUIRE(v->format(&bad,1,"",0)==IFS_FS_UNSUPPORTED);
+    d.cancelled=true;REQUIRE(v->format(&h,1,"",0)!=0);d.cancelled=false;
+    d.no_entropy=true;bad=h;bad.structure_bytes=IFS_FS_HOST_V2_ENTROPY_BYTES;
+    REQUIRE(v->format(&bad,1,"",0)!=0);d.no_entropy=false;
+    REQUIRE(v->format(&h,1,"",1)!=0&&!d.io.writes);
+    d.fail_flush=1;REQUIRE(v->format(&h,1,"",0)!=0);d.fail_flush=0;
+    REQUIRE(c->probe(&ro,&variant)!=0);
+    OK(v->format(&h,1,"Lab",0));OK(c->probe(&ro,&variant));REQUIRE(variant==1);
+    d.fail_read=d.io.reads+1;REQUIRE(c->mount(&h,&vol,&info)!=0&&!vol&&!d.allocated);d.fail_read=0;
+    OK(c->mount(&h,&vol,&info));REQUIRE(vol);
+    void* other=nullptr;REQUIRE(c->mount(&ro,&other,&info)!=0&&!other&&v->format(&h,1,"",0)!=0);
+    char label[64];u32 size=0;OK(v->label(vol,label,sizeof label,&size));REQUIRE(size==3&&!std::strcmp(label,"Lab"));
+    REQUIRE(v->label(vol,label,2,&size)!=0);
+    auto writes=d.io.writes;
+    d.cancelled=true;REQUIRE(c->create(vol,file,IFS_FS_ENTRY_FILE)!=0);d.cancelled=false;
+    REQUIRE(c->create(vol,"/../x",IFS_FS_ENTRY_FILE)!=0&&d.io.writes==writes);
+    OK(c->create(vol,file,IFS_FS_ENTRY_FILE));REQUIRE(c->create(vol,file,IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
+    std::vector<u8> src(77767),out(src.size());
+    for(u32 i=0;i<src.size();i++)src[i]=u8(i*37+i/17);
+    OK(c->write(vol,file,0,src.data(),465));mapping(mod,d,vol,src.data(),465);
+    if(nt){
+        auto reserved_tile=[&](){
+            void* token=nullptr;u64 moved=0;
+            OK(df->plan(vol,file,10,&token));OK(df->execute(vol,token,&moved));
+            OK(df->verify(vol,token));df->release_plan(vol,token);
+            REQUIRE(moved==465);mapping(mod,d,vol,src.data(),465);
+            IfsFsExtentV2 extent{};u32 used=0;
+            OK(df->map(vol,file,0,&extent,1,&used));
+            REQUIRE(used==1&&extent.length==465&&!(extent.physical_offset%info.block_bytes));
+            IfsFsAllocationRangeV2 r{};
+            OK(mod.space->map(vol,extent.physical_offset+info.block_bytes,&r,1,&used));
+            REQUIRE(used==1&&r.state==IFS_FS_SPACE_FREE&&r.length>=info.block_bytes);
+        };
+        reserved_tile();
+    }
+    REQUIRE(c->read(vol,file,UINT64_MAX,out.data(),1)!=0&&c->write(vol,file,UINT64_MAX,src.data(),2)!=0);
+    OK(c->write(vol,file,0,src.data(),src.size()));
+    std::memset(src.data()+4093,133,20000);
+    OK(c->write(vol,file,4093,src.data()+4093,20000));
+    mapping(mod,d,vol,src.data(),src.size());
+    if(nt){
+        OK(c->create(vol,"/Café.txt",IFS_FS_ENTRY_FILE));REQUIRE(c->create(vol,"/CAFÉ.TXT",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
+        OK(c->create(vol,"/.hidden",IFS_FS_ENTRY_FILE));OK(c->create(vol,"/dir",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->rename(vol,"/.hidden","/dir/moved"));REQUIRE(c->remove(vol,"/dir")!=0);
+        OK(c->remove(vol,"/dir/moved"));OK(c->remove(vol,"/dir"));OK(c->remove(vol,"/Café.txt"));
+    }else{
+        auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(mod.api,2);REQUIRE(m);
+        IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
+        OK(m->get(vol,file,&meta));REQUIRE((meta.mask&IFS_FS_METADATA_MODE)&&(meta.mode&0777)==0644);
+        REQUIRE(c->create(vol,"/dir",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_UNSUPPORTED);
+    }
+    for(u32 policy:{0u,10u}){
+        void* plan=nullptr;u64 moved=0;
+        REQUIRE(df->plan(vol,file,11,&plan)!=0&&!plan);
+        OK(df->plan(vol,file,policy,&plan));REQUIRE(plan&&df->verify(vol,plan)!=0);
+        REQUIRE(c->remove(vol,file)!=0&&df->execute(vol,nullptr,&moved)!=0);
+        OK(df->execute(vol,plan,&moved));if(policy)REQUIRE(moved==src.size());
+        OK(df->verify(vol,plan));REQUIRE(df->execute(vol,plan,&moved)!=0);
+        df->release_plan(vol,plan);REQUIRE(df->verify(vol,plan)!=0);
+        std::fill(out.begin(),out.end(),0);OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);
+        mapping(mod,d,vol,src.data(),src.size());
+    }
+    char name[32];
+    for(int i=0;i<128;i++){
+        std::snprintf(name,sizeof name,"/N%03d",i);
+        OK(c->create(vol,name,IFS_FS_ENTRY_FILE));
+    }
+    u64 errors=1;OK(v->check(vol,0,&errors));REQUIRE(!errors);
+    u64 fixes=1;OK(df->recover(vol,0,&fixes));REQUIRE(!fixes);
+    auto stale=vol;OK(c->unmount(vol));REQUIRE(!d.allocated);
+    ro.structure_bytes=IFS_FS_HOST_V2_BASE_BYTES;ro.random_bytes=nullptr;
+    writes=d.io.writes;OK(c->mount(&ro,&vol,&info));OK(c->mount(&ro,&other,&info));
+    REQUIRE(c->unmount(stale)==IFS_FS_INVALID&&c->remove(vol,file)!=0);
+    OK(c->unmount(other));
+    for(int i=0;i<128;i++){
+        std::snprintf(name,sizeof name,"/N%03d",i);
+        Entry e{};e.structure_bytes=sizeof e;
+        OK(c->stat(vol,name,&e));REQUIRE(e.type==IFS_FS_ENTRY_FILE);
+    }
+    OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);
+    REQUIRE(df->recover(vol,0,&fixes)!=0);OK(c->unmount(vol));REQUIRE(d.io.writes==writes&&!d.allocated);
+    auto clean=d.image;
+    if(nt){
+        // Corrupt the last byte, well beyond both journal restart pages.
+        const auto* boot=d.image.data();
+        const u64 mirror=get(boot+56,8)*s*boot[13];
+        const u64 last=mirror+4*std::max(s,1024u)+(2u<<20)-1;
+        REQUIRE(last<d.image.size()&&d.image[last]==255);
+        d.image[last]^=1;
+        const auto written=d.io.writes;
+        OK(c->mount(&h,&vol,&info));
+        OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);
+        void* badplan=nullptr;
+        REQUIRE(c->write(vol,file,0,src.data(),4096)==IFS_FS_UNSUPPORTED);
+        REQUIRE(c->create(vol,"/REFUSE",IFS_FS_ENTRY_FILE)==IFS_FS_UNSUPPORTED);
+        REQUIRE(df->plan(vol,file,10,&badplan)==IFS_FS_UNSUPPORTED&&!badplan);
+        OK(c->unmount(vol));REQUIRE(written==d.io.writes&&!d.allocated);
+        d.image=clean;
+        OK(c->mount(&h,&vol,&info));
+        d.fail_read=d.io.reads+1;
+        Entry e{};e.structure_bytes=sizeof e;
+        REQUIRE(c->stat(vol,file,&e)==IFS_FS_IO_ERROR);
+        d.fail_read=0;
+        OK(c->stat(vol,file,&e));REQUIRE(e.size_bytes==src.size());
+        REQUIRE(c->create(vol,"/HiberFil.Sys",IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS);
+        REQUIRE(c->rename(vol,file,"/hiberfil.sys")==IFS_FS_ACCESS);
+        OK(c->unmount(vol));REQUIRE(written==d.io.writes&&!d.allocated);
+    }
+    // Reuse a name and inode after shrink, rename and removal. Positive
+    // writable lookups must never obscure a change or leak into a new lease.
+    OK(c->mount(&h,&vol,&info));
+    Entry entry{};entry.structure_bytes=sizeof entry;
+    OK(c->stat(vol,file,&entry));REQUIRE(entry.size_bytes==src.size());
+    OK(c->truncate(vol,file,37));
+    OK(c->stat(vol,file,&entry));REQUIRE(entry.size_bytes==37);
+    OK(c->rename(vol,file,"/MOVED.BIN"));
+    REQUIRE(c->stat(vol,file,&entry)==IFS_FS_NOT_FOUND);
+    OK(c->stat(vol,"/MOVED.BIN",&entry));REQUIRE(entry.size_bytes==37);
+    OK(c->remove(vol,"/MOVED.BIN"));
+    REQUIRE(c->stat(vol,"/MOVED.BIN",&entry)==IFS_FS_NOT_FOUND);
+    OK(c->create(vol,file,IFS_FS_ENTRY_FILE));OK(c->stat(vol,file,&entry));
+    REQUIRE(!entry.size_bytes);OK(c->unmount(vol));REQUIRE(!d.allocated);
+    d.image=clean;
+    // Force the reservation barrier to fail after its writes. A fresh session
+    // must verify ownership before accepting explicit recovery.
+    OK(c->mount(&h,&vol,&info));void* plan=nullptr;
+    OK(df->plan(vol,file,10,&plan));
+    u64 moved=0;d.fail_flush=d.io.flushes+(nt?2:4);
+    REQUIRE(df->execute(vol,plan,&moved)!=0&&!moved);df->release_plan(vol,plan);
+    REQUIRE(c->unmount(vol)!=0);d.fail_flush=0;
+    REQUIRE(c->mount(&ro,&vol,&info)!=0&&!vol);OK(c->mount(&h,&vol,&info));
+    REQUIRE(c->read(vol,file,0,out.data(),out.size())!=0);
+    OK(df->recover(vol,0,&fixes));REQUIRE(fixes);
+    OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);
+    OK(c->unmount(vol));REQUIRE(!d.allocated);
+    d.image=clean;writes=d.io.writes;
+    if(nt){
+        auto p=d.image.data();auto mft=get(p+48,8)*s*p[13];REQUIRE(mft+510<d.image.size());
+        p[mft+510]^=1;
+    }else d.image[8192+1312]=1;
+    REQUIRE(c->mount(&h,&vol,&info)!=0&&!vol&&d.io.writes==writes);
+    d.image=clean;OK(c->mount(&h,&vol,&info));
+    d.fail_write=d.io.writes+1;
+    REQUIRE(c->write(vol,file,0,src.data(),4096)!=0);REQUIRE(c->unmount(vol)!=0&&!d.allocated);
+    std::printf("%s %u Contract, partitions, mapping, edits, defrag, recovery, damaged media PASS\n",mod.api->format_id,s);
+}
+int main(int argc,char**argv){
+    REQUIRE(argc==3);
+    Driver driver(argv[1],argv[2]);
+    auto api=driver.api;
+    REQUIRE(!ifs_fs_api_v2_valid(api,"other"));
+    for(unsigned i=0;i<=10;i++){
+        auto g=ifs_fs_group_v2(api,i);
+        REQUIRE(!api->query_group(i,1,1)&&!api->query_group(i,3,4)&&!api->query_group(i,3,1));
+        REQUIRE(api->query_group(i,2,2)==g&&api->query_group(i,1,3)==g);
+    }
+    auto f=(const IfsFsFormatProfileOpsV2*)ifs_fs_group_v2(api,9);
+    IfsFsFormatProfileV2 p{};p.structure_bytes=sizeof p;
+    REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));
+    for(u32 s:{512u,4096u})run(driver,s);
+    for(u32 s:{512u,1024u,2048u,4096u}){
+        bool ufs=!std::strcmp(argv[2],"ufs1");
+        Disk d(s,p.minimum_bytes+(ufs?16384:0));auto h=d.host();
+        OK(driver.v->format(&h,p.format_variant,"Min",0));
+        void* vol=nullptr;Info info{};info.structure_bytes=sizeof info;
+        OK(driver.c->mount(&h,&vol,&info));OK(driver.c->unmount(vol));REQUIRE(!d.allocated);
+    }
+}

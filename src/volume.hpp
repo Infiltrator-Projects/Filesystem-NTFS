@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "records.hpp"
+namespace fs {
+struct Volume : Session {
+    using Session::Session;
+    static constexpr char id[]="ntfs";
+    static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
+        IFS_FS_LAYOUT_BLOCKED_GROWTH,8*MiB,64*MiB,u64(1)<<48,0};
+    static bool fits(u64 bytes,u32 sector){
+        return power(sector)&&sector>=512&&sector<=4096&&bytes%sector==0&&
+               bytes>=defaults.minimum_bytes&&bytes<=defaults.maximum_bytes;
+    }
+    struct Geometry {u32 sector=0,C=0,R=0;u64 clusters=0,mft=0,mirror=0,bytes=0;};
+    Geometry g{};
+    Buffer records,used,bitmap;
+    mutable Buffer uppercase;
+    u32 count=0,loaded=0;
+    // Skip trailing unused FILE slots on open. Keep every active record and
+    // read each reused slot, including its native sequence, before changing it.
+    int load_through(u32 slots){
+        if(slots<=loaded)return ok;
+        if(slots>count||!loaded)return corrupt;
+        TRY(transfer(attr(rec(0),stream),u64(loaded)*g.R,rec(loaded),u64(slots-loaded)*g.R));
+        loaded=slots;return ok;
+    }
+    u8*rec(u32 n)const{return records.p+size_t(n)*g.R;}
+    bool active(u64 i)const{return i<count&&bit(used.p,i);}
+    static int geometry(const Host&h,Geometry&out){
+        if(h.volume_bytes<512)return missing;
+        u8 b[512];TRY(ifs_fs_host_read_bytes_v2(&h,0,b,512));
+        if(!same(b+3,"NTFS    ",8))return missing;
+        const u32 s=r16(b+11);
+        if(r16(b+510)!=0xaa55||!power(s)||s<512||s>4096||!power(b[13])||
+           r16(b+14)||b[16]||r16(b+17)||r16(b+19)||r16(b+22)||r32(b+32))return corrupt;
+        if(s!=h.logical_sector_bytes)return unsupported;
+        const u32 cluster=s*b[13];const u64 sectors=r64(b+40);
+        const int exponent=int8_t(b[64]);
+        if(cluster>65536||exponent==0||exponent< -16||!sectors||sectors>h.volume_bytes/s)return corrupt;
+        const u32 rs=exponent<0?1u<<(-exponent):cluster*exponent;
+        const u64 n=sectors/b[13],m=r64(b+48),mirror=r64(b+56);
+        if(!power(rs)||rs<512||rs>65536||!m||m>=n||!mirror||mirror>=n||mirror==m)return corrupt;
+        out={s,cluster,rs,n,m,mirror,sectors*s};
+        return ok;
+    }
+    static int probe(const Host&h,u32&variant){
+        Geometry layout;TRY(geometry(h,layout));variant=1;return ok;
+    }
+    int transfer(Attr a,u64 pos,void*p,u64 n,bool writing=false)const{
+        if(!a||pos>a.size()||n>a.size()-pos)return corrupt;
+        if(r16(a.p+12)&0x4001)return unsupported;
+        if(!a.remote()){
+            if(writing)return unsupported;
+            memcpy(p,a.value()+pos,n);return ok;
+        }
+        auto dst=(u8*)p;
+        u64 done=0;
+        TRY(a.runs(g.clusters,[&](u64 v,u64 block,u64 units,bool hole){
+            const u64 start=v*g.C,lo=max(pos,start),hi=min(pos+n,start+units*g.C);
+            if(hi<=lo)return ok;
+            u64 chunk=hi-lo;
+            if(chunk>UINT32_MAX)return unsupported;
+            if(writing&&hole)return unsupported;
+            const u64 at=block*g.C+(lo-start);
+            if(writing)TRY(write(at,dst+done,chunk));
+            else{
+                u64 live=hole||lo>=a.initial()?0:min(chunk,a.initial()-lo);
+                if(live)TRY(read(at,dst+done,live));
+                if(live<chunk)memset(dst+done+live,0,chunk-live);
+            }
+            done+=chunk;return ok;
+        }));
+        return done==n?ok:corrupt;
+    }
+    int load(Attr a,Buffer&buf,u64 limit)const{
+        if(!a||!a.size()||a.size()>limit)return unsupported;
+        TRY(buf.alloc(h,a.size(),false));return transfer(a,0,buf.p,a.size());
+    }
+    int validate(u8*p)const{
+        TRY(restore(p,g.R,"FILE"));
+        if(!(r16(p+22)&1))return corrupt;
+        u32 seen=0;
+        return visit(p,g.R,[&](Attr a){
+            // Several FILE_NAME aliases are legal. System attributes and the
+            // unnamed data stream may only appear once in this record.
+            if(a.named("")&&(a.type()==standard||a.type()==stream||a.type()==volinfo||
+                a.type()==volname||a.type()==bits)){
+                u32 mask=1u<<(a.type()/16);
+                if(seen&mask)return corrupt;
+                seen|=mask;
+            }
+            if(a.type()==attrlist)return unsupported;
+            if(a.remote()){
+                if(r64(a.p+24)>=g.clusters||a.size()>(r64(a.p+24)+1)*g.C)return corrupt;
+                return a.runs(g.clusters,[](u64,u64,u64,bool){return ok;});
+            }
+            return ok;
+        });
+    }
+    int open(){
+        TRY(geometry(h,g));
+        Buffer first;TRY(first.alloc(h,g.R,false));TRY(read(g.mft*g.C,first.p,g.R));
+        TRY(validate(first.p));
+        Attr table=attr(first.p,stream),in_use=attr(first.p,bits);
+        if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R||
+           !in_use||in_use.size()<ceildiv(table.size()/g.R,8))return corrupt;
+        if(table.size()>256*MiB)return unsupported;
+        TRY(load(in_use,used,MiB));TRY(records.alloc(h,table.size(),false));
+        count=records.size/g.R;loaded=count;
+        while(loaded>16&&!active(loaded-1))--loaded;
+        TRY(transfer(table,0,records.p,u64(loaded)*g.R));
+        for(u32 i=0;i<loaded;++i){
+            if(active(i)){TRY(validate(rec(i)));}
+            else if(i<12)return corrupt;
+        }
+        if(!same(rec(0),first.p,g.R))return corrupt;
+        Attr v=attr(rec(3),volinfo),l=attr(rec(3),volname);
+        if(!v||v.remote()||v.size()<12)return corrupt;
+        if(l){
+            if(l.remote()||l.size()>256||l.size()%2)return corrupt;
+            TRY(decode(l.value(),l.size()/2,label,sizeof(label)));
+        }
+        if(v.value()[8]!=3||v.value()[9]>1)return unsupported;
+        const u16 flags=r16(v.value()+10);
+        if(flags&~1u)return unsupported;
+        dirty=flags&1;
+        if(dirty&&readonly(h))return unsupported;
+        const Attr allocation=attr(rec(6),stream);
+        if(!allocation||!allocation.remote()||allocation.size()<ceildiv(g.clusters,8))return corrupt;
+        TRY(load(allocation,bitmap,512*MiB));
+        Attr up=attr(rec(10),stream);
+        if(!up||up.size()!=131072||up.initial()!=up.size())return unsupported;
+        info={sizeof(Info),1,255,g.C,g.bytes,0};recount();
+        if(!readonly(h)){
+            if(v.value()[9]!=1||g.R>4096||g.clusters>16777216||
+               !in_use.remote())return unsupported;
+            // Refuse inconsistent system records and active journal headers
+            // immediately. A dirty image always takes the full recovery path.
+            if(dirty){TRY(load_through(count));TRY(audit(true,true));}
+            else {TRY(mirrors());TRY(blank_log(8192));}
+        }
+        return ok;
+    }
+    void recount(){
+        info.free_bytes=(g.clusters-set_bits(bitmap.p,g.clusters))*g.C;
+    }
+    u32 region(u64 at,u64&stop)const{
+        u64 cluster=at/g.C;
+        if(cluster>=g.clusters){stop=h.volume_bytes;return IFS_FS_SPACE_RESERVED;}
+        const bool owned=bit(bitmap.p,cluster);
+        while(++cluster<g.clusters&&bit(bitmap.p,cluster)==owned){}
+        stop=cluster*g.C;return owned?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
+    }
+    int load_case()const{
+        if(uppercase.p)return ok;
+        auto up=attr(rec(10),stream);
+        int rc=load(up,uppercase,131072);
+        if(rc)uppercase.reset();
+        return rc;
+    }
+    int compare(const u8*x,u32 nx,const u8*y,u32 ny)const{
+        for(unsigned i=0;i<min(nx,ny);i++){
+            u16 a=r16(uppercase.p+2*r16(x+2*i)),b=r16(uppercase.p+2*r16(y+2*i));
+            if(a!=b)return a<b?-1:1;
+        }
+        return int(nx)-int(ny);
+    }
+    int node(u32 i,const char*name,Node&out)const{
+        if(!active(i))return missing;
+        auto p=rec(i);Attr si=attr(p,standard);
+        if(!si||si.remote()||si.size()<36)return corrupt;
+        out.id=i;out.attrs=r32(si.value()+32);
+        out.type=(r16(p+22)&2)?dir:file;
+        if(out.attrs&0x400)out.type=IFS_FS_ENTRY_LINK;
+        Attr a=attr(p,stream);out.size=a?a.size():0;
+        memcpy(out.name,name,len(name)+1);return ok;
+    }
+    // A directory is a native B-tree. Branch separator keys are entries
+    // in their own right. Each child is visited before its separator.
+    template<class Fn>int walk(u8*index,u32 bytes,Attr nodes,u32 block,u32 depth,u32&budget,Fn&fn)const{
+        if(depth>12||!budget||bytes<16)return corrupt;
+        --budget;
+        u32 pos=r32(index),limit=r32(index+4);
+        if(pos<16||pos%8||limit>bytes||pos>limit||r32(index+8)>bytes)return corrupt;
+        while(limit-pos>=16){
+            u8*p=index+pos;u32 n=r16(p+8),key=r16(p+10),flags=r16(p+12);
+            if(n<16||n%8||n>limit-pos||flags>3||16+key+8*(flags&1)>n)return corrupt;
+            if(flags&1){
+                if(!nodes||!nodes.remote()||!block)return corrupt;
+                const u64 child=r64(p+n-8),stride=g.C<=block?g.C:512;
+                if(child>=nodes.size()/stride||child*stride%block)return corrupt;
+                Buffer buf;TRY(buf.alloc(h,block,false));TRY(transfer(nodes,child*stride,buf.p,block));
+                TRY(restore(buf.p,block,"INDX"));if(r64(buf.p+16)!=child)return corrupt;
+                TRY(walk(buf.p+24,block-24,nodes,block,depth+1,budget,fn));
+            }
+            if(flags&2)return ok;
+            if(key<66||key!=66+2u*p[80]||!p[80])return corrupt;
+            const u64 index_number=r64(p)&0xffffffffffffULL;
+            if(!active(index_number)||r16(rec(index_number)+16)!=r16(p+6))return corrupt;
+            TRY(fn(u32(index_number),p+16));
+            pos+=n;
+        }
+        return corrupt;
+    }
+    template<class Fn>int entries(u32 index,Fn fn)const{
+        if(!active(index)||!(r16(rec(index)+22)&2))return invalid;
+        Attr root=attr(rec(index),rootkey,"$I30");if(!root||root.remote()||root.size()<32)return corrupt;
+        auto p=root.value();const u32 b=r32(p+8);
+        if(r32(p)!=filename||!power(b)||b<512||b>65536)return corrupt;
+        auto a=attr(rec(index),indexdata,"$I30");u32 left=65536;
+        return walk(p+16,root.size()-16,a,b,0,left,fn);
+    }
+    int lookup(u32 parent,const char*name,u32&found)const{
+        TRY(load_case());
+        u8 utf[510];u32 n;TRY(encode(name,utf,255,n));found=UINT32_MAX;
+        TRY(entries(parent,[&](u32 id,const u8*k){
+            if(!compare(k+66,k[64],utf,n)){
+                if(found!=UINT32_MAX&&found!=id)return corrupt;
+                found=id;
+            }
+            return ok;
+        }));
+        return found==UINT32_MAX?missing:ok;
+    }
+    int resolve(const char*path,u32&parent,char*name)const{
+        if(!path||path[0]!='/'||!path[1])return invalid;
+        parent=5;
+        while(*path){
+            TRY(component(path,name));if(!*path)return ok;
+            u32 i;TRY(lookup(parent,name,i));
+            if(!(r16(rec(i)+22)&2))return invalid;
+            parent=i;
+        }
+        return invalid;
+    }
+    int find(const char*path,Node&n)const{
+        if(path&&equal(path,"/"))return node(5,"/",n);
+        char name[256];u32 parent,i;TRY(resolve(path,parent,name));TRY(lookup(parent,name,i));
+        return node(i,name,n);
+    }
+    int list(const Node&parent,u32 index,Node&n)const{
+        u32 k=0;int status=entries(parent.id,[&](u32 i,const u8*fn){
+            if(i<16||fn[65]==2||k++!=index)return ok;
+            char name[768];TRY(decode(fn+66,fn[64],name,sizeof(name)));
+            TRY(node(i,name,n));return end;
+        });
+        return status==end?ok:status?status:end;
+    }
+    int data(const Node&n,u64 at,void*p,u32 size)const{
+        return transfer(attr(rec(n.id),stream),at,p,size);
+    }
+    int physical(u64 offset,u64&address)const{
+        bool found=false;
+        TRY(attr(rec(0),stream).runs(g.clusters,[&](u64 v,u64 l,u64 count,bool hole){
+            if(!hole&&offset/g.C>=v&&offset/g.C-v<count){address=l*g.C+offset-v*g.C;found=true;}
+            return ok;
+        }));
+        return found?ok:corrupt;
+    }
+    int map(const Node&n,Page&page)const{
+        if(n.type!=file)return unsupported;
+        const u8*r=rec(n.id);Attr a=attr(rec(n.id),stream);
+        if(!a)return missing;
+        if(r16(a.p+12)&0x4001)return unsupported;
+        if(a.remote()){
+            return a.runs(g.clusters,[&](u64 v,u64 l,u64 blocks,bool hole){
+                const u64 begin=v*g.C,stop=min(a.size(),begin+blocks*g.C);
+                if(stop<=begin)return ok;
+                if(!hole&&begin<a.initial()){
+                    for(u64 k=0;k<blocks;k++)if(!bit(bitmap.p,l+k))return corrupt;
+                    page.add(begin,l*g.C,min(stop,a.initial())-begin);
+                }
+                const u64 zero=hole?begin:max(begin,a.initial());
+                if(stop>zero)page.add(zero,0,stop-zero,true);
+                return ok;
+            });
+        }
+        // The last two bytes of a 512-byte stride live in the USA on disk.
+        for(u32 i=0;i<a.size();){
+            const u32 off=u32(a.value()-r)+i,slot=off%512;
+            const u32 pos=slot<510?off:r16(r+4)+2*(off/512+1)+slot-510;
+            const u32 take=min(a.size()-i,min((slot<510?510:512)-slot,g.C-pos%g.C));
+            u64 at=0;TRY(physical(n.id*g.R+pos,at));page.add(i,at,take);i+=take;
+        }
+        return ok;
+    }
+#include "index.hpp"
+#include "format.hpp"
+#include "writer.hpp"
+#include "relocation.hpp"
+};
+}

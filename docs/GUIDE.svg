@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="595pt" height="842pt" viewBox="0 0 595 842" font-family="DejaVu Sans">
+<rect x="0" y="0" width="595" height="842" rx="0" fill="#ffffff"/>
+<rect x="0" y="0" width="595" height="159" rx="0" fill="#152943"/>
+<rect x="0" y="0" width="595" height="5" rx="0" fill="#2458ac"/>
+<text x="38" y="34" font-size="9.5" font-weight="700" fill="#ffffff">INFILTRATOROS     /     FILESYSTEM ENGINEERING</text>
+<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.43</text>
+<text x="35" y="92" font-size="47" font-weight="700" fill="#ffffff">NTFS</text>
+<text x="38" y="128" font-size="15" font-weight="400" fill="#ffffff">NTFS 3.1 data volumes</text>
+<rect x="417" y="67" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="435" y="67" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="453" y="67" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="471" y="67" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="489" y="67" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="507" y="67" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="525" y="67" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="543" y="67" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="417" y="87" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="435" y="87" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="453" y="87" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="471" y="87" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="489" y="87" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="507" y="87" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="525" y="87" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="543" y="87" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="417" y="107" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="435" y="107" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="453" y="107" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="471" y="107" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="489" y="107" width="14" height="16" rx="2" fill="#93bfff"/>
+<rect x="507" y="107" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="525" y="107" width="14" height="16" rx="2" fill="#354c67"/>
+<rect x="543" y="107" width="14" height="16" rx="2" fill="#93bfff"/>
+<text x="38" y="192" font-size="17" font-weight="700" fill="#152943">One driver for Boot and hosted tools</text>
+<text x="38" y="215" font-size="10.4" font-weight="400" fill="#405771">Load NTFS.so through infiltrator_filesystem_api_v2. The host supplies bounded I/O,</text>
+<text x="38" y="230" font-size="10.4" font-weight="400" fill="#405771">sector geometry and memory. Boot uses a read-only host. Changes require exclusive</text>
+<text x="38" y="245" font-size="10.4" font-weight="400" fill="#405771">ownership of the unmounted target and a host that honours durable flushes.</text>
+<text x="38" y="279" font-size="13" font-weight="700" fill="#152943">How a file maps to disk</text>
+<rect x="38" y="292" width="164" height="58" rx="4" fill="#e1eafb"/>
+<text x="50" y="315" font-size="11.3" font-weight="700" fill="#2458ac">FILE record</text>
+<text x="50" y="334" font-size="10.2" font-weight="400" fill="#152943">Inspect $DATA</text>
+<rect x="215" y="292" width="164" height="58" rx="4" fill="#e1eafb"/>
+<text x="227" y="315" font-size="11.3" font-weight="700" fill="#2458ac">Resident value</text>
+<text x="227" y="334" font-size="10.2" font-weight="400" fill="#152943">Follow fixups</text>
+<rect x="392" y="292" width="164" height="58" rx="4" fill="#e1eafb"/>
+<text x="404" y="315" font-size="11.3" font-weight="700" fill="#2458ac">External data</text>
+<text x="404" y="334" font-size="10.2" font-weight="400" fill="#152943">Decode runs</text>
+<text x="38" y="372" font-size="10.4" font-weight="400" fill="#405771">Resident values can cross a sector boundary. The final two bytes of each 512-byte</text>
+<text x="38" y="387" font-size="10.4" font-weight="400" fill="#405771">stride may be in the update sequence array. The extent map points to the physical</text>
+<text x="38" y="402" font-size="10.4" font-weight="400" fill="#405771">bytes the reader uses. Larger files use validated runs in the volume allocation map.</text>
+<rect x="38" y="424" width="519" height="1" rx="0" fill="#cdd9e5"/>
+<text x="38" y="451" font-size="13" font-weight="700" fill="#152943">What the writer supports</text>
+<text x="38" y="473" font-size="10.4" font-weight="400" fill="#405771">Format a data volume with 512, 1024, 2048 or 4096-byte logical sectors. The writer</text>
+<text x="38" y="488" font-size="10.4" font-weight="400" fill="#405771">requires an empty native log and an audited allocation map. Files,</text>
+<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">nested directories and single-link file renames are supported within that profile.</text>
+<text x="38" y="518" font-size="10.4" font-weight="400" fill="#405771">Windows log replay, encrypted files and compressed data are outside this build.</text>
+<text x="38" y="551" font-size="13" font-weight="700" fill="#152943">Partitioning and defragmentation</text>
+<text x="38" y="573" font-size="10.4" font-weight="400" fill="#405771">Plan the partition before writing a GPT. Confirm the device independently. The</text>
+<text x="38" y="588" font-size="10.4" font-weight="400" fill="#405771">driver verifies the backup table before writing the primary. Formatting is separate.</text>
+<text x="38" y="603" font-size="10.4" font-weight="400" fill="#405771">Defrag policy 0 compacts files. Policy 10 leaves free space for growth. The driver</text>
+<text x="38" y="618" font-size="10.4" font-weight="400" fill="#405771">copies and verifies data before switching the references and freeing the old space.</text>
+<rect x="38" y="643" width="519" height="104" rx="5" fill="#fef1df"/>
+<text x="51" y="667" font-size="12" font-weight="700" fill="#78460c">Qualification limits</text>
+<text x="51" y="687" font-size="10.4" font-weight="400" fill="#405771">Use disposable images. A failed write can leave partial data. Stop after an error.</text>
+<text x="51" y="702" font-size="10.4" font-weight="400" fill="#405771">Recovery handles a limited set of interrupted moves. Keep the image unchanged</text>
+<text x="51" y="717" font-size="10.4" font-weight="400" fill="#405771">when ownership is uncertain. Native Windows checks and a full firmware boot</text>
+<text x="51" y="732" font-size="10.4" font-weight="400" fill="#405771">remain unverified.</text>
+<text x="38" y="778" font-size="9.5" font-weight="400" fill="#405771">The following 17 pages preserve the earlier technical reference and its original pagination.</text>
+<text x="38" y="794" font-size="9.5" font-weight="400" fill="#405771">Use this page and the current README for this build’s capabilities and limits.</text>
+<rect x="38" y="809" width="519" height="1" rx="0" fill="#cdd9e5"/>
+<text x="38" y="828" font-size="8.7" font-weight="700" fill="#2458ac">COMMON V2    /    C++20</text>
+<text x="440" y="828" font-size="8.7" font-weight="700" fill="#405771">PROVIDER GUIDE</text>
+</svg>

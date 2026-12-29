@@ -1,8 +1,0 @@
-{
-  "repository": "Filesystem-NTFS",
-  "module": "NTFS.so",
-  "pdf": "docs/NTFS.pdf",
-  "abi": "infiltrator_filesystem_api_v2",
-  "required_abis": [],
-  "build_system": "cmake"
-}

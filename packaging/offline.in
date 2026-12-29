@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+out=$PWD
+while (( $# ));do
+    case $1 in
+      --build-only) shift ;;
+      --output) out=$2;shift 2 ;;
+      --profile) [[ $2 == aggressive ]];shift 2 ;;
+      --help) echo 'Offline CPU-native build only. Use --output DIRECTORY for the DEB.';exit 0 ;;
+      *) echo "Unknown option $1" >&2;exit 2 ;;
+    esac
+done
+if [[ -d /Temporary && -w /Temporary ]];then export TMPDIR=/Temporary;fi
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+line=$(LC_ALL=C awk '/^__SOURCE__$/ {print NR+1;exit}' "$0")
+[[ -n $line ]]
+tail -n +"$line" "$0" > "$work/source.xz"
+echo "_ARCHIVE_HASH_  $work/source.xz" |sha256sum -c -
+mkdir "$work/src"
+tar -xJf "$work/source.xz" -C "$work/src" --no-same-owner
+make -sC "$work/src" PROFILE=aggressive deb
+mkdir -p "$out"
+cp -v -- "$work/src/dist/"*.deb "$out/"
+exit 0
+__SOURCE__
