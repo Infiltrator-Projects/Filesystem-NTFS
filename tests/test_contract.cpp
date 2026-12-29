@@ -146,6 +146,35 @@ static void run(Driver& mod,u32 s){
         auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(mod.api,IFS_FS_GROUP_METADATA);
         REQUIRE(streams&&meta&&streams->header.capabilities==IFS_FS_STREAM_ALL);
         char stream[64]{};u32 got=0;
+        REQUIRE((meta->header.capabilities&IFS_FS_META_HARDLINK)&&meta->hardlink);
+        OK(c->create(vol,"/original",IFS_FS_ENTRY_FILE));
+        OK(c->write(vol,"/original",0,"orig",4));
+        for(auto dir:{"/one","/two","/three"})OK(c->create(vol,dir,IFS_FS_ENTRY_DIRECTORY));
+        REQUIRE(meta->hardlink(vol,"/one","/another")!=0);
+        REQUIRE(meta->hardlink(vol,"/original","/original")==IFS_FS_EXISTS);
+        REQUIRE(meta->hardlink(vol,"/original","/missing/leaf")!=0);
+        REQUIRE(meta->hardlink(vol,"/original","/hiberfil.sys")!=0);
+        OK(meta->hardlink(vol,"/original","/ONE/first"));
+        OK(meta->hardlink(vol,"/one/first","/one/other"));
+        OK(meta->hardlink(vol,"/ONE/other","/two/second"));
+        OK(meta->hardlink(vol,"/two/second","/three/third"));
+        REQUIRE(c->rename(vol,"/one/other","/one/first")==IFS_FS_EXISTS);
+        OK(c->write(vol,"/two/second",0,src.data(),src.size()));
+        OK(streams->write(vol,"/one/first","named",0,"link",4,&got));
+        OK(c->remove(vol,"/original"));OK(c->rename(vol,"/one/other","/three/last"));
+        OK(c->unmount(vol));OK(c->mount(&ro,&vol,&info));
+        REQUIRE(meta->hardlink(vol,"/one/first","/missing")==IFS_FS_ACCESS);
+        for(auto alias:{"/one/first","/two/second","/three/last","/three/third"}){
+            Entry e{};e.structure_bytes=sizeof e;OK(c->stat(vol,alias,&e));REQUIRE(e.size_bytes==src.size());
+            OK(c->read(vol,alias,0,out.data(),out.size()));REQUIRE(out==src);
+            OK(streams->read(vol,alias,"named",0,out.data(),4,&got));REQUIRE(got==4&&!std::memcmp(out.data(),"link",4));
+        }
+        OK(c->unmount(vol));OK(c->mount(&h,&vol,&info));
+        OK(c->truncate(vol,"/three/third",4));OK(c->rename(vol,"/three/last","/three/LAST"));
+        OK(c->remove(vol,"/three/third"));OK(c->remove(vol,"/two/second"));
+        OK(c->remove(vol,"/one/first"));OK(c->read(vol,"/three/last",0,out.data(),4));
+        REQUIRE(!std::memcmp(src.data(),out.data(),4));OK(c->remove(vol,"/three/last"));
+        for(auto dir:{"/one","/two","/three"})OK(c->remove(vol,dir));
         REQUIRE(streams->list(vol,file,0,stream,sizeof stream,&got)==IFS_FS_END&&!got);
         REQUIRE(streams->write(vol,file,"",0,src.data(),1,&got)!=0&&!got);
         REQUIRE(streams->write(vol,file,"bad:name",0,src.data(),1,&got)!=0&&!got);

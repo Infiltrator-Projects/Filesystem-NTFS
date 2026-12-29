@@ -18,16 +18,26 @@
         memcpy(bitmap.p,map,bitmap.size);return ok;
     }
     struct EditSet {
-        Buffer map,retired,table[3],mft_bits;
-        u32 ids[3]{},n=0;
-        int prepare(const Volume&v){
+        Buffer map,retired,changes,mft_bits;
+        u32 n=0,stride=0;
+        // Keep all parental indexes of the same file in one transaction.
+        // A single allocation keeps earlier record pointers stable.
+        int prepare(const Volume&v,u32 capacity=1){
             TRY(map.alloc(v.h,v.bitmap.size,false));memcpy(map.p,v.bitmap.p,map.size);
             TRY(retired.alloc(v.h,map.size));TRY(mft_bits.alloc(v.h,v.used.size,false));
-            memcpy(mft_bits.p,v.used.p,v.used.size);return ok;
+            memcpy(mft_bits.p,v.used.p,v.used.size);
+            stride=v.g.R+8;return changes.alloc(v.h,u64(capacity)*stride);
+        }
+        u32 id(u32 j)const{return r32(changes.p+j*stride);}
+        u8*record(u32 j)const{return changes.p+j*stride+8;}
+        bool has(u32 i)const{
+            for(u32 j=0;j<n;j++)if(id(j)==i)return true;
+            return false;
         }
         int add(Volume&v,u32 i){
-            if(n>=3||i>=v.count)return invalid;
-            ids[n]=i;return table[n++].alloc(v.h,v.g.R);
+            if(i>=v.count||has(i))return corrupt;
+            if((n+1)*stride>changes.size)return full;
+            w32(changes.p+n++*stride,i);return ok;
         }
     };
     u64 take(u8*map,u64 count,u64 gap=0)const{
@@ -55,7 +65,7 @@
         if(cancelled(h))return busy;
         TRY(flush());failed=true;TRY(set_dirty(true));
         TRY(store_map(t.map.p));TRY(flush());
-        for(u32 i=0;i<t.n;i++)TRY(save(t.ids[i],t.table[i].p));
+        for(u32 i=0;i<t.n;i++)TRY(save(t.id(i),t.record(i)));
         if(!same(used.p,t.mft_bits.p,used.size)){
             TRY(transfer(attr(rec(0),bits),0,t.mft_bits.p,used.size,true));
             memcpy(used.p,t.mft_bits.p,used.size);
@@ -75,13 +85,18 @@
             return insert(keys,reference(rec(child)),fn);
         }));
         if(replacement){
-            Attr name=attr(replacement,filename);
-            if(!name||name.remote()||name.size()<66||name.size()!=66+name.value()[64]*2u)return corrupt;
-            TRY(insert(keys,reference(replacement),name.value()));
+            // Reinsert every remaining name in this parent, even when
+            // two or more directory entries share one FILE reference.
+            TRY(visit(replacement,g.R,[&](Attr a){
+                if(a.type()!=filename)return ok;
+                if(!valid_name(a))return corrupt;
+                if(r64(a.value())!=reference(rec(parent)))return ok;
+                return insert(keys,reference(replacement),a.value());
+            }));
         }
         auto old=rec(parent);
         TRY(t.add(*this,parent));
-        Builder b(t.table[t.n-1].p,g.R,parent,r16(old+16),r16(old+22),r16(old+18));
+        Builder b(t.record(t.n-1),g.R,parent,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
             if(a.named("$I30")&&(a.type()==rootkey||a.type()==indexdata||a.type()==bits))return retire(a,t.retired.p);
             if(a.type()>rootkey)return unsupported;
@@ -175,6 +190,40 @@
         TRY(encode(name,x,255,n));TRY(encode(reserved,y,sizeof reserved,m));
         return compare(x,n,y,m)==0?denied:ok;
     }
+    static bool valid_name(Attr a){
+        return a&&!a.remote()&&a.size()>=68&&a.size()==66+2u*a.value()[64]&&a.value()[65]<=3;
+    }
+    // Resolve the actual link by both parent and indexed name. A DOS
+    // alias is not a separate user-created link.
+    int select_name(u32 id,u32 parent,const char*name,Attr&selected)const{
+        u8 utf[510];u32 units;TRY(encode(name,utf,255,units));
+        auto p=rec(id);u32 links=0;
+        TRY(visit(p,g.R,[&](Attr a){
+            if(a.type()!=filename)return ok;
+            if(!valid_name(a))return corrupt;
+            const auto fn=a.value();
+            const u64 key=r64(fn),index=key&0xffffffffffffULL;
+            if(!active(index)||reference(rec(index))!=key||!(r16(rec(index)+22)&2))return corrupt;
+            ++links;
+            if(index==parent&&!compare(fn+66,fn[64],utf,units)){
+                if(selected)return corrupt;
+                selected=a;
+            }
+            return ok;
+        }));
+        if(!selected||links!=r16(p+18))return corrupt;
+        return ok;
+    }
+    int refresh_names(EditSet&t,u32 id,u8*record){
+        return visit(record,g.R,[&](Attr a){
+            if(a.type()!=filename)return ok;
+            if(!valid_name(a))return corrupt;
+            const u64 index=r64(a.value())&0xffffffffffffULL;
+            if(!active(index)||reference(rec(index))!=r64(a.value()))return corrupt;
+            if(t.has(index))return id==index?corrupt:ok;
+            return parent_edit(t,index,id,record);
+        });
+    }
     int change(const Change&ch){
         u32 parent,i;char name[768];
         TRY(resolve(ch.path,parent,name));TRY(editable_name(name));
@@ -191,21 +240,33 @@
             TRY(load_through(i+1));
         }else{
             if(status)return status;
-            if(i<27||r16(rec(i)+18)!=1||r64(rec(i)+32))return unsupported;
+            if(i<27||!r16(rec(i)+18)||r64(rec(i)+32))return unsupported;
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
             if(r32(si.value()+32)&0x4401)return unsupported;
         }
         const bool creating=ch.op==Edit::create;
         const bool directory=creating?ch.offset==dir:bool(r16(rec(i)+22)&2);
+        const bool link=ch.op==Edit::hardlink;
+        const u32 links=creating?1:r16(rec(i)+18);
+        if(link&&(directory||links>=1024))return denied;
+        if(!creating&&links>g.R/88)return corrupt;
+        if(!creating&&directory&&links!=1)return unsupported;
+        Attr selected;
+        if(!creating)TRY(select_name(i,parent,name,selected));
+        if((ch.op==Edit::rename||ch.op==Edit::unlink)&&
+           (selected.value()[65]==1||selected.value()[65]==2))return unsupported;
         u32 dest_parent=parent;
-        if(ch.op==Edit::rename){
+        if(ch.op==Edit::rename||link){
             TRY(resolve(ch.to,dest_parent,name,directory?i:0));TRY(editable_name(name));
             TRY(check_destination(dest_parent,name));
             u32 other;int rc=lookup(dest_parent,name,other);
-            if(!rc&&i!=other)return exists;
-            if(rc&&rc!=missing)return rc;
-            if(!rc&&equal(ch.path,ch.to))return ok;
+            if(!rc){
+                if(link||i!=other||dest_parent!=parent)return exists;
+                Attr existing;TRY(select_name(i,dest_parent,name,existing));
+                if(existing.p!=selected.p)return exists;
+                if(equal(ch.path,ch.to))return ok;
+            }else if(rc!=missing)return rc;
         }
         if(directory&&!creating&&ch.op!=Edit::rename){
             if(ch.op!=Edit::unlink)return invalid;
@@ -221,15 +282,16 @@
             if(a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
                 return overwrite(i,a,ch,when);
         }
-        EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,i));
-        if(ch.op==Edit::unlink){
+        EditSet t;TRY(t.prepare(*this,2+links));TRY(t.add(*this,i));
+        if(ch.op==Edit::unlink&&links==1){
             TRY(visit(p,g.R,[&](Attr a){return retire(a,t.retired.p);}));
             TRY(parent_edit(t,parent,i,nullptr));
-            Builder empty(t.table[0].p,g.R,i,sequence==65535?1:sequence+1,0,0);
+            Builder empty(t.record(0),g.R,i,sequence==65535?1:sequence+1,0,0);
             mark(t.mft_bits.p,i,false);
             return commit(t);
         }
-        Builder b(t.table[0].p,g.R,i,sequence,directory?3:1);
+        const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink);
+        Builder b(t.record(0),g.R,i,sequence,creating?(directory?3:1):r16(p+22),remaining);
         if(creating){
             TRY(attributes(b,when,0x20,257));
             // One long name with no paired DOS alias uses namespace 0.
@@ -239,22 +301,21 @@
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
             }else TRY(b.local(stream,nullptr,0));
             mark(t.mft_bits.p,i,true);
-        }else if(ch.op==Edit::rename){
-            // Keep every time, flag and stream. A directory's children refer
-            // to its stable FILE reference, not its name in its old parent.
-            u32 names=0;
+        }else if(ch.op==Edit::rename||link||ch.op==Edit::unlink){
             TRY(visit(p,g.R,[&](Attr a){
-                if(a.type()!=filename)return b.copy(a);
-                if(++names>1||a.remote()||a.size()<66||a.size()!=66+2u*a.value()[64]||
-                   r64(a.value())!=reference(rec(parent)))return unsupported;
+                if(a.p!=selected.p)return b.copy(a);
+                if(ch.op==Edit::unlink)return ok;
+                if(link)TRY(b.copy(a));
                 u8 raw[576];memcpy(raw,a.value(),66);u32 units;
                 TRY(encode(name,raw+66,255,units));
                 w64(raw,reference(rec(dest_parent)));w64(raw+24,when);
                 raw[64]=units;raw[65]=0;
                 return b.local(filename,raw,66+units*2);
             }));
-            if(names!=1)return unsupported;
             w64(attr(b.r,standard).value()+16,when);
+            if(!link)TRY(parent_edit(t,parent,i,b.r));
+            if(link||dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r));
+            return commit(t);
         }else{
             Attr old=attr(p,stream);
             if(!old||(r16(old.p+12)&&!old.mapped()))return unsupported;
@@ -265,7 +326,8 @@
             unsigned names=0,streams=0;
             TRY(visit(p,g.R,[&](Attr a){
                 if(a.type()==filename){
-                    if(++names>1||a.remote()||a.size()<66)return unsupported;
+                    if(!valid_name(a))return corrupt;
+                    ++names;
                 }
                 if(a.type()==stream&&a.named("")){
                     if(++streams>1)return corrupt;
@@ -274,15 +336,18 @@
                 }
                 return b.copy(a);
             }));
-            if(names!=1||streams!=1)return unsupported;
-            auto si=attr(b.r,standard).value(),fn=attr(b.r,filename).value();
-            auto fresh=attr(b.r,stream);
-            w64(si+8,when);w64(fn+16,when);
-            w64(si+16,when);w64(fn+24,when);w64(fn+48,bytes);
-            w64(fn+40,fresh.remote()?r64(fresh.p+(fresh.mapped()?64:40)):align(bytes,8));
+            if(names!=links||streams!=1)return corrupt;
+            auto si=attr(b.r,standard).value();auto fresh=attr(b.r,stream);
+            w64(si+8,when);w64(si+16,when);
+            TRY(visit(b.r,g.R,[&](Attr a){
+                if(a.type()!=filename)return ok;
+                auto fn=a.value();
+                w64(fn+16,when);w64(fn+24,when);w64(fn+48,bytes);
+                w64(fn+40,fresh.remote()?r64(fresh.p+(fresh.mapped()?64:40)):align(bytes,8));
+                return ok;
+            }));
         }
-        TRY(parent_edit(t,parent,i,parent==dest_parent?b.r:nullptr));
-        if(dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r));
+        TRY(refresh_names(t,i,b.r));
         return commit(t);
     }
     int grow_mft(){

@@ -64,8 +64,18 @@ foreach ($kind in 'native','provider') {
         $packed = "$drive\lab\packed"
         $sparse = "$drive\lab\sparse"
         $ascii = [Text.Encoding]::ASCII
+        $source = "$drive\lab\source"
+        $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
         if ($VerifyReturn) {
+            $third = "$drive\lab\third"
+            $final = "$drive\lab\final"
+            if ([IO.File]::Exists($source) -or [IO.File]::Exists($aliasPath) -or
+                [IO.File]::ReadAllText($third) -cne 'provider' -or
+                [IO.File]::ReadAllText($final) -cne 'provider') { throw 'Link changes were lost' }
+            [IO.File]::WriteAllText($third,'shared')
+            if ([IO.File]::ReadAllText($final) -cne 'shared') { throw 'Names do not share a record' }
+            Write-Output "Windows verified hard links on $kind"
             $want = [byte[]]::new(458752)
             $ascii.GetBytes('head').CopyTo($want,0)
             $ascii.GetBytes('abcd').CopyTo($want,131070)
@@ -92,6 +102,13 @@ foreach ($kind in 'native','provider') {
             } else {
                 New-Item -ItemType Directory -Path "$drive\lab" | Out-Null
             }
+            if ($kind -eq 'native') {
+                [IO.File]::WriteAllText($source,'source')
+                New-Item -ItemType HardLink -Path $aliasPath -Target $source | Out-Null
+            }
+            if ([IO.File]::ReadAllText($aliasPath) -cne 'source') { throw 'Missing link' }
+            [IO.File]::WriteAllText($aliasPath,'native')
+            if ([IO.File]::ReadAllText($source) -cne 'native') { throw 'Windows link write failed' }
             [IO.File]::WriteAllText($path,'windows!')
             [IO.File]::WriteAllText($stream,'reply')
             [IO.File]::WriteAllBytes($sparse,$ascii.GetBytes('head'))

@@ -53,7 +53,7 @@
         if(!remove&&old&&old.remote()&&off+count<=old.size())
             return overwrite(n.id,old,change,when);
         EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,n.id));
-        Builder b(t.table[0].p,g.R,n.id,r16(p+16),r16(p+22),r16(p+18));
+        Builder b(t.record(0),g.R,n.id,r16(p+16),r16(p+22),r16(p+18));
         bool done=false;
         auto insert_stream=[&](u32 remaining){
             done=true;

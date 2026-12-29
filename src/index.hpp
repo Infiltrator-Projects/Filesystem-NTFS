@@ -14,7 +14,16 @@
         Key*data(){return (Key*)buf.p;}
     };
     int insert(Keys&keys,u64 ref,const u8*fn){
-        if(keys.used>=keys.buf.size/sizeof(Key)||!fn[64])return full;
+        if(!fn[64])return corrupt;
+        if(keys.used>=keys.buf.size/sizeof(Key)){
+            // The number of links in a directory can exceed the number
+            // of FILE records. Grow independently of the MFT capacity.
+            if(keys.used>=4096)return full;
+            Buffer next;TRY(next.alloc(h,min(4096,2*(keys.used+1))*sizeof(Key),false));
+            if(keys.used)memcpy(next.p,keys.buf.p,keys.used*sizeof(Key));
+            keys.buf.reset();keys.buf.owner=&h;keys.buf.p=next.p;keys.buf.size=next.size;
+            next.p=nullptr;
+        }
         auto p=keys.data();u32 i=keys.used;
         while(i){
             auto prev=p[i-1].data;

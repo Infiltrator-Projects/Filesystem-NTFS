@@ -6,7 +6,8 @@ int main(int argc,char**argv){
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
     auto c=driver.c;
     auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_STREAMS);
-    REQUIRE(a);u32 count=0;
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
+    REQUIRE(a&&m&&m->hardlink);u32 count=0;
     Info info{};info.structure_bytes=sizeof info;void* v=nullptr;
     const char*path="/lab/proof.bin";
     if(!std::strcmp(argv[2],"create")){
@@ -16,6 +17,9 @@ int main(int argc,char**argv){
         OK(c->write(v,"/dir/proof.bin",0,"provider",8));
         OK(c->rename(v,"/dir","/lab"));
         OK(a->write(v,path,"test",0,"named",5,&count));REQUIRE(count==5);
+        OK(c->create(v,"/lab/source",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/lab/source",0,"source",6));
+        OK(m->hardlink(v,"/lab/source","/alias"));
         OK(c->unmount(v));
         auto f=std::fopen(argv[3],"wbx");REQUIRE(f);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
@@ -63,7 +67,17 @@ int main(int argc,char**argv){
         OK(c->write(v,path,0,"updated!",8));
         OK(a->write(v,path,"test",0,"again",5,&count));REQUIRE(count==5);
         if(argc==6){
-            const bool sparse=!std::strcmp(argv[5],"compressed-and-sparse");
+            const bool links=!std::strcmp(argv[5],"links");
+            const bool sparse=links||!std::strcmp(argv[5],"compressed-and-sparse");
+            if(links){
+                OK(c->read(v,"/alias",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
+                OK(c->read(v,"/lab/source",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
+                OK(m->hardlink(v,"/alias","/lab/third"));
+                OK(c->rename(v,"/lab/source","/lab/final"));
+                OK(c->write(v,"/lab/third",0,"provider",8));
+                OK(c->remove(v,"/alias"));
+                OK(c->read(v,"/lab/final",0,buf,8));REQUIRE(!std::memcmp(buf,"provider",8));
+            }
             REQUIRE(sparse||!std::strcmp(argv[5],"compressed"));
             if(sparse)exercise_sparse(driver,v,"/lab/sparse");
             Entry entry{};entry.structure_bytes=sizeof entry;

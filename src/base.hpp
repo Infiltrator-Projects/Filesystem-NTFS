@@ -168,7 +168,7 @@ struct Node {
     u32 type=0,mode=0,uid=0,gid=0,attrs=0;
     char name[768]; // only the NUL-terminated prefix is used
 };
-enum class Edit { create, write, shrink, unlink, rename };
+enum class Edit { create, write, shrink, unlink, rename, hardlink };
 struct Change {
     Edit op;
     const char*path;
