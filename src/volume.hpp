@@ -46,9 +46,14 @@ struct Volume : Session {
     static int probe(const Host&h,u32&variant){
         Geometry layout;TRY(geometry(h,layout));variant=1;return ok;
     }
+#include "compression.hpp"
     int transfer(Attr a,u64 pos,void*p,u64 n,bool writing=false)const{
         if(!a||pos>a.size()||n>a.size()-pos)return corrupt;
-        if(r16(a.p+12)&0x4001)return unsupported;
+        if(r16(a.p+12)&0x4000)return unsupported;
+        if(r16(a.p+12)&0xff){
+            if(writing||a.type()!=stream||(r16(a.p+12)&0xff)!=1)return unsupported;
+            if(a.remote())return compressed_read(a,pos,p,n);
+        }
         if(!a.remote()){
             if(writing)return unsupported;
             memcpy(p,a.value()+pos,n);return ok;
@@ -129,9 +134,9 @@ struct Volume : Session {
         }
         if(v.value()[8]!=3||v.value()[9]>1)return unsupported;
         const u16 flags=r16(v.value()+10);
-        // Native Windows can leave bit 7 on a clean volume. Accept it
-        // only for reads. The writer must never discard volume flags.
-        if(flags&~(readonly(h)?0x81u:1u))return unsupported;
+        // Preserve bit 7 on volumes returned by Windows. The writer
+        // requires two matching clean restart areas before changing them.
+        if(flags&~0x81u)return unsupported;
         dirty=flags&1;
         if(dirty&&readonly(h))return unsupported;
         const Attr allocation=attr(rec(6),stream);
@@ -146,7 +151,7 @@ struct Volume : Session {
             // Refuse inconsistent system records and active journal headers
             // immediately. A dirty image always takes the full recovery path.
             if(dirty){TRY(load_through(count));TRY(audit(true,true));}
-            else {TRY(mirrors());TRY(blank_log(8192));}
+            else {TRY(mirrors());TRY(check_log(8192));}
         }
         return ok;
     }

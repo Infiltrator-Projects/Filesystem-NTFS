@@ -116,13 +116,34 @@ jobs:
           make
           make PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
-          for so in build/NTFS.so build/native/NTFS.so; do
-            build/exchange "$so" returned media/provider-return.img
-            build/exchange "$so" returned media/native-return.img
+          for kind in provider native; do
+            build/exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img" compressed
+            build/exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img" compressed
           done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ntfs-edited-volumes
+          path: media/*-edited.img
+          retention-days: 1
+          if-no-files-found: error
+  recheck:
+    needs: read-windows-media
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ntfs-edited-volumes
+          path: media
+      - name: Verify offline edits in Windows and run CHKDSK
+        shell: pwsh
+        run: ./tests/windows-vhd.ps1 -VerifyReturn
 
   publish:
-    needs: [qualify, read-windows-media]
+    needs: [qualify, recheck]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 40
@@ -173,7 +194,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. The offline writer requires a clean supported NTFS 3.1 layout with an empty journal. Windows log replay is unsupported. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. The offline writer requires a clean supported NTFS 3.1 layout with a blank journal or validated clean LFS 1.1 checkpoint. Windows log replay is unsupported. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

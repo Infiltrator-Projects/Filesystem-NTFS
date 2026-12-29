@@ -150,8 +150,8 @@ struct Builder {
         if(n>cap-8-at)return full;
         memcpy(r+at,a.p,n);w16(r+at+14,next++);finish(at+n);return ok;
     }
-    u8*begin(u32 type,const char*name,u32 bytes,bool nonresident){
-        const u32 at=r32(r+24)-8,base=nonresident?64:24;
+    u8*begin(u32 type,const char*name,u32 bytes,bool nonresident,bool packed=false){
+        const u32 at=r32(r+24)-8,base=nonresident?(packed?72:64):24;
         u8 encoded[510];u32 ns;
         if(encode(name,encoded,255,ns))return nullptr;
         const u32 off=align(base+2*ns,8),n=align(off+bytes,8);
@@ -169,15 +169,16 @@ struct Builder {
         if(n)memcpy(p+off,data,n);
         return ok;
     }
-    int remote(u32 t,u64 bytes,u32 unit,const Run*runs,u32 count,const char*name="",bool sparse=false){
-        u8 pairs[4096];u32 n=0;u64 blocks=0,prev=0;
+    int remote(u32 t,u64 bytes,u32 unit,const Run*runs,u32 count,const char*name="",bool sparse=false,u16 encoding=0){
+        u8 pairs[4096];u32 n=0;u64 blocks=0,prev=0,stored=0;
         for(u32 j=0;j<count;j++){
             const auto&run=runs[j];
             if(!run.count||n>sizeof(pairs)-18)return full;
             u32 w=1,k=0;
             while(w<8&&(run.count>>(8*w-1)))++w;
             auto diff=run.at-prev;
-            if(!sparse){
+            if(!sparse&&(!encoding||run.at)){
+                stored+=run.count;
                 k=1;
                 while(k<8&&int64_t(diff)>>(8*k-1)!=(int64_t(diff)<0?-1:0))++k;
                 prev=run.at;
@@ -186,8 +187,9 @@ struct Builder {
             put(pairs+n,diff,k);n+=k;blocks+=run.count;
         }
         pairs[n++]=0;
-        auto p=begin(t,name,n,true);if(!p)return full;
-        const u32 off=align(64+2*p[9],8);
+        auto p=begin(t,name,n,true,encoding);if(!p)return full;
+        const u32 off=align((encoding?72:64)+2*p[9],8);
+        if(encoding){w16(p+12,encoding);w16(p+34,4);w64(p+64,stored*unit);}
         w64(p+24,blocks-1);w16(p+32,off);w64(p+40,blocks*unit);w64(p+48,bytes);
         w64(p+56,sparse?0:bytes);memcpy(p+off,pairs,n);return ok;
     }

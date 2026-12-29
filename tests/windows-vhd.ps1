@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Fixed VHDs are created inside the disposable Windows job. Resolve the
 # disk object from each attached image and check the one partition by extent.
+param([switch]$VerifyReturn)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module Storage -ErrorAction Stop
 $work = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
 New-Item -Path $work -ItemType Directory | Out-Null
 $bytes = 128MB
-$inputFile = (Resolve-Path 'media/provider.img').Path
-if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
 [System.Environment]::OSVersion.VersionString
 $failed = $false
 foreach ($kind in 'native','provider') {
+    Write-Output "Creating disposable $kind VHD"
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
     @("create vdisk file=`"$image`" maximum=132 type=fixed",'exit') | Set-Content -LiteralPath $script -Encoding ascii
@@ -27,13 +27,17 @@ foreach ($kind in 'native','provider') {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($kind -eq 'provider') {
+        if ($VerifyReturn -or $kind -eq 'provider') {
+            $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { 'media/provider.img' }
+            $inputFile = (Resolve-Path -LiteralPath $inputName).Path
+            if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
             $file.Position = 1MB
             $src = [IO.File]::OpenRead($inputFile)
             try { $src.CopyTo($file) } finally { $src.Dispose() }
         }
         $file.Flush($true)
     } finally { $file.Dispose() }
+    Write-Output "Mounting $kind VHD"
     $attached = Mount-DiskImage -ImagePath $image -StorageType VHD -Access ReadWrite -PassThru
     try {
         $disk = @($attached | Get-Disk)
@@ -45,7 +49,7 @@ foreach ($kind in 'native','provider') {
             throw 'Unexpected VHD layout'
         }
         $part = $part[0]
-        if ($kind -eq 'native') {
+        if (!$VerifyReturn -and $kind -eq 'native') {
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
         }
         if (![char]::IsLetter($part.DriveLetter)) {
@@ -57,22 +61,44 @@ foreach ($kind in 'native','provider') {
         $drive = "$letter`:"
         $path = "$drive\lab\proof.bin"
         $stream = "$path`:test"
-        if ($kind -eq 'provider') {
-            if ([IO.File]::ReadAllText($path) -cne 'provider' -or [IO.File]::ReadAllText($stream) -cne 'named') {
-                throw 'Windows read failed'
+        $packed = "$drive\lab\packed"
+        $pattern = 'abcdefgh' * 24576
+        if ($VerifyReturn) {
+            $expected = $pattern.Remove(65532,9).Insert(65532,'boundary!')
+            if ([IO.File]::ReadAllText($packed) -cne $expected -or
+                !([IO.File]::GetAttributes($packed) -band [IO.FileAttributes]::Compressed)) {
+                throw 'Compressed data failed to round trip'
+            }
+            if ([IO.File]::ReadAllText($path) -cne 'updated!' -or
+                [IO.File]::ReadAllText($stream) -cne 'again' -or
+                [IO.File]::ReadAllText("$drive\lab\test.txt") -cne 'native') {
+                throw 'Windows rejected the offline edits'
             }
         } else {
-            New-Item -ItemType Directory -Path "$drive\lab" | Out-Null
+            if ($kind -eq 'provider') {
+                if ([IO.File]::ReadAllText($path) -cne 'provider' -or [IO.File]::ReadAllText($stream) -cne 'named') {
+                    throw 'Windows read failed'
+                }
+            } else {
+                New-Item -ItemType Directory -Path "$drive\lab" | Out-Null
+            }
+            [IO.File]::WriteAllText($path,'windows!')
+            [IO.File]::WriteAllText($stream,'reply')
+            [IO.File]::WriteAllText($packed,$pattern)
+            compact.exe /C /F /Q $packed
+            if ($LASTEXITCODE -ne 0 -or !([IO.File]::GetAttributes($packed) -band [IO.FileAttributes]::Compressed)) {
+                throw 'Windows could not create the compressed fixture'
+            }
+            if ([IO.File]::ReadAllText($path) -cne 'windows!' -or [IO.File]::ReadAllText($stream) -cne 'reply') { throw 'Windows update failed' }
         }
-        [IO.File]::WriteAllText($path,'windows!')
-        [IO.File]::WriteAllText($stream,'reply')
-        if ([IO.File]::ReadAllText($path) -cne 'windows!' -or [IO.File]::ReadAllText($stream) -cne 'reply') { throw 'Windows update failed' }
+        Write-Output "Running read-only CHKDSK on $kind"
         chkdsk.exe $drive
         if ($LASTEXITCODE -ne 0) {
             Write-Output "CHKDSK failed for $kind with code $LASTEXITCODE"
             $failed = $true
         } else { Write-Output "Windows checked $kind" }
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
+    if ($VerifyReturn) { continue }
     $src = [IO.File]::OpenRead($image)
     try {
         $src.Position = 1MB

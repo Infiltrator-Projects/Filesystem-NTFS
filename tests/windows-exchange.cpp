@@ -2,7 +2,7 @@
 // Test-only, single 128 MiB partition exchanged with the Windows job.
 #include "host.hpp"
 int main(int argc,char**argv){
-    REQUIRE(argc==4);
+    REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
     auto c=driver.c;
     auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_STREAMS);
@@ -31,6 +31,55 @@ int main(int argc,char**argv){
     OK(c->read(v,path,0,buf,8));REQUIRE(!std::memcmp(buf,main,8));
     OK(a->read(v,path,"test",0,buf,sizeof buf,&count));
     REQUIRE(count==5&&!std::memcmp(buf,returned?"reply":"named",5));
+    IfsFsExtentV2 ext[128]{};u32 used=0;
+    if(returned&&argc>=5)OK(driver.df->map(v,"/$LogFile",0,ext,128,&used));
     OK(c->unmount(v));REQUIRE(!disk.allocated);
+    if(returned&&argc>=5){
+        auto rw=disk.host();
+        // Both Windows volumes have an LFS restart pair. Reject a dirty
+        // client or an inconsistent sequence without any media write.
+        REQUIRE(used&&used<128&&ext[0].length>=8192);
+        auto log=disk.image.data()+ext[0].physical_offset;
+        auto journal=[&](){
+            std::vector<u8> data;
+            for(u32 i=0;i<used;++i){
+                const auto&e=ext[i];
+                REQUIRE(!e.flags&&e.logical_offset==data.size()&&e.physical_offset<disk.image.size()&&
+                        e.length<=disk.image.size()-e.physical_offset);
+                auto begin=disk.image.data()+e.physical_offset;
+                data.insert(data.end(),begin,begin+e.length);
+            }
+            return data;
+        };
+        const auto saved=journal();REQUIRE(saved.size()==(2u<<20));
+        for(int offset:{48+14,4096+510,4096+48+16,4096+48+64+8}){
+            log[offset]^=2;
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
+            log[offset]^=2;
+        }
+        OK(c->mount(&rw,&v,&info));
+        OK(c->create(v,"/lab/test.txt",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/lab/test.txt",0,"native",6));
+        OK(c->write(v,path,0,"updated!",8));
+        OK(a->write(v,path,"test",0,"again",5,&count));REQUIRE(count==5);
+        if(argc==6){
+            REQUIRE(!std::strcmp(argv[5],"compressed"));
+            Entry entry{};entry.structure_bytes=sizeof entry;
+            const char*packed="/lab/packed";
+            OK(c->stat(v,packed,&entry));
+            REQUIRE(entry.size_bytes==196608&&(entry.attributes&0x800));
+            std::vector<u8> expected(196608),actual(expected.size());
+            for(u32 j=0;j<expected.size();++j)expected[j]="abcdefgh"[j%8];
+            OK(c->read(v,packed,0,actual.data(),actual.size()));REQUIRE(actual==expected);
+            OK(c->write(v,packed,65532,"boundary!",9));
+            std::memcpy(expected.data()+65532,"boundary!",9);
+            OK(c->read(v,packed,0,actual.data(),actual.size()));REQUIRE(actual==expected);
+        }
+        u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        REQUIRE(journal()==saved);
+        auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
+        REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
+    }
     std::printf("Verified %s data and named stream in %s\n",main,argv[3]);
 }

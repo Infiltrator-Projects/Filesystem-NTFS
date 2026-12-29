@@ -24,7 +24,30 @@
         }
         return ok;
     }
-    int blank_log(u64 limit)const{
+    // Accept a native LFS 1.1 checkpoint only when both protected
+    // restart pages agree, the volume is clean and the sole client is
+    // NTFS. This is an offline checkpoint check, never a replay.
+    int checkpoint(Attr log)const{
+        if(log.size()<65536||log.size()%4096)return unsupported;
+        Buffer pages;TRY(pages.alloc(h,8192,false));TRY(transfer(log,0,pages.p,8192));
+        for(u32 i=0;i<2;i++){
+            u8*p=pages.p+i*4096;
+            TRY(restore(p,4096,"RSTR"));
+            if(r16(p+4)!=30||r64(p+8)||r32(p+16)!=4096||r32(p+20)!=4096||
+               r16(p+24)!=48||r16(p+26)!=1||r16(p+28)!=1)return unsupported;
+            const u8*r=p+48;
+            if(!r64(r)||r16(r+8)!=1||r16(r+10)!=0xffff||r16(r+12)!=0||
+               r16(r+14)!=2||r32(r+16)!=3u+__builtin_clzll(log.size())||
+               r16(r+20)!=224||r16(r+22)!=64||r64(r+24)!=log.size()||
+               r16(r+36)!=48||r16(r+38)!=64)return unsupported;
+            const u8*client=r+64;
+            if(r64(client)>r64(r)||r64(client+8)!=r64(r)||
+               r16(client+16)!=0xffff||r16(client+18)!=0xffff||
+               r32(client+28)!=8||!same(client+32,"N\0T\0F\0S\0",8))return unsupported;
+        }
+        return same(pages.p+48,pages.p+4096+48,224)?ok:unsupported;
+    }
+    int check_log(u64 limit)const{
         Attr log=attr(rec(2),stream);
         if(!log||!log.remote()||!log.size()||log.size()>256*MiB||
            log.initial()!=log.size()||r16(log.p+12))return unsupported;
@@ -34,6 +57,11 @@
             if(cancelled(h))return busy;
             const u32 n=min(limit-i,chunk.size);
             TRY(transfer(log,i,chunk.p,n));
+            if(!i&&n>=4&&same(chunk.p,"RSTR",4)){
+                if(dirty)return unsupported;
+                return checkpoint(log);
+            }
+            if(!i&&(r16(attr(rec(3),volinfo).value()+10)&0x80))return unsupported;
             // SSE2 is baseline amd64. Unaligned loads are confined to
             // complete vectors. All remaining bytes are checked separately.
             using Pair=u64 __attribute__((vector_size(16)));
@@ -64,7 +92,7 @@
             u32 file_id;
             int hiber=lookup(5,"hiberfil.sys",file_id);
             if(hiber!=missing)return hiber==ok?denied:hiber;
-            TRY(blank_log(256*MiB));
+            TRY(check_log(256*MiB));
         }
         Buffer owned,eligible;TRY(owned.alloc(h,bitmap.size));
         if(recoverable)TRY(eligible.alloc(h,bitmap.size));
@@ -72,7 +100,8 @@
             if(r64(rec(i)+32))return unsupported;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 if(!a.remote())return ok;
-                if(r16(a.p+12)&0x4001)return unsupported;
+                if(r16(a.p+12)&0x4000)return unsupported;
+                if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
                 const bool can_move=i>=27&&!r16(a.p+12)&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
                 return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
@@ -289,7 +318,7 @@
         // The dirty mirror and reservation constitute one durable stage.
         // A reader must refuse the interval until the old runs are retired.
         failed=true;
-        w16(attr(rec(3),volinfo).value()+10,1);TRY(save(3,rec(3)));
+        auto flags=attr(rec(3),volinfo).value()+10;w16(flags,r16(flags)|1);TRY(save(3,rec(3)));
         TRY(store_map(reserved.p));TRY(flush());
         for(u32 j=0;j<changed;j++)TRY(save(r32(copies.p+u64(j)*g.R+44),copies.p+u64(j)*g.R));
         TRY(flush());TRY(store_map(final.p));TRY(flush());TRY(set_dirty(false));

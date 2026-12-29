@@ -92,7 +92,7 @@
         if(cancelled(h))return busy;
         // Record 3 is itself the dirty marker. Keep the bit set while
         // updating the name in both copies, then clear it after the flush.
-        w16(info.value()+10,1);
+        w16(info.value()+10,r16(info.value()+10)|1);
         failed=true;TRY(set_dirty(true));TRY(save(3,image.p));TRY(flush());
         TRY(set_dirty(false));memcpy(label,name,len(name)+1);failed=false;return ok;
     }

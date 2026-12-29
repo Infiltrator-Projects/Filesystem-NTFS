@@ -11,7 +11,7 @@
     }
     int set_dirty(bool value){
         Attr a=attr(rec(3),volinfo);
-        w16(a.value()+10,value);TRY(save(3,rec(3)));return flush();
+        w16(a.value()+10,(r16(a.value()+10)&~1u)|u16(value));TRY(save(3,rec(3)));return flush();
     }
     int store_map(u8*map){
         TRY(transfer(attr(rec(6),stream),0,map,bitmap.size,true));
@@ -46,7 +46,7 @@
     int retire(Attr a,u8*released,u64 skip=0)const{
         if(!a||!a.remote())return ok;
         return a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
-            if(hole)return unsupported;
+            if(hole)return r16(a.p+12)==1?ok:unsupported;
             for(u64 j=0;j<n;j++)if(v+j>=skip)mark(released,l+j,true);
             return ok;
         });
@@ -96,11 +96,13 @@
         }
         return ok;
     }
+#include "pack.hpp"
     // Preserve complete prefix runs. Replace the modified suffix in free
     // clusters, including explicit zeroes on extension and in tail slack.
     int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,
                 const char*name="",u32 trailing=0){
         if(bytes>h.volume_bytes)return invalid;
+        if(old&&r16(old.p+12)==1)return compressed_payload(t,b,old,bytes,ch,name);
         const u64 keep=old?min(old.size(),bytes):0;
         Buffer buf;TRY(buf.alloc(h,max(g.C,g.R)));
         auto fill=[&](u64 off,u32 n){
@@ -191,7 +193,7 @@
             if(i<27||r16(rec(i)+18)!=1||r64(rec(i)+32))return unsupported;
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
-            if(r32(si.value()+32)&0x4c01)return unsupported;
+            if(r32(si.value()+32)&0x4401)return unsupported;
         }
         const bool creating=ch.op==Edit::create;
         const bool directory=creating?ch.offset==dir:bool(r16(rec(i)+22)&2);
@@ -213,9 +215,9 @@
         const u64 when=stamp(h);
         if(ch.op==Edit::write){
             auto a=attr(p,stream);
-            if(!a||r16(a.p+12))return unsupported;
+            if(!a||r16(a.p+12)>1)return unsupported;
             if(!ch.count)return ok;
-            if(a.remote()&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
+            if(a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
                 return overwrite(i,a,ch,when);
         }
         EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,i));
@@ -254,7 +256,7 @@
             w64(attr(b.r,standard).value()+16,when);
         }else{
             Attr old=attr(p,stream);
-            if(!old||r16(old.p+12))return unsupported;
+            if(!old||r16(old.p+12)>1)return unsupported;
             const u64 bytes=ch.op==Edit::write?max(old.size(),ch.offset+ch.count):
                 ch.offset;
             if(bytes>h.volume_bytes)return invalid;
@@ -276,7 +278,7 @@
             auto fresh=attr(b.r,stream);
             w64(si+8,when);w64(fn+16,when);
             w64(si+16,when);w64(fn+24,when);w64(fn+48,bytes);
-            w64(fn+40,fresh.remote()?r64(fresh.p+40):align(bytes,8));
+            w64(fn+40,fresh.remote()?r64(fresh.p+(r16(fresh.p+12)==1?64:40)):align(bytes,8));
         }
         TRY(parent_edit(t,parent,i,parent==dest_parent?b.r:nullptr));
         if(dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r));
