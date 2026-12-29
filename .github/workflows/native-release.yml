@@ -92,6 +92,7 @@ jobs:
         shell: pwsh
         run: ./tests/windows-vhd.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: ntfs-returned-volumes
           path: media/*-return.img

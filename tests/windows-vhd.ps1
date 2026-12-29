@@ -10,7 +10,8 @@ $bytes = 128MB
 $inputFile = (Resolve-Path 'media/provider.img').Path
 if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
 [System.Environment]::OSVersion.VersionString
-foreach ($kind in 'provider','native') {
+$failed = $false
+foreach ($kind in 'native','provider') {
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
     @("create vdisk file=`"$image`" maximum=132 type=fixed",'exit') | Set-Content -LiteralPath $script -Encoding ascii
@@ -67,8 +68,10 @@ foreach ($kind in 'provider','native') {
         [IO.File]::WriteAllText($stream,'reply')
         if ([IO.File]::ReadAllText($path) -cne 'windows!' -or [IO.File]::ReadAllText($stream) -cne 'reply') { throw 'Windows update failed' }
         chkdsk.exe $drive
-        if ($LASTEXITCODE -ne 0) { throw "CHKDSK failed for $kind with code $LASTEXITCODE" }
-        Write-Output "Windows checked $kind"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Output "CHKDSK failed for $kind with code $LASTEXITCODE"
+            $failed = $true
+        } else { Write-Output "Windows checked $kind" }
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
     $src = [IO.File]::OpenRead($image)
     try {
@@ -83,3 +86,4 @@ foreach ($kind in 'provider','native') {
         } finally { $out.Dispose() }
     } finally { $src.Dispose() }
 }
+if ($failed) { throw 'Windows found an inconsistent image' }

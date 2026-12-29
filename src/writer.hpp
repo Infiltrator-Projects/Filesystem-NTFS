@@ -229,7 +229,9 @@
         Builder b(t.table[0].p,g.R,i,sequence,directory?3:1);
         if(creating){
             TRY(attributes(b,when,0x20,257));
-            TRY(file_name(b,reference(rec(parent)),name,directory?0x10000020:0x20,when,0,0,1));
+            // One long name with no paired DOS alias uses namespace 0.
+            // Keep the same namespace in FILE_NAME and the parent index.
+            TRY(file_name(b,reference(rec(parent)),name,directory?0x10000020:0x20,when,0,0,0));
             if(directory){
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
             }else TRY(b.local(stream,nullptr,0));
@@ -245,7 +247,7 @@
                 u8 raw[576];memcpy(raw,a.value(),66);u32 units;
                 TRY(encode(name,raw+66,255,units));
                 w64(raw,reference(rec(dest_parent)));w64(raw+24,when);
-                raw[64]=units;raw[65]=1;
+                raw[64]=units;raw[65]=0;
                 return b.local(filename,raw,66+units*2);
             }));
             if(names!=1)return unsupported;
