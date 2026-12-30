@@ -53,7 +53,10 @@
         u64 bytes=0;bool has_extent=false;
         for(u32 i=0;i<loaded;i++)if(active(i)){
             auto a=attr(rec(i),attrlist);
-            if(i<16&&(a||r64(rec(i)+32)))return unsupported;
+            if(i<16){
+                const u64 base=r64(rec(i)+32);
+                if((i&&a)||(base&&(i<12||base!=(u64(r16(rec(0)+16))<<48))))return unsupported;
+            }
             if(a)bytes+=a.size();
             has_extent|=r64(rec(i)+32)!=0;
         }
@@ -64,7 +67,7 @@
         TRY(segments.alloc(h,bytes/32*sizeof(u32),false));
         Buffer seen;TRY(seen.alloc(h,ceildiv(records.size,64)));
         u32 cursor=0;
-        for(u32 i=16;i<loaded;i++)if(active(i)){
+        for(u32 i=0;i<loaded;i++)if(active(i)){
             Attr list=attr(rec(i),attrlist);if(!list)continue;
             if(cancelled(h))return busy;
             if(!attr(rec(i),standard))return corrupt;
@@ -83,7 +86,8 @@
                 if(len<32||len%8||len>data.size-pos||r32(key)==attrlist||
                    (units&&(off<26||off%2||off+2*units>len)))return corrupt;
                 const u64 ref=r64(key+16),target=ref&0xffffffffffffULL;
-                if(target<16||!active(target)||r16(rec(target)+16)!=r16(key+22))return corrupt;
+                if((i?target<16:(target&&target<12))||
+                   !active(target)||r16(rec(target)+16)!=r16(key+22))return corrupt;
                 if(target!=i&&r64(rec(target)+32)!=((u64(r16(rec(i)+16))<<48)|i))return corrupt;
                 Attr a{};
                 TRY(visit(rec(target),g.R,[&](Attr part){
@@ -118,7 +122,7 @@
         }
         // Every physical attribute except the list itself must have one
         // matching entry. An orphan extent must never enter the allocator.
-        for(u32 i=16;i<loaded;i++)if(active(i)&&(listed(i)||r64(rec(i)+32))){
+        for(u32 i=0;i<loaded;i++)if(active(i)&&(listed(i)||r64(rec(i)+32))){
             bool represented=false;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 if(a.type()==attrlist)return ok;

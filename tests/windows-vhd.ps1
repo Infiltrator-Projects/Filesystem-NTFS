@@ -10,7 +10,9 @@ New-Item -Path $work -ItemType Directory | Out-Null
 $bytes = 128MB
 [System.Environment]::OSVersion.VersionString
 $failed = $false
-foreach ($kind in 'native','provider') {
+$kinds = @('native','provider')
+if (!$VerifyReturn) { $kinds += 'mft-512' }
+foreach ($kind in $kinds) {
     Write-Output "Creating disposable $kind VHD"
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
@@ -27,8 +29,8 @@ foreach ($kind in 'native','provider') {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($VerifyReturn -or $kind -eq 'provider') {
-            $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { 'media/provider.img' }
+        if ($VerifyReturn -or $kind -ne 'native') {
+            $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
             if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
             $file.Position = 1MB
@@ -67,7 +69,13 @@ foreach ($kind in 'native','provider') {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($VerifyReturn) {
+        if ($kind -eq 'mft-512') {
+            $testPath = "$drive\split-table"
+            if ([IO.File]::ReadAllText($testPath) -cne 'segmented') { throw 'Listed MFT read failed' }
+            [IO.File]::WriteAllText($testPath,'windows')
+            if ([IO.File]::ReadAllText($testPath) -cne 'windows') { throw 'Listed MFT write failed' }
+            Write-Output 'Windows read and wrote a file in the second MFT segment'
+        } elseif ($VerifyReturn) {
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified') {
                 throw "NTFS recovery mismatch on $kind"
             }
@@ -262,7 +270,7 @@ foreach ($kind in 'native','provider') {
             $failed = $true
         } else { Write-Output "Windows checked $kind" }
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
-    if ($VerifyReturn) { continue }
+    if ($VerifyReturn -or $kind -eq 'mft-512') { continue }
     $src = [IO.File]::OpenRead($image)
     try {
         $src.Position = 1MB

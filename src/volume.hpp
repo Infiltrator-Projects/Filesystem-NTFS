@@ -119,20 +119,76 @@ struct Volume : Session {
             return ok;
         });
     }
+    // Read a listed $MFT without trusting an as-yet-unread FILE. A
+    // continuation record must itself lie in the already mapped prefix.
+    // Keep raw FILEs untouched until the allocation bitmap is available.
+    // bind_lists() then checks every reference, including inactive slots,
+    // against the same fully decoded table used for ordinary operations.
+    int bootstrap_mft(u8*first,Attr list){
+        if(!r16(first+16)||r16(first+22)!=1)return corrupt;
+        Buffer keys,scratch;TRY(load(list,keys,256*1024));TRY(scratch.alloc(h,g.R,false));
+        u64 mapped=0,mask=0;
+        for(u32 pos=0;pos<keys.size;){
+            if(cancelled(h))return busy;
+            if(keys.size-pos<32)return corrupt;
+            auto key=keys.p+pos;const u32 len=r16(key+4),type=r32(key);
+            if(len<32||len%8||len>keys.size-pos)return corrupt;
+            pos+=len;
+            if((type!=stream&&type!=bits)||key[6])continue;
+            auto target=r64(key+16)&0xffffffffffffULL;
+            auto r=first;
+            if(target){
+                if(target<12||target>=count||target>=mapped/g.R)return corrupt;
+                r=scratch.p;memcpy(r,rec(target),g.R);TRY(validate(r));
+                if(r64(r+32)!=(u64(r16(first+16))<<48)||r16(r+22)!=1)return corrupt;
+            }
+            if(r16(r+16)!=r16(key+22))return corrupt;
+            Attr part{};
+            TRY(visit(r,g.R,[&](Attr item){
+                if(r16(item.p+14)!=r16(key+24))return ok;
+                if(part)return corrupt;
+                part=item;return ok;
+            }));
+            if(!part||part.type()!=type||!part.named("")||!part.remote()||
+               r16(part.p+12)||low(part)!=r64(key+8))return corrupt;
+            if(type==stream&&!mapped&&(target||part.p!=attr(first,stream).p||
+               part.initial()!=records.size))return corrupt;
+            if(type==bits&&!mask){
+                if(used.p||part.size()<ceildiv(count,8)||part.size()>MiB||
+                   part.initial()!=part.size())return corrupt;
+                TRY(used.alloc(h,part.size(),false));
+            }
+            auto&dst=type==stream?records:used;
+            auto&offset=type==stream?mapped:mask;
+            TRY(part.runs(g.clusters,[&](u64 v,u64 block,u64 n,bool hole){
+                if(hole||v*g.C!=offset||(type==stream&&!offset&&block!=g.mft))return corrupt;
+                if(offset<dst.size){
+                    const u64 size=min(dst.size-offset,n*g.C);
+                    TRY(read(block*g.C,dst.p+offset,size));
+                }
+                offset+=n*g.C;return ok;
+            }));
+        }
+        if(mapped<records.size||!used.p||mask<used.size||!active(0))return corrupt;
+        return ok;
+    }
     int open(){
         TRY(geometry(h,g));
         Buffer first;TRY(first.alloc(h,g.R,false));TRY(read(g.mft*g.C,first.p,g.R));
         TRY(validate(first.p));
-        // Resolving the MFT itself requires a separate bootstrap algorithm.
-        if(attr(first.p,attrlist)||r64(first.p+32))return unsupported;
-        Attr table=attr(first.p,stream),in_use=attr(first.p,bits);
-        if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R||
-           !in_use||in_use.size()<ceildiv(table.size()/g.R,8))return corrupt;
+        if(r64(first.p+32))return corrupt;
+        Attr table=attr(first.p,stream),in_use=attr(first.p,bits),list=attr(first.p,attrlist);
+        if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R)return corrupt;
         if(table.size()>256*MiB)return unsupported;
-        TRY(load(in_use,used,MiB));TRY(records.alloc(h,table.size(),false));
+        TRY(records.alloc(h,table.size(),false));
         count=records.size/g.R;loaded=count;
-        while(loaded>16&&!active(loaded-1))--loaded;
-        TRY(transfer(table,0,records.p,u64(loaded)*g.R));
+        if(list)TRY(bootstrap_mft(first.p,list));
+        else{
+            if(!in_use||in_use.size()<ceildiv(count,8))return corrupt;
+            TRY(load(in_use,used,MiB));
+            while(loaded>16&&!active(loaded-1))--loaded;
+            TRY(transfer(table,0,records.p,u64(loaded)*g.R));
+        }
         for(u32 i=0;i<loaded;++i){
             if(active(i)){TRY(validate(rec(i)));}
             else if(i<12)return corrupt;
@@ -160,7 +216,7 @@ struct Volume : Session {
         info={sizeof(Info),1,255,g.C,g.bytes,0};recount();
         if(!readonly(h)){
             if(v.value()[9]!=1||g.R>4096||g.clusters>UINT32_MAX||
-               !in_use.remote())return unsupported;
+               !logical_attr(0,bits)||!logical_attr(0,bits).remote())return unsupported;
             // A log restart requiring replay locks the lease even if the
             // independent volume dirty bit is clear.
             if(!dirty){TRY(mirrors());TRY(check_log(8192));}
@@ -317,7 +373,7 @@ struct Volume : Session {
     }
     int physical(u64 offset,u64&address)const{
         bool found=false;
-        TRY(attr(rec(0),stream).runs(g.clusters,[&](u64 v,u64 l,u64 count,bool hole){
+        TRY(file_runs(attr(rec(0),stream),[&](u64 v,u64 l,u64 count,bool hole){
             if(!hole&&offset/g.C>=v&&offset/g.C-v<count){address=l*g.C+offset-v*g.C;found=true;}
             return ok;
         }));

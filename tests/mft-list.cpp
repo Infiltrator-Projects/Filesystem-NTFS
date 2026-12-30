@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Hand-build a two-segment $MFT on disposable formatter output. The
+// first segment must contain its own extension record. The second
+// carries the allocation bitmap and the records used for test files.
+#include "host.hpp"
+static u64 get(const u8*p,u32 bytes=8){u64 x=0;std::memcpy(&x,p,bytes);return x;}
+static void put(u8*p,u64 x,u32 bytes=8){std::memcpy(p,&x,bytes);}
+static void fix(u8*r,bool protect){
+    auto usa=r+get(r+4,2);
+    if(protect)put(usa,11,2);
+    for(u32 j=1;j<get(r+6,2);j++){
+        auto p=r+512*j-2;
+        if(protect){std::memcpy(usa+2*j,p,2);std::memcpy(p,usa,2);}
+        else{REQUIRE(get(p,2)==get(usa,2));std::memcpy(p,usa+2*j,2);}
+    }
+}
+int main(int argc,char**argv){
+    REQUIRE(argc==2||argc==3);
+    Driver d(argv[1],"ntfs");auto c=d.c;
+    for(u32 sector:{512u,4096u}){
+        Disk disk(sector,128ull<<20);auto h=disk.host(),ro=disk.host(true);
+        OK(d.v->format(&h,1,"MFT",0));
+        auto image=disk.image.data();
+        const u32 rs=sector==512?1024:4096,cluster=4096;
+        const u32 split=16*rs/cluster,blocks=64*rs/cluster;
+        REQUIRE(image[13]*sector==cluster&&get(image+48)==4);
+        auto m=image+4*cluster,mirror=image+get(image+56)*cluster;
+        auto ext=m+12*rs;
+        fix(m,false);fix(ext,false);
+        auto stdinfo=m+get(m+20,2);
+        auto name=stdinfo+get(stdinfo+4,4);
+        auto data=name+get(name+4,4);
+        auto mask=data+get(data+4,4);
+        REQUIRE(get(stdinfo,4)==16&&get(name,4)==48&&get(data,4)==128&&get(mask,4)==176);
+        REQUIRE(get(data+4,4)==72&&get(mask+4,4)==72&&data[64]==0x11&&data[65]==blocks);
+        auto head=get(ext+20,2);
+        const u64 base=get(m+16,2)<<48,ref=(get(ext+16,2)<<48)|12;
+        std::memset(ext+head,0,rs-head);put(ext+32,base);put(ext+18,0,2);
+        put(ext+24,head+152,4);put(ext+40,2,2);
+        auto second=ext+head;std::memcpy(second,data,144);put(second+144,UINT32_MAX,4);
+        put(second+14,0,2);put(second+16,split);std::memset(second+40,0,24);
+        // Put the continuation on a non-adjacent run. Move the
+        // corresponding $Bitmap claims and clear the original bytes.
+        const u32 destination=1024;
+        auto bitmap=m+6*rs;fix(bitmap,false);
+        auto ba=bitmap+get(bitmap+20,2);
+        while(get(ba,4)!=128){
+            REQUIRE(get(ba,4)!=UINT32_MAX&&get(ba+4,4)>=24);
+            ba+=get(ba+4,4);
+        }
+        auto pairs=ba+get(ba+32,2);REQUIRE(pairs[0]==0x11&&pairs[1]);
+        auto map=image+pairs[2]*cluster;
+        for(u32 k=0;k<blocks-split;k++){
+            const u32 old=4+split+k,next=destination+k;
+            REQUIRE((map[old/8]&(1u<<(old%8)))&&!(map[next/8]&(1u<<(next%8))));
+            map[old/8]&=~(1u<<(old%8));map[next/8]|=1u<<(next%8);
+            std::memcpy(image+next*cluster,image+old*cluster,cluster);
+            std::memset(image+old*cluster,0,cluster);
+        }
+        fix(bitmap,true);
+        second[64]=0x21;second[65]=blocks-split;put(second+66,destination,2);
+        put(second+72+14,1,2);
+        put(data+24,split-1);data[65]=split;
+        const u32 bytes=24+5*32;
+        std::memmove(name+bytes,name,mask-name);
+        data+=bytes;mask+=bytes;
+        std::memset(mask,0,m+rs-mask);put(mask,UINT32_MAX,4);put(m+24,mask+8-m,4);
+        auto list=name;name+=bytes;std::memset(list,0,bytes);
+        put(list,32,4);put(list+4,bytes,4);put(list+10,24,2);put(list+14,get(m+40,2),2);
+        put(m+40,get(m+40,2)+1,2);put(list+16,bytes-24,4);put(list+20,24,2);
+        auto entry=[&](u32 k,u8*a,u64 lo,u64 id){
+            u8*p=list+24+32*k;put(p,get(a,4),4);put(p+4,32,2);p[7]=26;
+            put(p+8,lo);put(p+16,id);put(p+24,get(a+14,2),2);
+        };
+        entry(0,stdinfo,0,base);entry(1,name,0,base);entry(2,data,0,base);
+        entry(3,second,split,ref);entry(4,second+72,0,ref);
+        fix(m,true);fix(ext,true);std::memcpy(mirror,m,rs);
+        void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+        // A circular reference, stale sequence, invalid VCN, wrong base
+        // or a freed extent slot must be rejected before any write.
+        for(auto p:{list+24+3*32+16,list+24+3*32+22,second+16,ext+32,image+2*cluster+1}){
+            auto writes=disk.io.writes;
+            u8 flag=p==image+2*cluster+1?16:32;
+            *p^=flag;
+            REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);
+            *p^=flag;
+        }
+        OK(c->mount(&h,&v,&info));
+        const char*path="/split-table";
+        OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(c->write(v,path,0,"segmented",9));
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        IfsFsExtentV2 spans[4]{};u32 n=0;
+        OK(d.df->map(v,path,0,spans,4,&n));REQUIRE(n==1&&spans[0].physical_offset>=u64(destination)*cluster);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        char value[9];OK(c->read(v,path,0,value,9));REQUIRE(!std::memcmp(value,"segmented",9));
+        OK(c->unmount(v));
+        if(argc==3){
+            char filename[1024];std::snprintf(filename,sizeof filename,"%s/mft-%u.img",argv[2],sector);
+            FILE*f=std::fopen(filename,"wbx");REQUIRE(f);
+            REQUIRE(std::fwrite(image,1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
+        }
+        OK(c->mount(&h,&v,&info));OK(c->remove(v,path));
+        OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
+        std::printf("Listed MFT, external record bitmap, continuation writes and invalid references %u PASS\n",sector);
+    }
+}

@@ -82,7 +82,7 @@
         TRY(store_map(t.map.p));TRY(flush());
         for(u32 i=0;i<t.n;i++)TRY(save(t.id(i),t.record(i)));
         if(!same(used.p,t.mft_bits.p,used.size)){
-            TRY(transfer(attr(rec(0),bits),0,t.mft_bits.p,used.size,true));
+            TRY(transfer(logical_attr(0,bits),0,t.mft_bits.p,used.size,true));
             memcpy(used.p,t.mft_bits.p,used.size);
         }
         TRY(flush());
@@ -470,6 +470,9 @@
         // Extend the native MFT using a separate extent. The first run
         // and the boot sector stay in place. No bitmap bit is published for
         // a new record until that record has been initialised.
+        // Growing a listed system record requires repacking the
+        // self-referential list as well as extending the final run.
+        if(listed(0))return full;
         auto table=attr(rec(0),stream),slots=attr(rec(0),bits);
         if(!table.remote()||!slots.remote()||count>=65536)return full;
         const u32 new_count=align(count+64,64);

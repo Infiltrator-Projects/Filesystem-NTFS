@@ -42,6 +42,13 @@ jobs:
             build/test_contract "$so" ntfs
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/listed-recovery.cpp -ldl -o build/listed-recovery
             build/listed-recovery "$so"
+            g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
+            mkdir "build/mft-$profile"
+            build/mft-list "$so" "build/mft-$profile"
+            for image in "build/mft-$profile"/*.img; do
+              test "$(ntfscat "$image" /split-table)" = segmented
+              ntfsfix -n "$image"
+            done
             if [ "$profile" = portable ]; then
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
               build/limits "$so"
@@ -82,10 +89,14 @@ jobs:
           mkdir media
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
           build/exchange build/NTFS.so create media/provider.img
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
+          build/mft-list build/NTFS.so media
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ntfs-provider-volume
-          path: media/provider.img
+          path: |
+            media/provider.img
+            media/mft-512.img
           retention-days: 1
           if-no-files-found: error
   windows:

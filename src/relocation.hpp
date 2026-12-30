@@ -115,7 +115,7 @@
                        !logical_attr(base,utility,"$EFS"))return corrupt;
                 }
                 if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
-                const bool can_move=i>=27&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
+                const bool can_move=i>=27&&(!r64(rec(i)+32)||u32(r64(rec(i)+32))>=27)&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
                 return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
