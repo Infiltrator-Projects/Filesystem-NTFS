@@ -8,6 +8,7 @@ for sector in 512 4096;do
     i="$work/dir$sector.img"
     "$work/deep" "$1" "$sector" "$i"
     test "$(ntfscat "$i" "/tree/$(printf %0230d 511)")" = branch
+    test "$(ntfscat "$i" "/tree/$(printf %0230d 399)")" = spanning
     ntfsls -p /tree "$i" > "$work/names"
     # Stream the index. The ntfsinfo read-all helper rejects values
     # above 64 KiB. ntfscat reads and applies the native INDX fixups.

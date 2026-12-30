@@ -43,13 +43,17 @@
             TRY(transfer(log,pos,page.p,4096));
             auto p=page.p;
             if(!same(p,"RCRD",4)){
-                if(r32(p)&&r32(p)!=UINT32_MAX)return corrupt;
+                if(!k||(r32(p)&&r32(p)!=UINT32_MAX))return corrupt;
                 continue;
             }
             TRY(restore(p,4096,"RCRD"));
-            if(r16(p+4)!=40||r64(p+32)>lsn||r64(p+8)>lsn)return unsupported;
-            if(r64(p+32)!=lsn)continue;
-            if((k&&r32(p+60)!=base)||!(r32(p+16)&1)||r64(p+8)!=lsn||
+            if(r16(p+4)!=40||r64(p+32)>r64(p+8)||r64(p+8)>lsn)return unsupported;
+            if(k&&(r32(p+60)<first||r32(p+60)>=log.size()||r32(p+60)%4096))return corrupt;
+            if(r64(p+32)!=lsn){
+                if(!k||r64(p+8)==lsn)return corrupt;
+                continue;
+            }
+            if(r32(p+60)!=(k?base:0)||!(r32(p+16)&1)||r64(p+8)!=lsn||
                r16(p+24)!=at+48+align(length,8))return corrupt;
             const auto q=p+at;
             if(r64(q)!=lsn||r32(q+24)!=length||r16(q+28)!=r16(r+84)||
@@ -60,7 +64,7 @@
         }
         return record.p?ok:unsupported;
     }
-    // For an active LFS 1.1 client gather a read-only recovery plan first.
+    // For an active LFS client gather a read-only recovery plan first.
     int checkpoint_log(Attr log){
         if(log.size()<65536||log.size()%4096)return unsupported;
         Buffer pages;TRY(pages.alloc(h,8192,false));TRY(transfer(log,0,pages.p,8192));
@@ -81,13 +85,16 @@
                r32(client+28)!=8||!same(client+32,"N\0T\0F\0S\0",8))return unsupported;
         }
         auto r=pages.p+48;
-        if(r16(pages.p+28)==2)return same(r,r+4096,224)?clean_log2(log,r):unsupported;
-        if(r16(r+14)==2)return same(r,r+4096,224)?ok:unsupported;
+        const bool banked=r16(pages.p+28)==2;
+        if(r16(r+14)==2){
+            if(!same(r,r+4096,224))return unsupported;
+            return banked?clean_log2(log,r):ok;
+        }
         // Only the specific mixed restart pair proved by prepare_log
         // can be resumed. Never elect a winner by LSN alone.
         if(r16(r+4096+14)!=2&&!same(r,r+4096,224))return unsupported;
         if(r16(attr(rec(3),volinfo).value()+10)&1)return unsupported;
-        TRY(prepare_log(log,r));log_active=true;dirty=true;return ok;
+        TRY(prepare_log(log,r,banked));log_active=true;dirty=true;return ok;
     }
     int check_log(u64 limit){
         Attr log=attr(rec(2),stream);

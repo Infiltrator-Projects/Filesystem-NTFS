@@ -56,7 +56,7 @@ static void active_log(Driver&d,Disk&disk){
     const auto prior=disk.image;
     // A controlled 2.0 layout, using the Windows checkpoint payload.
     // Exercise the second bank, a disagreement and a newer tail.
-    for(int trial=0;trial<5;trial++){
+    for(int trial=0;trial<7;trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());
         const u64 block=34*4096;
         const u64 seq=(checkpoint|mask)+1+(block+64)/8;
@@ -83,7 +83,9 @@ static void active_log(Driver&d,Disk&disk){
             fix(p,true);
         }
         const auto writes=disk.io.writes;
-        if(trial<4)REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);
+        if(trial==4)std::memset(target,0xff,4096); // Tail copies alone are insufficient.
+        if(trial==5)put(target+60,block,4); // Tail header in a primary slot.
+        if(trial<6)REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);
         else{OK(c->mount(&rw,&v,&info));OK(c->unmount(v));}
         REQUIRE(writes==disk.io.writes&&!disk.allocated);
     }
@@ -150,11 +152,13 @@ static void active_log(Driver&d,Disk&disk){
     // Two transactions change the same bytes. Issue the second page
     // both adjacent to the first and across the circular log boundary.
     // Observe the original FILE, its intermediate and its final image.
-    for(u32 trial=0;trial<17;trial++){
+    for(bool banked:{true,false})for(u32 trial=0;trial<(banked?21u:17u);trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());
         const auto size=get(head+72);
         const bool split=trial>=9,wrap=trial>=4&&trial!=13,undo=trial==3||trial==5||trial==14;
-        const u64 block=wrap?size-4096:16384,next=wrap?16384:block+4096;
+        const u64 ring=(banked?34:4)*4096;
+        const u64 block=wrap?size-4096:ring,next=wrap?ring:block+4096;
+        if(banked)for(u32 j=2;j<34;j++)std::memset(locate(4096*j),0xff,4096);
         auto a=locate(block),b=locate(next);
         auto original=prior.data()+(page-disk.image.data());
         std::memcpy(a,original,4096);std::memcpy(b,original,4096);
@@ -225,6 +229,21 @@ static void active_log(Driver&d,Disk&disk){
         if(trial==1)put(b+22,1,2); // Missing second page in the group.
         if(trial==2)put(b+192+8,first+49); // Cross-transaction pointer.
         fix(a,true);fix(b,true);
+        if(banked){
+            // Leave an identical copy in both banks, with the logical
+            // page address in the v2 header. Test the *last* slot too.
+            for(u32 k:{2u,18u,33u}){
+                auto copy=locate(k*4096);
+                std::memcpy(copy,b,4096);fix(copy,false);put(copy+60,next,4);
+                if(k==33){
+                    if(trial==17)put(copy+60,next+4096,4);
+                    if(trial==18)put(copy+8,tip+1);
+                    if(trial==19)copy[73]^=1;
+                }
+                fix(copy,true);
+                if(k==33&&trial==20)copy[510]^=1;
+            }
+        }
         if(trial==4)a[510]^=1;
         if(trial==12)b[510]^=1;
         if(undo||trial==6||trial==7||trial==15){
@@ -233,11 +252,12 @@ static void active_log(Driver&d,Disk&disk){
         }
         for(u32 j=0;j<2;j++){
             auto copy=locate(j*4096);fix(copy,false);auto r=copy+48;
+            if(banked){put(copy+26,0,2);put(copy+28,2,2);}
             put(r,tip);put(r+14,0,2);put(r+32,undo?56:40,4);put(r+64,first);put(r+72,first+13);
             fix(copy,true);
         }
         auto writes=disk.io.writes;
-        if(trial<3||trial==4||(split&&trial<=12)){
+        if(trial<3||trial==4||(split&&trial<=12)||trial>=17){
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
             continue;
         }
@@ -248,13 +268,38 @@ static void active_log(Driver&d,Disk&disk){
             REQUIRE(d.v->repair(v,0,&repaired)!=0&&writes==disk.io.writes);
             b[192+48+40]^=1;OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
         }
+        if(banked&&trial==16){
+            const auto pending=disk.image;
+            OK(c->unmount(v));
+            for(u32 barrier=1;barrier<=6;barrier++){
+                std::memcpy(disk.image.data(),pending.data(),pending.size());
+                OK(c->mount(&rw,&v,&info));
+                disk.fail_flush=disk.io.flushes+barrier;
+                REQUIRE(d.v->repair(v,0,&repaired)!=0);
+                REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_flush=0;
+                auto count=disk.io.writes;
+                OK(c->mount(&rw,&v,&info));REQUIRE(disk.io.writes==count);
+                OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==(barrier==6?0u:1u));
+                OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+                char data[8];OK(c->read(v,name,0,data,8));REQUIRE(!std::memcmp(data,"verified",8));
+                OK(c->unmount(v));REQUIRE(!disk.allocated);
+                auto at=next+4096;
+                REQUIRE(get(locate(at)+60,4)==0&&get(locate(at)+8)==get(head+48));
+                for(u32 k:{2u,18u}){
+                    auto tail=locate(k*4096);
+                    REQUIRE(get(tail+60,4)==at&&get(tail+8)==get(head+48));
+                }
+            }
+            std::memcpy(disk.image.data(),pending.data(),pending.size());
+            OK(c->mount(&rw,&v,&info));
+        }
         OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==1);
         writes=disk.io.writes;OK(d.df->recover(v,0,&repaired));REQUIRE(!repaired&&disk.io.writes==writes);
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
         char actual[8];OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"external":"verified",8));
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::puts("LFS 1.1 split records, circular wrap, overlapping transactions, partial commit and changed media PASS");
+    std::puts("LFS 1.1 and controlled 2.0 split records, circular wrap, overlapping transactions, partial commit and changed media PASS");
     // Two table slots are active at once. A missing commit in one
     // slot must not roll back a different slot's completed update.
     const auto slot_b=other[0].physical_offset/1024*1024;

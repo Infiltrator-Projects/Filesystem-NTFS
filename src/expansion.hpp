@@ -91,11 +91,7 @@
         auto old_index=logical_attr(id,rootkey,"$I30");
         if(!old_index)return corrupt;
         w16(attr(b.r,rootkey,"$I30").p+12,r16(old_index.p+12));
-        if(blocks){
-            const u32 at=take(t.map.p,pages.size/g.C);if(!at)return full;
-            TRY(index_extents(b,at,blocks));
-            TRY(write(u64(at)*g.C,pages.p,pages.size));TRY(verify(u64(at)*g.C,pages.p,pages.size));
-        }
+        if(blocks)TRY(stage_index(t,b,pages,blocks));
         auto items=(Attr*)ordered.p;u32 used=0;
         auto section=[&](bool before){
             return physical_visit(id,[&](Attr a){

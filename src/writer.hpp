@@ -146,11 +146,7 @@
         auto old_index=logical_attr(parent,rootkey,"$I30");
         if(!old_index)return corrupt;
         w16(attr(b.r,rootkey,"$I30").p+12,r16(old_index.p+12));
-        if(blocks){
-            const u32 at=take(t.map.p,pages.size/g.C);if(!at)return full;
-            TRY(index_extents(b,at,blocks));
-            TRY(write(u64(at)*g.C,pages.p,pages.size));TRY(verify(u64(at)*g.C,pages.p,pages.size));
-        }
+        if(blocks)TRY(stage_index(t,b,pages,blocks));
         // Native Windows roots can carry a $TXF_DATA utility stream
         // after $I30. Keep later attributes in their original sort order.
         return visit(old,g.R,[&](Attr a){
@@ -158,6 +154,25 @@
         });
     }
 #include "pack.hpp"
+    // Page VCNs describe the logical byte stream. Stage physical runs
+    // in that same order, including a padded final cluster on large media.
+    int stage_index(EditSet&t,Builder&b,const Buffer&pages,u32 blocks){
+        if(!blocks||blocks>max_pages||pages.size!=align(u64(blocks)*4096,g.C))return corrupt;
+        Spans runs;TRY(runs.init(h));
+        TRY(allocate_runs(t.map.p,pages.size/g.C,runs));
+        TRY(b.remote(indexdata,u64(blocks)*4096,g.C,runs.list,runs.count,"$I30"));
+        TRY(index_bitmap(b,blocks,"$I30"));
+        u64 pos=0;
+        for(u32 k=0;k<runs.count;k++){
+            if(cancelled(h))return busy;
+            const auto &run=runs.list[k];
+            const u64 offset=run.at*g.C,size=run.count*g.C;
+            if(!run.at||size>pages.size-pos)return corrupt;
+            TRY(write(offset,pages.p+pos,size));TRY(verify(offset,pages.p+pos,size));
+            pos+=size;
+        }
+        return pos==pages.size?ok:corrupt;
+    }
     // Preserve complete prefix runs. Replace the modified suffix in free
     // clusters, including explicit zeroes on extension and in tail slack.
     int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,

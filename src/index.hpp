@@ -135,6 +135,9 @@
     int index_extents(Builder&b,u64 at,u32 blocks,const char*name="$I30"){
         if(!blocks)return ok;
         TRY(b.extent(indexdata,blocks*4096,g.C,at,name));
+        return index_bitmap(b,blocks,name);
+    }
+    static int index_bitmap(Builder&b,u32 blocks,const char*name){
         if(blocks>max_pages)return full;
         u8 map[max_pages/8]{};
         for(u32 i=0;i<blocks;i++)mark(map,i,true);

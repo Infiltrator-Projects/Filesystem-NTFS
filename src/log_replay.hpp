@@ -1,10 +1,17 @@
-    // LFS 1.1 offline recovery after an empty checkpoint. Follow a
+    // LFS 1.1 and 2.0 offline recovery after an empty checkpoint. Follow a
     // bounded chain of complete records, including a circular wrap.
     // Check all updates and ownership before issuing any write.
     struct ReplayPlan {
         Buffer source,images;
         u32 count=0,next_page=0,resume=0;
         u64 first=0;
+        bool banked=false;
+        u32 data_start()const{return (banked?34u:4u)*4096;}
+        u32 second_tail()const{return (banked?18u:3u)*4096;}
+        void make_tail(u8*p,u32 physical)const{
+            if(banked)w32(p+60,physical);
+            else w64(p+8,physical);
+        }
     } log_plan;
     bool log_active=false;
     static void finish_page(u8*p,u64 first){
@@ -16,14 +23,16 @@
         w64(r,first+13);w16(r+14,2);w32(r+32,112);
         w64(r+64,first);w64(r+72,first+13);
     }
-    int prepare_log(Attr log,const u8*restart){
+    int prepare_log(Attr log,const u8*restart,bool banked){
         auto&plan=log_plan;
+        plan.banked=banked;
+        const auto ring=plan.data_start();
         const u64 current=r64(restart),client=r64(restart+72);
         const u32 shift=r32(restart+16);
         if(shift<3||shift>=64||!power(log.size())||current<=client||client<13)return unsupported;
         const u64 mask=UINT64_MAX>>shift;
         const u64 off=(client&mask)*8;
-        if(off%4096!=168||off<4*4096||off>=log.size())return unsupported;
+        if(off%4096!=168||off<ring||off>=log.size())return unsupported;
         const u32 base=off-168;
         // Every physical page after the reserved restart and tail copies
         // begins at offset 64. A wrap advances the sequence field, whose
@@ -36,7 +45,7 @@
             if(here.physical+4096==log.size()){
                 const auto seq=(here.first|mask);
                 if(seq==UINT64_MAX)return unsupported;
-                next={16384,(seq+1)+((16384+64)/8)};
+                next={ring,(seq+1)+((ring+64)/8)};
             }else next={here.physical+4096,here.first+512};
             if(next.first<=here.first||((next.first&mask)*8)!=next.physical+64u||
                next.physical==base)return unsupported;
@@ -76,7 +85,7 @@
             if(!positions){group=span;positions=1;}
             if(!group||group!=span||positions!=part||span>total-j+part-1)return corrupt;
             positions=part==span?0:part+1;
-            if(r16(q+4)!=40||(r32(q+16)&~3u)||end>4096||end%8||
+            if((banked&&r32(q+60))||r16(q+4)!=40||(r32(q+16)&~3u)||end>4096||end%8||
                r64(q+32)>r64(q+8)||r64(q+8)>current)return corrupt;
             if(r32(q+16)&1){
                 if(end<(j?64u:328u))return corrupt;
@@ -103,7 +112,7 @@
         auto expected=replacement.p,tail_copy=expected+4096;
         memcpy(expected,p,4096);finish_page(expected,first);protect(expected);
         memcpy(tail_copy,expected,4096);TRY(restore(tail_copy,4096,"RCRD"));
-        w64(tail_copy+8,pages[total].physical);protect(tail_copy);
+        plan.make_tail(tail_copy,pages[total].physical);protect(tail_copy);
         plan.resume=0;
         // A tail page can be newer than either restart area. Do not
         // replay a stale transaction or overlook a later page write.
@@ -119,26 +128,36 @@
                 continue;
             }
             if(r64(q+32)==first+13){
-                const u32 part=i==pages[total].physical?1:i==8192?2:i==12288?4:0;
+                const u32 part=i==pages[total].physical?1:i==8192?2:i==plan.second_tail()?4:0;
                 if(!part||!same(q,part==1?expected:tail_copy,4096))return corrupt;
                 plan.resume|=part;
                 continue;
             }
             // Windows can leave a duplicate of the original checkpoint
             // outside the current run. Only accept the exact fixed-up copy.
-            if(i>=16384&&r64(q+8)==r64(q+32)&&
+            if(i>=ring&&r64(q+8)==r64(q+32)&&
                ((r64(q+8)==client&&r16(q+24)==328)||(r64(q+8)==start&&r16(q+24)==168))){
                 TRY(restore(q,4096,"RCRD"));
                 if(!same(q+64,p+64,r16(q+24)-64))return corrupt;
                 continue;
             }
-            if(r64(q+32)>current||(i>=16384&&r64(q+8)>=start))return unsupported;
-            if(r64(q+32)>=start){
-                if(i>=16384)return corrupt;
-                u32 k=0;while(k<total&&r64(q+8)!=pages[k].physical)++k;
-                if(k==total)return corrupt;
+            if(r64(q+32)>current||(i>=ring&&r64(q+8)>=start))return unsupported;
+            if(banked&&i<ring){
+                // In 2.0 the page LSN is retained. Every tail in
+                // either bank must be old or match the live history.
                 TRY(restore(q,4096,"RCRD"));
+                if(r16(q+4)!=40||r64(q+32)>r64(q+8)||r64(q+8)>current||
+                   r32(q+60)<ring||r32(q+60)>=log.size()||r32(q+60)%4096)return corrupt;
+                if(r64(q+8)>=start&&r64(q+32)<start)return unsupported;
+            }
+            if(r64(q+32)>=start){
+                if(i>=ring)return corrupt;
+                const auto target=banked?r32(q+60):r64(q+8);
+                u32 k=0;while(k<total&&target!=pages[k].physical)++k;
+                if(k==total)return corrupt;
+                if(!banked)TRY(restore(q,4096,"RCRD"));
                 auto original=p+4096*k;const u32 end=r16(q+24);
+                if(banked&&(r64(q+8)>r64(original+8)||r64(q+8)!=r64(q+32)))return unsupported;
                 if(end<64||end>r16(original+24)||r64(q+32)>r64(original+32)||
                    (r64(q+32)==r64(original+32)&&end!=r16(original+24))||
                    !same(q+64,original+64,end-64))return corrupt;
@@ -435,9 +454,9 @@
         };
         protect(p);
         if(!(plan.resume&1))TRY(write_page(plan.next_page,p));
-        TRY(restore(p,4096,"RCRD"));w64(p+8,plan.next_page);protect(p);
+        TRY(restore(p,4096,"RCRD"));plan.make_tail(p,plan.next_page);protect(p);
         if(!(plan.resume&2))TRY(write_page(8192,p));
-        if(!(plan.resume&4))TRY(write_page(12288,p));
+        if(!(plan.resume&4))TRY(write_page(plan.second_tail(),p));
         if(!(plan.resume&8))TRY(write_page(4096,heads.p+4096));
         TRY(write_page(0,heads.p));
         TRY(checkpoint_log(log));TRY(check());
