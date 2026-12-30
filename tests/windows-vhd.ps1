@@ -84,6 +84,19 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($converted) -cne ($expected+'-Windows')) { throw 'Windows EFS append failed' }
             if ([IO.File]::ReadAllText("$drive\efs-native") -cne 'Windows EFS disposable fixture') { throw 'Fixture changed' }
             Write-Output 'Windows EFS verified a fresh certificate-wrapped provider file and native append'
+            foreach ($folder in "$drive\efs-folder\nested","$drive\efs-policy") {
+                $child = "$folder\inherited"
+                if (!([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::Encrypted) -or
+                    !([IO.File]::GetAttributes($child) -band [IO.FileAttributes]::Encrypted) -or
+                    [IO.File]::ReadAllText($child) -cne $expected) { throw 'Inherited EFS content mismatch' }
+                [IO.File]::AppendAllText($child,'-Windows')
+                if ([IO.File]::ReadAllText($child) -cne ($expected+'-Windows')) { throw 'Inherited append failed' }
+                [IO.File]::WriteAllText("$folder\windows-child",'native')
+                if (!([IO.File]::GetAttributes("$folder\windows-child") -band [IO.FileAttributes]::Encrypted)) {
+                    throw 'Windows did not inherit the directory policy'
+                }
+            }
+            Write-Output 'Windows verified EFS inheritance from both Windows and provider directories'
         } elseif ($kind -in 'mft-512','mft-full-512','mft-external-512') {
             $testPath = "$drive\split-table"
             if ([IO.File]::ReadAllText($testPath) -cne 'segmented') { throw 'Listed MFT read failed' }
@@ -264,7 +277,15 @@ foreach ($kind in $kinds) {
             if ([IO.File]::Exists($secret)) {
                 if (!([IO.File]::GetAttributes($secret) -band [IO.FileAttributes]::Encrypted) -or
                     [IO.File]::ReadAllText($secret) -cne 'Windows EFS disposable fixture') { throw 'EFS fixture failed' }
-                if ($kind -eq 'native') { $hasEfs = $true }
+                if ($kind -eq 'native') {
+                    $folder = "$drive\efs-folder"
+                    [IO.Directory]::CreateDirectory($folder) | Out-Null
+                    [IO.File]::Encrypt($folder)
+                    if (!([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::Encrypted)) {
+                        throw 'Windows did not set the directory policy'
+                    }
+                    $hasEfs = $true
+                }
                 Write-Output "Windows created an encrypted file on $kind"
             }
             [IO.File]::WriteAllText($stream,'reply')

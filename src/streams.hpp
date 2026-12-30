@@ -127,9 +127,14 @@
     }
     int set_meta(const Node&n,const Meta&m){
         if(n.id<27||(n.attrs&0x400))return denied;
-        if(m.mask==IFS_FS_METADATA_ATTRIBUTES&&(m.attributes^n.attrs)==encrypted)
-            return edit_efs(n.id,{Edit::write,nullptr},true,m.attributes&encrypted);
-        if(n.attrs&encrypted)return denied;
+        const bool policy=m.mask==IFS_FS_METADATA_ATTRIBUTES&&(m.attributes^n.attrs)==encrypted;
+        if(policy&&n.type==file)return edit_efs(n.id,{Edit::write,nullptr},true,m.attributes&encrypted);
+        if(policy){
+            // A directory policy affects future children only. Do not
+            // reinterpret an encrypted value or convert existing streams.
+            if(n.type!=dir||(n.attrs&0xe01)||logical_attr(n.id,utility,"$EFS"))return unsupported;
+            TRY(logical_visit(n.id,[](Attr a){return a.type()==stream?unsupported:ok;}));
+        }else if(n.attrs&encrypted)return denied;
         if(listed(n.id))return unsupported;
         if(!m.mask||(m.mask&~(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
              IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
@@ -140,7 +145,7 @@
         const u32 delta=flags^n.attrs;
         // Read-only, hidden, system, archive, sparse, compressed and
         // not-content-indexed. All other native bits are preserved.
-        if(delta&~0x2a27u)return unsupported;
+        if(!policy&&(delta&~0x2a27u))return unsupported;
         if((n.attrs&1)&&(delta!=1||m.mask!=IFS_FS_METADATA_ATTRIBUTES))return denied;
         if((delta&0xa00)&&n.type!=file)return unsupported;
         if((flags&0xa00)==0xa00)return invalid;
@@ -166,7 +171,7 @@
             return payload(t,b,a,a.size(),preserve,name,tail,encoding);
         }));
         auto si=attr(b.r,standard).value();
-        w32(si+32,flags);
+        w32(si+32,flags);if(policy)w64(si+16,stamp(h));
         for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(si+8*i,epoch+*values[i]/100);
         Attr main=attr(b.r,stream);
         if(n.type==file&&!main)return corrupt;

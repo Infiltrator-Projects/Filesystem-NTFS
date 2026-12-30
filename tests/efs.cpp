@@ -85,6 +85,34 @@ int main(int argc,char**argv){
         OK(c->truncate(v,path,557));meta.attributes&=~0x4000;OK(m->set(v,path,&meta));
         OK(c->unmount(v));OK(c->mount(&bare,&v,&info));
         OK(c->read(v,path,0,read.data(),557));REQUIRE(!std::memcmp(value.data(),read.data(),557));
+        // Encrypting a directory must never turn creation into a
+        // two-step create-then-convert operation.
+        const char*child="/private/sub/file";
+        OK(c->create(v,"/private",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->create(v,"/private/old",IFS_FS_ENTRY_FILE));
+        OK(m->get(v,"/private",&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
+        OK(m->set(v,"/private",&meta));
+        OK(m->get(v,"/private/old",&meta));REQUIRE(!(meta.attributes&0x4000));
+        OK(c->create(v,"/private/sub",IFS_FS_ENTRY_DIRECTORY));
+        OK(m->get(v,"/private/sub",&meta));REQUIRE(meta.attributes&0x4000);
+        before=d.io.writes;
+        REQUIRE(c->create(v,child,IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS&&before==d.io.writes);
+        Entry e{};e.structure_bytes=sizeof e;REQUIRE(c->stat(v,child,&e)==IFS_FS_NOT_FOUND);
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        init();OK(c->create(v,child,IFS_FS_ENTRY_FILE));
+        OK(m->get(v,child,&meta));REQUIRE(meta.attributes&0x4000);
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        OK(c->write(v,child,0,value.data(),value.size()));
+        independent(d,value,4096);
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        OK(c->read(v,child,0,read.data(),read.size()));REQUIRE(read==value);
+        OK(m->get(v,"/private",&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes&=~0x4000u;
+        OK(m->set(v,"/private",&meta));
+        OK(c->create(v,"/private/plain",IFS_FS_ENTRY_FILE));
+        OK(m->get(v,"/private/plain",&meta));REQUIRE(!(meta.attributes&0x4000));
+        OK(m->get(v,child,&meta));REQUIRE(meta.attributes&0x4000);
+        OK(c->remove(v,child));OK(c->remove(v,"/private/sub"));
+        std::printf("EFS directory inheritance, missing credentials, fresh file and policy removal %u PASS\n",sector);
         u64 errors=1;OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!d.allocated);
         std::printf("AES-256 EFS sectors checked with OpenSSL, credential binding and stream round trip %u PASS\n",sector);

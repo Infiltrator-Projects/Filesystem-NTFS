@@ -73,6 +73,14 @@ int main(int argc,char**argv){
         if(!encrypted){
             REQUIRE(efs.attributes&0x4000);
             auto before=disk.io.writes;
+            Entry folder{};folder.structure_bytes=sizeof folder;
+            auto status=c->stat(v,"/efs-folder",&folder);
+            if(!status){
+                REQUIRE(folder.attributes&0x4000);
+                REQUIRE(c->create(v,"/efs-folder/unprotected",IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS);
+                REQUIRE(c->stat(v,"/efs-folder/unprotected",&folder)==IFS_FS_NOT_FOUND);
+                REQUIRE(before==disk.io.writes);
+            }else REQUIRE(status==IFS_FS_NOT_FOUND);
             REQUIRE(c->read(v,"/efs-native",0,buf,8)==IFS_FS_ACCESS);
             REQUIRE(c->write(v,"/efs-native",0,"x",1)==IFS_FS_ACCESS&&disk.io.writes==before);
             REQUIRE(m->get_xattr(v,"/efs-native","system.ntfs_efsinfo",nullptr,0,&size)==IFS_FS_NO_SPACE);

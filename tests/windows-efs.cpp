@@ -64,13 +64,30 @@ TEST_API int exercise(u8*image,u32 size,u8*answer,u32 length,int create){
         u32 bytes=0;CHECK(m->get_xattr(v,"/efs-native","system.ntfs_efsinfo",answer,length,&bytes));
         CHECK(c->unmount(v));return int(bytes);
     }
-    const auto path="/efs-new";
+    const auto path=create==1?"/efs-new":create==2?"/efs-folder/nested/inherited":"/efs-policy/inherited";
+    IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
+    if(create==2){
+        CHECK(m->get(v,"/efs-folder",&meta));
+        if(!(meta.attributes&0x4000))return -103;
+        CHECK(c->create(v,"/efs-folder/nested",IFS_FS_ENTRY_DIRECTORY));
+    }else if(create==3){
+        CHECK(c->create(v,"/efs-policy",IFS_FS_ENTRY_DIRECTORY));
+        CHECK(m->get(v,"/efs-policy",&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
+        CHECK(m->set(v,"/efs-policy",&meta));
+    }
     CHECK(c->create(v,path,IFS_FS_ENTRY_FILE));
+    if(create!=1){
+        CHECK(m->get(v,path,&meta));
+        if(!(meta.attributes&0x4000)||!*f.scope)return -104;
+        CHECK(c->unmount(v));CHECK(c->mount(&h,&v,&info));
+    }
     u8 data[1041];for(u32 i=0;i<sizeof data;++i)data[i]=u8('A'+i%26);
     CHECK(c->write(v,path,0,data,sizeof data));
-    IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
-    CHECK(m->get(v,path,&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
-    CHECK(m->set(v,path,&meta));CHECK(c->unmount(v));
+    if(create==1){
+        CHECK(m->get(v,path,&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
+        CHECK(m->set(v,path,&meta));
+    }
+    CHECK(c->unmount(v));
     CHECK(c->mount(&h,&v,&info));CHECK(c->write(v,path,510,"boundary",8));
     std::memcpy(data+510,"boundary",8);
     u8 verify[sizeof data];CHECK(c->read(v,path,0,verify,sizeof verify));

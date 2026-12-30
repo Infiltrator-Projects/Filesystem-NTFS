@@ -21,14 +21,14 @@
     }
     // The trusted host owns certificate selection, authenticated key
     // unwrapping and generation. No private certificate key enters the SO.
-    int efs_key(u32 id,bool create,EfsCipher&cipher,Buffer*envelope=nullptr)const{
+    int efs_key(u32 id,bool create,EfsCipher&cipher,Buffer*envelope=nullptr,u64 proposed=0)const{
         if(!EfsCipher::available())return unsupported;
         u8 boot[512];TRY(read(0,boot,512));
         char scope[64]="efs-aes256/";u32 k=11;
         auto number=[&](u64 n){
             for(int i=60;i>=0;i-=4)scope[k++]="0123456789abcdef"[(n>>i)&15];
         };
-        number(r64(boot+72));scope[k++]='/';number(reference(rec(id)));
+        number(r64(boot+72));scope[k++]='/';number(create&&proposed?proposed:reference(rec(id)));
         SecretBuffer answer;TRY(answer.alloc(h,32+efs_max));u32 n=0;
         TRY(ifs_fs_host_credential_v2(&h,"ntfs",scope,create?IFS_FS_CREDENTIAL_NEW:
             IFS_FS_CREDENTIAL_AUTH,answer.p,answer.size,&n));

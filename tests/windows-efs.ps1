@@ -41,23 +41,25 @@ $thumbprint = [Convert]::ToHexString($meta,$offset,20)
 $recipient = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint" -ErrorAction Stop
 $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($recipient)
 if (!$rsa -or $rsa.KeySize -lt 2048 -or $rsa.KeySize/8 -ne $keySize) { throw 'Invalid EFS public key' }
-# MS-EFSR 2.2.2.1.5. Only generate a new FEK for the new test file.
+# MS-EFSR 2.2.2.1.5. Generate a distinct key for each new file.
 $plain = [byte[]]::new(48)
 $answer = [byte[]]::new(32+$size)
 try {
     [BitConverter]::GetBytes([uint32]32).CopyTo($plain,0)
     [BitConverter]::GetBytes([uint32]256).CopyTo($plain,4)
     [BitConverter]::GetBytes([uint32]0x6610).CopyTo($plain,8)
-    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-    try { $rng.GetBytes($plain,16,32) } finally { $rng.Dispose() }
-    $encrypted = $rsa.Encrypt($plain,[Security.Cryptography.RSAEncryptionPadding]::Pkcs1)
-    if ($encrypted.Length -ne $keySize) { throw 'Wrapped key size mismatch' }
-    [Array]::Reverse($encrypted)
-    $encrypted.CopyTo($meta,$keyAt)
-    [Array]::Copy($plain,16,$answer,0,32)
-    [Array]::Copy($meta,0,$answer,32,$size)
-    $result = [EfsTestHost]::exercise($volume,$volume.Length,$answer,$answer.Length,1)
-    if ($result -ne 0) { throw "Test host conversion failed ($result)" }
+    foreach ($mode in 1,2,3) {
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($plain,16,32) } finally { $rng.Dispose() }
+        $encrypted = $rsa.Encrypt($plain,[Security.Cryptography.RSAEncryptionPadding]::Pkcs1)
+        if ($encrypted.Length -ne $keySize) { throw 'Wrapped key size mismatch' }
+        [Array]::Reverse($encrypted)
+        $encrypted.CopyTo($meta,$keyAt)
+        [Array]::Copy($plain,16,$answer,0,32)
+        [Array]::Copy($meta,0,$answer,32,$size)
+        $result = [EfsTestHost]::exercise($volume,$volume.Length,$answer,$answer.Length,$mode)
+        if ($result -ne 0) { throw "Test host mode $mode failed ($result)" }
+    }
 } finally {
     [Array]::Clear($plain,0,$plain.Length)
     [Array]::Clear($answer,0,$answer.Length)

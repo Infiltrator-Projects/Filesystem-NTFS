@@ -311,11 +311,23 @@
         TRY(resolve(ch.path,parent,name));TRY(editable_name(name));
         TRY(prepare_writer());
         int status=lookup(parent,name,i);
+        bool inherit_efs=false;
         if(ch.op==Edit::create){
             TRY(check_destination(parent,name));
             if(!status)return exists;
             if(status!=missing)return status;
             if(ch.offset!=dir&&ch.offset!=file)return unsupported;
+            auto parent_info=attr(rec(parent),standard);
+            if(!parent_info||parent_info.remote()||parent_info.size()<36)return corrupt;
+            const u32 parent_flags=r32(parent_info.value()+32);
+            inherit_efs=parent_flags&encrypted;
+            if(inherit_efs){
+                if(ch.to||(parent_flags&0xe00))return unsupported;
+                if(ch.offset==file){
+                    if(h.structure_bytes<IFS_FS_HOST_V2_CREDENTIAL_BYTES||!h.credential)return denied;
+                    if(!EfsCipher::available())return unsupported;
+                }
+            }
             // NTFS reserves file numbers 0..23. 24..26 are $Extend files.
             for(i=27;i<count&&active(i);i++){}
             if(i==count){TRY(grow_mft());}
@@ -331,7 +343,7 @@
                     auto a=logical_attr(i,stream);if(!a)return corrupt;
                     return edit_efs(i,ch,false,true,a);
                 }
-                if(r16(rec(i)+22)&2)return unsupported;
+                if((r16(rec(i)+22)&2)&&(ch.op!=Edit::unlink&&ch.op!=Edit::rename))return unsupported;
             }
             if(r32(si.value()+32)&0x400){
                 if(ch.op!=Edit::unlink&&ch.op!=Edit::rename)return unsupported;
@@ -404,14 +416,25 @@
         Builder b(t.record(0),g.R,i,sequence,creating?(directory?3:1):r16(p+22),remaining);
         u32 child_sid=257;
         if(creating){
+            // Bind the fresh wrapped key to the new FILE sequence before
+            // creating any name. There is no intermediate plain file.
+            Buffer envelope;
+            if(inherit_efs&&!directory){
+                EfsCipher temporary;
+                TRY(efs_key(i,true,temporary,&envelope,reference(b.r)));
+            }
             TRY(inherit_security(t,parent,directory,child_sid));
-            const u32 flags=ch.to?0x420:0x20;
+            const u32 flags=(ch.to?0x420u:0x20u)|(inherit_efs?encrypted:0u);
             TRY(attributes(b,when,flags,child_sid));
             // One long name with no paired DOS alias uses namespace 0.
             // Keep the same namespace in FILE_NAME and the parent index.
             TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,0));
             if(directory){
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
+            }else if(inherit_efs){
+                TRY(b.remote(stream,0,g.C,nullptr,0));
+                w16(attr(b.r,stream).p+12,encrypted);
+                TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
             }else TRY(b.local(stream,nullptr,0));
             if(ch.to)TRY(new_link(t,b,ch.to,directory));
             mark(t.mft_bits.p,i,true);
