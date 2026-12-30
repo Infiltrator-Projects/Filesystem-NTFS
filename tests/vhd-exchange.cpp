@@ -71,6 +71,7 @@ struct Vhd final:Disk {
         };
         if(!ro)h.write_at=[](void*ctx,u64 off,const void*p,u32 n){
             auto&t=*static_cast<Vhd*>(static_cast<Disk*>(ctx));t.bounds(off,n);
+            if(++t.io.writes==t.fail_write)return -1;
             for(u32 j=0;j<n;j+=512)
                 std::memcpy(t.edits[t.partition+(off+j)/512].data(),(const u8*)p+j,512);
             return 0;
@@ -91,7 +92,29 @@ int main(int argc,char**argv){
         }
         std::printf("NTFS %u guarded both mounts with no writes PASS\n",id);return 0;
     }
-    REQUIRE(!std::strcmp(argv[4],"exchange"));
+    const bool redo=!std::strcmp(argv[4],"recover");
+    if(redo){
+        REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_BUSY&&!v&&disk.edits.empty());
+        OK(c->mount(&rw,&v,&info));REQUIRE(disk.edits.empty());
+        Entry locked{sizeof(Entry)};REQUIRE(c->stat(v,"/",&locked)==IFS_FS_BUSY);
+        u64 fixed=0;OK(d.v->repair(v,0,&fixed));REQUIRE(fixed==1);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        const auto expected=disk.edits;
+        const auto writes=disk.io.writes,flushes=disk.io.flushes;
+        REQUIRE(writes>=4&&flushes>=4);
+        for(u64 step=1;step<=writes+flushes;step++){
+            disk.edits.clear();OK(c->mount(&rw,&v,&info));
+            if(step<=writes)disk.fail_write=disk.io.writes+step;
+            else disk.fail_flush=disk.io.flushes+step-writes;
+            REQUIRE(d.v->repair(v,0,&fixed)==IFS_FS_IO_ERROR&&!fixed);
+            REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR&&!disk.allocated);
+            disk.fail_write=disk.fail_flush=0;
+            OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&fixed));OK(c->unmount(v));
+            REQUIRE(expected==disk.edits&&!disk.allocated);
+        }
+        std::printf("Recovered one committed size update, %llu cold interruptions PASS\n",
+            (unsigned long long)(writes+flushes));
+    }else REQUIRE(!std::strcmp(argv[4],"exchange"));
     auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     auto ads=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_STREAMS);
     REQUIRE(meta&&ads);
@@ -106,7 +129,8 @@ int main(int argc,char**argv){
     const char*file="/ifs-archive-001",*next="/ifs-archive-002",*link="/ifs-archive-003";
     Entry entry{sizeof(Entry)};
     auto absent=[&](){for(auto p:{file,next,link})REQUIRE(c->stat(v,p,&entry)==IFS_FS_NOT_FOUND);};
-    mount(ro);absent();finish();REQUIRE(disk.edits.empty());
+    const auto recovered=disk.edits;
+    mount(ro);absent();finish();REQUIRE(disk.edits==recovered);
     std::vector<u8> payload(32771),out(payload.size());
     for(u32 i=0;i<payload.size();i++)payload[i]=u8(i*43+17);
     u32 n=0;

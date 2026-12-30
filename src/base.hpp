@@ -167,7 +167,7 @@ struct Node {
     u32 type=0,mode=0,uid=0,gid=0,attrs=0;
     char name[768]; // only the NUL-terminated prefix is used
 };
-enum class Edit { create, write, shrink, unlink, rename, hardlink };
+enum class Edit { create, write, shrink, unlink, rename, hardlink, reserve, zero };
 struct Change {
     Edit op;
     const char*path;
@@ -175,6 +175,19 @@ struct Change {
     u64 offset=0;
     const void*data=nullptr;
     u32 count=0;
+    u64 until=0;
+    u64 end_byte()const{return op==Edit::zero?until:offset+count;}
+    u64 new_size(u64 current)const{
+        if(op==Edit::reserve)return min(current,offset);
+        if(op==Edit::zero)return current;
+        return op==Edit::shrink?offset:max(current,offset+count);
+    }
+    void apply(u8*p,u64 start,u64 end)const{
+        const auto lo=max(start,offset),hi=min(end,end_byte());
+        if(lo>=hi)return;
+        if(op==Edit::zero)memset(p+(lo-start),0,hi-lo);
+        else memcpy(p+(lo-start),(const u8*)data+(lo-offset),hi-lo);
+    }
 };
 struct Page {
     u64 skip;

@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Fixed VHDs are created inside the disposable Windows job. Resolve the
 # disk object from each attached image and check the one partition by extent.
-param([switch]$VerifyReturn)
+param(
+    [switch]$VerifyReturn,
+    [ValidateSet('all','native','provider','earlier','units')][string]$Group = 'all'
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module Storage -ErrorAction Stop
@@ -71,9 +74,22 @@ New-Item -Path $work -ItemType Directory | Out-Null
 $bytes = 128MB
 [System.Environment]::OSVersion.VersionString
 $failed = $false
-$kinds = @('native','provider','early-30','early-12')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('reference-8192','reference-65536','reference-131072','reference-2097152','large-8192','large-65536','large-131072','large-2097152','mft-512','mft-full-512','mft-external-512','efs') }
+$kinds = switch ($Group) {
+    'native'   { 'native'; 'efs' }
+    'provider' { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
+    'earlier'  { 'early-30'; 'early-12' }
+    'units'    { 'reference-8192'; 'reference-65536'; 'reference-131072'; 'reference-2097152'
+                 'large-8192'; 'large-65536'; 'large-131072'; 'large-2097152' }
+    'all'      { 'native'; 'provider'; 'early-30'; 'early-12'
+                 'reference-8192'; 'reference-65536'; 'reference-131072'; 'reference-2097152'
+                 'large-8192'; 'large-65536'; 'large-131072'; 'large-2097152'
+                 'mft-512'; 'mft-full-512'; 'mft-external-512'; 'efs' }
+}
+if ($VerifyReturn) {
+    if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
+    $kinds = @('native','provider','early-30','early-12')
+}
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }

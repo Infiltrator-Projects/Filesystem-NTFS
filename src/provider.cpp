@@ -371,6 +371,14 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,"system.ntfs_allocation_size")||equal(key,"system.ntfs_valid_data_length")){
+        if(!v.user_record(n.id)||n.type!=file)return denied;
+        const auto a=v.logical_attr(n.id,stream);if(!a)return missing;
+        *size=8;if(cap<8)return full;
+        if(a.remote()&&a.mapped()&&r16(a.p+32)<72)return corrupt;
+        const u64 used=a.remote()?r64(a.p+(a.mapped()?64:40)):align(a.size(),8);
+        w64((u8*)out,equal(key,"system.ntfs_allocation_size")?used:a.initial());return ok;
+    }
     if(equal(key,"system.ntfs_file_reference")){
         if(!v.user_record(n.id))return denied;
         *size=8;if(cap<8)return full;
@@ -397,13 +405,21 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     const bool dos=equal(key,"system.ntfs_dos_name"),ea=equal(key,"system.ntfs_ea");
     const bool object=equal(key,"system.ntfs_object_id"),extended=equal(key,"system.ntfs_object_id_extended");
     const bool ensure=equal(key,"system.ntfs_object_id_ensure"),patch=equal(key,"system.ntfs_ea_update");
-    if(flags||(!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
+    const bool reserve=equal(key,"system.ntfs_allocation_size"),zero=equal(key,"system.ntfs_zero_data");
+    if(flags||(!reserve&&!zero&&!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
     if(ensure&&bytes)return invalid;
     if(!ensure&&!dos&&!ea&&!object&&!extended&&!data)return invalid;
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
+    if(reserve||zero){
+        if(n.type!=file||!v.user_record(n.id))return denied;
+        if(bytes!=(reserve?8u:16u))return invalid;
+        auto raw=(const u8*)data;const auto first=r64(raw),end=zero?r64(raw+8):first;
+        if(end>INT64_MAX||first>end)return invalid;
+        return v.change({reserve?Edit::reserve:Edit::zero,path,nullptr,first,nullptr,0,end});
+    }
     if(ensure)return v.ensure_object(n);
     if(patch)return v.update_eas(n.id,(const u8*)data,bytes);
     if(object||extended)return v.write_object(n,(const u8*)data,bytes,extended);

@@ -13,7 +13,7 @@
         u32 base=0;
         u32 count=0,next_page=0,resume=0;
         u64 first=0;
-        bool banked=false;
+        bool banked=false,version10=false;
         u32 data_start()const{return (banked?34u:4u)*4096;}
         u32 second_tail()const{return (banked?18u:3u)*4096;}
         void make_tail(u8*p,u32 physical)const{
@@ -548,7 +548,9 @@
         if((plan.first&mask)*8!=plan.next_page+64u)return corrupt;
         return ok;
     }
+#include "log_v10.hpp"
     int replay_log(u64&number){
+        if(log_plan.version10)return replay10(number);
         auto&plan=log_plan;
         if(!plan.count||!plan.source.p)return corrupt;
         auto log=attr(rec(2),stream);

@@ -98,6 +98,14 @@ METADATA get_xattr and set_xattr use the existing Common V2 interface. Use flags
 
 - `system.ntfs_ea_update` accepts a selective [FileFullEaInformation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/0eb94f48-6aac-41df-a878-79f4dcfd8989) batch. Set a zero-length value to remove that name. New names are stored in uppercase. The driver rejects case-insensitive duplicates and an oversized result before writing. This operation supports ASCII names. Use the full property for an existing OEM byte representation.
 
+### Allocation and zero ranges
+
+These three METADATA properties operate on the unnamed data stream of an ordinary user file. Values use little-endian byte counts. Pass flags 0. They use the provider's existing interface and do not create stored extended attributes.
+
+- Read `system.ntfs_allocation_size` for the allocated bytes. Write an eight-byte [allocation size](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_allocation_information) to reserve space for uncompressed, nonsparse data. A smaller request than the current file size truncates the file. Increasing allocation alone leaves EOF and valid data unchanged. The physical count reflects resident alignment or whole clusters.
+- Read `system.ntfs_valid_data_length` for the eight-byte valid data length. A caller cannot mark uninitialised storage as valid through this property.
+- Write the starting offset and exclusive end as two eight-byte values to `system.ntfs_zero_data`. [Zeroing a range](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_set_zero_data) never increases EOF. Dense data preserves its allocation, sparse data releases fully covered clusters and compressed data is encoded again in complete compression units. Bytes outside the range and other streams are preserved.
+
 ### EFS credentials and coverage
 
 Read the native encrypted-key envelope through METADATA get_xattr with system.ntfs_efsinfo. For a regular file, change only FILE_ATTRIBUTE_ENCRYPTED (0x4000) in the metadata attributes mask to convert all its DATA streams together. The credential scope is efs-aes256/ followed by the volume serial and the FILE reference, each written as sixteen lowercase hexadecimal digits, separated by a slash. For IFS_FS_CREDENTIAL_NEW the trusted host supplies a fresh 32-byte AES file key followed by its complete, certificate-wrapped native $EFS attribute. For IFS_FS_CREDENTIAL_AUTH the host must authenticate the user, resolve the same attribute and supply the authorised key followed by that exact attribute. The driver compares the envelope, applies 512-byte sector encryption and clears its temporary key buffers. It never accepts a certificate private key. The host is responsible for the key and envelope matching. The file data cipher alone does not authenticate the key.
@@ -155,6 +163,8 @@ On explicit VOLUME repair with flag `2`, the offline writer requires a clean exc
 The tests simulate read errors in memory, check that a transient failure causes no change and compare the full image after each injected write and flush error. Recovery from power loss during a metadata switch remains unqualified. See the [NTFS format description of $BadClus](https://flatcap.github.io/linux-ntfs/ntfs/files/badclus.html).
 
 ### Native journal replay
+
+On NTFS 1.1 an exclusive repair can recover a committed NT 3.1 valid-data-length update on an ordinary nonresident file. It requires an unwrapped LFS 1.0 log, one dirty MFT page, matching old and new sizes, the correct physical mapping and no other transaction. The provider verifies the full log and allocation ownership again before writing. It saves and rereads the FILE, appends an empty checkpoint in unused log space and then updates the older and newer restart pages with a barrier between them. Both normal access and read-only mounts remain blocked during recovery. See [historical media](docs/HISTORICAL-MEDIA.md) for the tested disk, limits and reproduction.
 
 On Windows 2000 disks with a 48-byte restart header, the driver can prove an active 1.1 checkpoint that contains only the open-attribute and name tables. It verifies the two related restart areas, the previous protected page, both tail copies, the complete split record chain and the remaining ring. An unexpected record, a later page, a nonempty dirty page table or a pending transaction prevents this path from mounting. No log clearing or replay occurs in this case. The [historical media test](docs/HISTORICAL-MEDIA.md) includes a Windows 2000 Advanced Server SP4 exchange.
 

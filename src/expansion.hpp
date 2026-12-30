@@ -132,7 +132,7 @@
             TRY(order.alloc(h,(count_items+1)*sizeof(Attr)));
             auto tmp=build_record(value.p,0,1);
             Attr fresh{};
-            const u64 size=ch.op==Edit::shrink?ch.offset:max(previous?previous.size():0,ch.offset+ch.count);
+            const u64 size=ch.new_size(previous?previous.size():0);
             if(remove)TRY(retire(previous,t.retired.p));
             else{
                 const int encoding=!previous&&(r32(attr(rec(id),standard).value()+32)&0x800)?1:-1;

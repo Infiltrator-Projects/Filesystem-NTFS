@@ -199,39 +199,63 @@
         }
         if(encoding==1)return compressed_payload(t,b,old,bytes,ch,name);
         if(encoding)return unsupported;
+        const bool reserve=ch.op==Edit::reserve;
         const u64 keep=old?min(old.size(),bytes):0;
+        const bool dense=old&&old.remote()&&!old.mapped();
+        if(dense&&ch.op==Edit::zero)return zero_dense(t,b,old,ch,name);
+        const u64 existing=dense?r64(old.p+40):0;
+        const bool held=dense&&existing>align(old.size(),g.C)&&bytes>=old.size();
+        const u64 space=reserve?ch.offset:held?max(bytes,existing):bytes;
+        if(space>h.volume_bytes)return full;
         Buffer buf;TRY(buf.alloc(h,max(g.C,g.R)));
         auto fill=[&](u64 off,u32 n){
             memset(buf.p,0,n);
             if(off<keep)TRY(transfer(old,off,buf.p,min(keep-off,n)));
-            const u64 lo=max(off,ch.offset),hi=min(off+n,ch.offset+ch.count);
-            if(lo<hi)memcpy(buf.p+(lo-off),(const u8*)ch.data+(lo-ch.offset),hi-lo);
+            ch.apply(buf.p,off,off+n);
             return ok;
         };
         u8 utf[510];u32 units;TRY(encode(name,utf,255,units));
-        if(bytes<=g.R && r32(b.r+24)+align(24+2*units,8)+align(bytes,8)+trailing<=g.R){
+        if(space==bytes&&bytes<=g.R && r32(b.r+24)+align(24+2*units,8)+align(bytes,8)+trailing<=g.R){
             TRY(fill(0,bytes));TRY(retire(old,t.retired.p));return b.local(stream,buf.p,bytes,name);
         }
-        if(!bytes)return full;
-        const u64 prefix=old&&old.remote()&&!old.mapped()?min(ch.offset,keep)/g.C:0;
+        if(!space)return full;
+        const u64 blocks=ceildiv(space,g.C);
+        // Reservation does not publish bytes past EOF. Retain the existing
+        // mappings, even when the old valid-data length was shorter.
+        // A later extension can reuse the hidden suffix without a second
+        // allocation. Zero the gap and final slack before publishing it.
+        const bool reuse=held&&!reserve&&ch.offset>=old.size()&&old.initial()==old.size();
+        const u64 prefix=!dense?0:reserve?min(blocks,existing/g.C):min(min(ch.offset,keep),old.initial())/g.C;
+        const u64 retain=reuse?min(blocks,existing/g.C):prefix;
         Spans runs;TRY(runs.init(h));
-        if(prefix){
-            if(old.initial()!=old.size())return unsupported;
+        if(retain){
             TRY(file_runs(old,[&](u64 v,u64 l,u64 blocks,bool hole){
                 if(hole)return unsupported;
-                return v<prefix?runs.append(l,min(blocks,prefix-v)):ok;
+                return v<retain?runs.append(l,min(blocks,retain-v)):ok;
             }));
         }
-        TRY(retire(old,t.retired.p,prefix));
-        TRY(allocate_runs(t.map.p,ceildiv(bytes,g.C)-prefix,runs));
+        TRY(retire(old,t.retired.p,retain));
+        TRY(allocate_runs(t.map.p,blocks-retain,runs));
+        auto fresh=b.r+r32(b.r+24)-8;
         TRY(b.remote(stream,bytes,g.C,runs.list,runs.count,name));
+        if(reserve)w64(fresh+56,min(bytes,old.initial()));
         u64 logical=0;
         for(u32 r=0;r<runs.count;r++){
             const auto&run=runs.list[r];
             const u64 skip=logical<prefix?min(prefix-logical,run.count):0;
             for(u64 k=skip;k<run.count;k++){
                 if(cancelled(h))return busy;
-                TRY(fill((logical+k)*g.C,g.C));TRY(write((run.at+k)*g.C,buf.p,g.C));
+                const auto start=(logical+k)*g.C,pos=(run.at+k)*g.C;
+                if(reuse&&logical+k<retain){
+                    const auto lo=max(start,old.size()),hi=min(start+g.C,bytes);
+                    if(lo>=hi)continue;
+                    TRY(fill(start,g.C));
+                    TRY(write(pos+lo-start,buf.p+(lo-start),hi-lo));
+                    TRY(verify(pos+lo-start,buf.p+(lo-start),hi-lo));
+                }else{
+                    TRY(fill(start,g.C));TRY(write(pos,buf.p,g.C));
+                    if(reserve)TRY(verify(pos,buf.p,g.C));
+                }
             }
             logical+=run.count;
         }
@@ -415,7 +439,17 @@
                 if(r32(raw)!=0xa0000003&&r32(raw)!=0xa000000c)return unsupported;
                 if(8u+r16(raw+4)!=a.size())return corrupt;
             }else if(attr(rec(i),reparse))return corrupt;
-            if(listed(i)&&(ch.op==Edit::write||ch.op==Edit::shrink)){
+            if(ch.op==Edit::reserve||ch.op==Edit::zero){
+                if(r16(rec(i)+22)&2)return invalid;
+                Attr value=logical_attr(i,stream);
+                if(!value||(r32(si.value()+32)&encrypted))return unsupported;
+                if(ch.op==Edit::reserve){
+                    if(r16(value.p+12))return unsupported;
+                    if(ch.offset>h.volume_bytes)return full;
+                    if(value.remote()&&ch.offset>=value.size()&&align(ch.offset,g.C)==r64(value.p+40))return ok;
+                }else if(ch.offset>=value.initial()||ch.offset==ch.until)return ok;
+            }
+            if(listed(i)&&(ch.op==Edit::write||ch.op==Edit::shrink||ch.op==Edit::reserve||ch.op==Edit::zero)){
                 if(r16(rec(i)+22)&2)return unsupported;
                 Attr a=logical_attr(i,stream);if(!a)return unsupported;
                 if(ch.op==Edit::write&&!r16(a.p+12)&&ch.offset+ch.count<=a.initial())
@@ -534,8 +568,7 @@
         }else{
             Attr old=attr(p,stream);
             if(!old||(r16(old.p+12)&&!old.mapped()))return unsupported;
-            const u64 bytes=ch.op==Edit::write?max(old.size(),ch.offset+ch.count):
-                ch.offset;
+            const u64 bytes=ch.new_size(old.size());
             if(bytes>h.volume_bytes)return invalid;
             if(ch.op==Edit::shrink&&bytes==old.size())return ok;
             unsigned names=0,streams=0;

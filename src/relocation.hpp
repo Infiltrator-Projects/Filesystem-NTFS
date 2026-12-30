@@ -231,9 +231,10 @@
         for(u32 i=0;i<2;i++){
             u8*p=pages.p+i*4096;
             TRY(restore(p,4096,"RSTR"));
-            if(r16(p+4)!=30||r64(p+8)||r32(p+16)!=4096||r32(p+20)!=4096||
+            if(r16(p+4)!=30||(r64(p+8)&&(r16(p+26)||r16(p+28)!=1))||r32(p+16)!=4096||r32(p+20)!=4096||
                r16(p+24)!=48||!same(p+26,pages.p+26,4))return unsupported;
         }
+        if(r64(pages.p+8)||r64(pages.p+4104))return plan10(log,pages.p);
         if(r16(pages.p+48+22)<64)return early_restart(log,pages.p);
         for(u32 i=0;i<2;i++){
             const auto p=pages.p+i*4096;
@@ -427,7 +428,8 @@
             return restore_copy(backup,fresh.backup,g.mirror*g.C,number);
         }
         if(log_active){
-            if(log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
+            if(log_plan.version10!=fresh.log_plan.version10||
+               log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
                !same(log_plan.source.p,fresh.log_plan.source.p,log_plan.source.size))return corrupt;
             const auto&other=fresh.log_plan;
             if(log_plan.damaged!=other.damaged||log_plan.base!=other.base||

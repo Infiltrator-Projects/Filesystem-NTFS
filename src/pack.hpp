@@ -63,6 +63,42 @@
         }
         return blocks?full:ok;
     }
+    // FSCTL_SET_ZERO_DATA on a dense stream keeps its native allocation.
+    // Stage only the initialized clusters overlapping the requested bytes.
+    // Leave unrelated runs, including reservations past EOF, in place.
+    int zero_dense(EditSet&t,Builder&b,Attr old,const Change&ch,const char*name){
+        const u64 first=ch.offset/g.C,past=ceildiv(min(ch.until,old.initial()),g.C);
+        if(first>=past||old.size()>r64(old.p+40)||r64(old.p+40)%g.C)return corrupt;
+        Buffer buf;TRY(buf.alloc(h,g.C));
+        Spans runs;TRY(runs.init(h));
+        u64 cursor=0,free=1;
+        TRY(file_runs(old,[&](u64 v,u64 l,u64 blocks,bool hole){
+            if(hole||!l||v!=cursor)return corrupt;
+            cursor+=blocks;
+            if(v>=past||cursor<=first)return runs.append(l,blocks);
+            if(v<first)TRY(runs.append(l,first-v));
+            for(u64 at=max(v,first);at<min(cursor,past);at++){
+                if(cancelled(h))return busy;
+                while(free<g.clusters&&bit(t.map.p,free))++free;
+                if(free>=g.clusters)return full;
+                const u64 start=at*g.C;
+                const auto n=min(g.C,old.initial()-start);
+                memset(buf.p,0,g.C);
+                if(start<ch.offset||start+n>ch.until){
+                    TRY(read((l+at-v)*g.C,buf.p,n));ch.apply(buf.p,start,start+n);
+                }
+                TRY(write(free*g.C,buf.p,g.C));TRY(verify(free*g.C,buf.p,g.C));
+                mark(t.map.p,free,true);mark(t.retired.p,l+at-v,true);
+                TRY(runs.append(free++,1));
+            }
+            if(cursor>past)TRY(runs.append(l+past-v,cursor-past));
+            return ok;
+        }));
+        if(cursor!=r64(old.p+40)/g.C)return corrupt;
+        auto value=b.r+r32(b.r+24)-8;
+        TRY(b.remote(stream,old.size(),g.C,runs.list,runs.count,name));
+        w64(value+56,old.initial());return ok;
+    }
     // Conversion is a full read of the logical stream. Only complete
     // zero clusters become holes, including a zero-padded final cluster.
     int make_sparse(EditSet&t,Builder&b,Attr old,const char*name){
@@ -93,8 +129,9 @@
         if(total>g.clusters)return full;
         Spans spans;TRY(spans.init(h));
         Buffer data;TRY(data.alloc(h,g.C,false));
-        const u64 first=ch.count?ch.offset/g.C:total;
-        const u64 past=ch.count?ceildiv(ch.offset+ch.count,g.C):total;
+        const bool zero=ch.op==Edit::zero;
+        const u64 first=ch.count||zero?ch.offset/g.C:total;
+        const u64 past=ch.count||zero?ceildiv(min(ch.end_byte(),bytes),g.C):total;
         auto range=[&](u64 v,u64 l,u64 length,bool hole){
             const u64 end=v+length,stop=min(end,total);
             if(!hole&&!l)return corrupt;
@@ -106,8 +143,18 @@
                     break;
                 }
                 const bool write_here=pos>=first&&pos<past;
-                const u64 next=min(stop,pos<first?first:write_here?past:stop);
+                u64 next=min(stop,pos<first?first:write_here?past:stop);
                 const u64 offset=pos*g.C;
+                if(write_here&&zero){
+                    const auto boundary=ch.until>=bytes?total:ch.until/g.C;
+                    if(hole||offset>=keep||(offset>=ch.offset&&pos<boundary)){
+                        if(!hole&&offset<keep)next=min(next,boundary);
+                        TRY(spans.append(0,next-pos));
+                        if(!hole)for(u64 k=pos;k<next;k++)mark(t.retired.p,l+k-v,true);
+                        pos=next;continue;
+                    }
+                    next=pos+1;
+                }
                 if(!write_here&&(hole||offset>=keep)){
                     TRY(spans.append(0,next-pos));
                     if(!hole)for(u64 k=pos;k<next;k++)mark(t.retired.p,l+k-v,true);
@@ -122,7 +169,7 @@
                 TRY(spans.append(at,n));
                 for(u64 k=0;k<n;k++){
                     const u64 start=offset+k*g.C;
-                    const u64 lo=max(start,ch.offset),hi=min(start+g.C,ch.offset+ch.count);
+                    const u64 lo=max(start,ch.offset),hi=min(start+g.C,ch.end_byte());
                     if(cancelled(h))return busy;
                     memset(data.p,0,g.C);
                     if(!hole){
@@ -130,7 +177,7 @@
                             TRY(read((from+k)*g.C,data.p,min(g.C,keep-start)));
                         mark(t.retired.p,from+k,true);
                     }
-                    if(hi>lo)memcpy(data.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
+                    ch.apply(data.p,start,start+g.C);
                     TRY(write((at+k)*g.C,data.p,g.C));TRY(verify((at+k)*g.C,data.p,g.C));
                 }
                 pos+=n;
@@ -156,8 +203,7 @@
             memset(plain.p,0,unit);
             const auto end=min(start+unit,bytes),keep=old?min(old.size(),end):0;
             if(keep>start)TRY(transfer(old,start,plain.p,keep-start));
-            const u64 lo=max(start,ch.offset),hi=min(end,ch.offset+ch.count);
-            if(lo<hi)memcpy(plain.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
+            ch.apply(plain.p,start,end);
             u32 first=0;while(first<unit&&!plain.p[first])++first;
             if(first==unit){TRY(spans.append(0,16));continue;}
             u32 size=0;
