@@ -246,7 +246,9 @@
             if(log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
                !same(log_plan.source.p,fresh.log_plan.source.p,log_plan.source.size))return corrupt;
             const auto&other=fresh.log_plan;
-            if(log_plan.restore_at!=other.restore_at||log_plan.slot!=other.slot||
+            if(log_plan.damaged!=other.damaged||log_plan.base!=other.base||
+               (log_plan.damaged&&!same(log_plan.repairs.p,other.repairs.p,
+                                        log_plan.damaged*ReplayPlan::stride))||
                log_plan.proof.size!=other.proof.size||
                (log_plan.proof.size&&!same(log_plan.proof.p,other.proof.p,other.proof.size)))return corrupt;
             return replay_log(number);

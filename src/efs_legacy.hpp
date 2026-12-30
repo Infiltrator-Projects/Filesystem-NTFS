@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Legacy EFS import only. These routines process existing sectors after
+// Existing EFS files only. These routines process native sectors after
 // credential and envelope validation. There is no legacy file creator.
 // DES tables and bit numbering follow FIPS 46-3. The DES-X expansion
 // below is specific to Windows EFS, with the one-block RFC 1321 digest.
 namespace fs {
 struct LegacyEfs {
     u64 keys[3][16]{},input=0,output=0;
-    bool desx=false;
+    bool desx=false,write_data=false;
     LegacyEfs()=default;
     LegacyEfs(const LegacyEfs&)=delete;
     ~LegacyEfs(){EfsCipher::clear(this,sizeof *this);}
@@ -134,6 +134,17 @@ struct LegacyEfs {
         expand(key,"Scott Field",md);
         output=get((const u8*)md,8,true);input=get((const u8*)md+8,8,true);
         EfsCipher::clear(md,sizeof md);
+    }
+    // Preserve the original file cipher, file key and envelope. Only
+    // the trusted host may authorise changes to an existing file.
+    void write_sector(u8*p,u64 offset)const{
+        u64 previous=__builtin_bswap64(0x169119629891ad13ULL+offset);
+        for(u32 i=0;i<512;i+=8){
+            const u64 plain=get(p+i,8,true)^previous;
+            previous=desx?block(plain^input,0,true)^output:
+                          block(block(block(plain,0,false),1,true),2,false);
+            w64(p+i,__builtin_bswap64(previous));
+        }
     }
     void read_sector(u8*p,u64 offset)const{
         u64 previous=__builtin_bswap64(0x169119629891ad13ULL+offset);

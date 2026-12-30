@@ -29,8 +29,11 @@
         auto number=[&](u64 n){
             for(int i=60;i>=0;i-=4)scope[k++]="0123456789abcdef"[(n>>i)&15];
         };
-        number(r64(boot+72));scope[k++]='/';number(create&&proposed?proposed:reference(rec(id)));
-        SecretBuffer answer;TRY(answer.alloc(h,(legacy?48:32)+efs_max));u32 n=0;
+        // The early FILE header has no record number at offset 44.
+        // Bind the credential to the actual MFT slot and sequence.
+        const u64 identity=create&&proposed?proposed:((u64(r16(rec(id)+16))<<48)|id);
+        number(r64(boot+72));scope[k++]='/';number(identity);
+        SecretBuffer answer;TRY(answer.alloc(h,(legacy?52:32)+efs_max));u32 n=0;
         TRY(ifs_fs_host_credential_v2(&h,"ntfs",scope,create?IFS_FS_CREDENTIAL_NEW:
             IFS_FS_CREDENTIAL_AUTH,answer.p,answer.size,&n));
         if(create){
@@ -41,13 +44,16 @@
             Attr a=logical_attr(id,utility,"$EFS");Buffer existing;
             if(!a||a.size()>efs_max||a.size()>=n||r16(a.p+12))return denied;
             const u32 prefix=n-a.size();
-            if(prefix!=32&&!(prefix==48&&legacy&&import))return denied;
+            if(prefix!=32&&!((prefix==48||prefix==52)&&legacy&&import))return denied;
             TRY(load(a,existing,efs_max));
             if(!valid_efs(existing.p,existing.size)||
                !same(existing.p,answer.p+prefix,existing.size))return denied;
-            // A trusted host can explicitly identify a legacy FEK for
-            // import. No second credential request or fallback on failure.
-            if(prefix==48){
+            // The original 48-byte descriptor grants import only. For
+            // existing legacy files a trusted host may additionally
+            // grant FILE_WRITE_DATA. Nothing is stored in the volume.
+            if(prefix==48||prefix==52){
+                if(prefix==52&&r32(answer.p+48)!=2)return denied;
+                legacy->write_data=prefix==52;
                 const u32 bytes=r32(answer.p),alg=r32(answer.p+8);
                 if(!((alg==0x6603&&bytes==24)||(alg==0x6604&&bytes==16))||
                    r32(answer.p+4)||r32(answer.p+12))return denied;
@@ -121,7 +127,10 @@
                 }
                 const u64 lo=max(off,ch.offset),hi=min(off+512,ch.offset+ch.count);
                 if(lo<hi)memcpy(q+(lo-off),(const u8*)ch.data+(lo-ch.offset),hi-lo);
-                if(encrypt)cipher.sector(q,off,true);
+                if(encrypt){
+                    if(legacy)legacy->write_sector(q,off);
+                    else cipher.sector(q,off,true);
+                }
             }
             const u64 physical=(spans.list[r].at+j)*g.C;
             TRY(write(physical,page.p,g.C));TRY(verify(physical,page.p,g.C));
@@ -155,9 +164,9 @@
         if(!main||(old&&!found)||(!convert&&!old&&!*name))return corrupt;
         EfsCipher cipher;LegacyEfs historic;bool legacy=false;Buffer envelope;
         TRY(efs_key(id,convert&&encrypt,cipher,&envelope,0,&historic,&legacy));
-        // Import may remove encryption only after the complete native
-        // envelope has matched. Never issue new legacy ciphertext.
-        if(legacy&&(!convert||encrypt))return denied;
+        // Fresh encryption always requires a new AES credential. A
+        // legacy update keeps the original descriptor and wrapping.
+        if(legacy&&encrypt&&(convert||!historic.write_data))return denied;
         const u64 old_offset=old?u64(old.p-records.p):0;
         for(;;){
             if(cancelled(h))return busy;

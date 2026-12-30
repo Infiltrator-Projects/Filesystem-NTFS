@@ -85,6 +85,9 @@ struct Volume : Session {
         TRY(buf.alloc(h,a.size(),false));return transfer(a,0,buf.p,a.size());
     }
     int validate(u8*p)const{
+        // The pre-XP header ends with the next attribute instance
+        // number at byte 40. Never interpret a fixup table inside it.
+        if(r16(p+4)<42)return corrupt;
         TRY(restore(p,g.R,"FILE"));
         if(!(r16(p+22)&1))return corrupt;
         u32 seen=0;
@@ -195,7 +198,7 @@ struct Volume : Session {
         }
         for(u32 i=0;i<loaded;++i){
             if(active(i)){TRY(validate(rec(i)));}
-            else if(i<12)return corrupt;
+            else if(i<11)return corrupt;
         }
         if(!same(rec(0),first.p,g.R))return corrupt;
         TRY(bind_lists());
@@ -205,7 +208,14 @@ struct Volume : Session {
             if(l.remote()||l.size()>256||l.size()%2)return corrupt;
             TRY(decode(l.value(),l.size()/2,label,sizeof(label)));
         }
-        if(v.value()[8]!=3||v.value()[9]>1)return unsupported;
+        const auto major=v.value()[8],minor=v.value()[9];
+        const bool nt4=major==1&&minor==2;
+        if(!nt4&&(major!=3||minor>1))return unsupported;
+        // Record 11 became $Extend with NTFS 3.0. NT 4.0 uses
+        // per-file descriptors and the old, shorter FILE headers.
+        if(!nt4&&!active(11))return corrupt;
+        if(nt4&&(r16(rec(0)+4)!=42||r16(rec(3)+4)!=42))return unsupported;
+        if(!readonly(h)&&(nt4||minor!=1))return unsupported;
         const u16 flags=r16(v.value()+10);
         // Preserve bit 7 on volumes returned by Windows. The writer
         // requires two matching clean restart areas before changing them.
@@ -220,9 +230,9 @@ struct Volume : Session {
         info={sizeof(Info),1,255,g.C,g.bytes,0};recount();
         // A clean volume bit can coexist with a pending LFS undo. Never
         // expose the uncommitted FILE image to Boot or another reader.
-        if(readonly(h)&&v.value()[9]==1)TRY(check_log(8192));
+        if(readonly(h))TRY(check_log(8192));
         if(!readonly(h)){
-            if(v.value()[9]!=1||g.R>4096||g.clusters>UINT32_MAX||
+            if(g.R>4096||g.clusters>UINT32_MAX||
                !logical_attr(0,bits)||!logical_attr(0,bits).remote())return unsupported;
             // A log restart requiring replay locks the lease even if the
             // independent volume dirty bit is clear.

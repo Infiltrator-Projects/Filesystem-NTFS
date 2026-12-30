@@ -155,9 +155,32 @@ static void active_log(Driver&d,Disk&disk){
     // Two transactions change the same bytes. Issue the second page
     // both adjacent to the first and across the circular log boundary.
     // Observe the original FILE, its intermediate and its final image.
-    for(bool banked:{true,false})for(u32 trial=0;trial<(banked?30u:17u);trial++){
+    for(bool banked:{true,false})for(u32 trial=0;trial<(banked?40u:18u);trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());
-        const auto size=get(head+72);
+        const bool long_run=trial==(banked?39u:17u);
+        const bool odd=long_run&&!banked;
+        const u64 size=odd?1536*1024:get(head+72);
+        const u32 shift=3+__builtin_clzll(size);
+        const u64 mask=UINT64_MAX>>shift;
+        if(odd){
+            // A page-aligned 1.5 MiB log in the original 2 MiB allocation.
+            // Update both FILE records and both restart pages. The LSN
+            // field width changes, the physical allocation does not.
+            for(u64 lcn:{get(disk.image.data()+48),get(disk.image.data()+56)}){
+                REQUIRE(lcn<disk.image.size()/4096);
+                auto r=disk.image.data()+4096*lcn+2048;fix(r,false);
+                REQUIRE(!std::memcmp(r,"FILE",4));u32 off=get(r+20,2);
+                while(off<960&&get(r+off,4)!=0x80){
+                    const auto len=get(r+off+4,4);REQUIRE(len>=24&&len<=1024-off);off+=len;
+                }
+                REQUIRE(off<=960&&r[off+8]&&get(r+off+40)>=size);
+                put(r+off+48,size);put(r+off+56,size);fix(r,true);
+            }
+            for(u32 k=0;k<2;k++){
+                auto r=locate(k*4096);fix(r,false);
+                put(r+64,shift,4);put(r+72,size);fix(r,true);
+            }
+        }
         const bool split=trial>=9,wrap=trial>=4&&trial!=13,undo=trial==3||trial==5||trial==14;
         const u64 ring=(banked?34:4)*4096;
         const u64 block=wrap?size-4096:ring,next=wrap?ring:block+4096;
@@ -191,6 +214,54 @@ static void active_log(Driver&d,Disk&disk){
                 put(finish+2,1,2);put(finish+8,40,2);
             }
         };
+        if(long_run){
+            // An eighty-page circular run with 640 independent slot
+            // lifetimes. In 2.0 use all sixteen pairs, erasing the
+            // primary at the start of the run and every fifth page.
+            REQUIRE(size>=ring+82*4096);
+            u64 last=0;
+            for(u32 j=0;j<80;j++){
+                const u64 offset=j?ring+(j-1)*4096:block;
+                const u64 seq=sequence+(j?mask+1:0)+(offset+64)/8;
+                auto q=locate(offset);
+                std::memcpy(q,original,4096);fix(q,false);
+                const auto at=j?64u:328u;
+                std::memset(q+at,0,4096-at);
+                if(!j){put(q+64,seq);put(q+168,seq+13);put(q+224,seq);put(q+320,seq);}
+                for(u32 k=0;k<8;k++){
+                    const u32 pos=at+320*k;
+                    const auto lsn=seq+(pos-64)/8;
+                    transaction(q+pos,lsn,j==79&&k==7?"verified":"external",
+                                j||k?"external":"previous",true);
+                    last=lsn+29;
+                }
+                put(q+8,last);put(q+32,last);put(q+24,at+320*8,2);
+                put(q+20,1,2);put(q+22,1,2);fix(q,true);
+                if(banked&&!(j%5)){
+                    for(u32 bank:{2u,18u}){
+                        auto mirror=locate((bank+j/5)*4096);
+                        std::memcpy(mirror,q,4096);fix(mirror,false);
+                        put(mirror+60,offset,4);fix(mirror,true);
+                    }
+                    std::memset(q,0,4096);
+                }
+            }
+            for(u32 j=0;j<2;j++){
+                auto copy=locate(j*4096);fix(copy,false);auto r=copy+48;
+                if(banked){put(copy+26,0,2);put(copy+28,2,2);}
+                put(r,last);put(r+14,0,2);put(r+32,40,4);put(r+64,first);put(r+72,first+13);
+                fix(copy,true);
+            }
+            const auto writes=disk.io.writes;
+            REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_BUSY&&!v);
+            OK(c->mount(&rw,&v,&info));REQUIRE(disk.io.writes==writes);
+            u64 repairs=0;OK(d.v->repair(v,0,&repairs));REQUIRE(repairs==1);
+            OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+            char data[8];OK(c->read(v,name,0,data,8));REQUIRE(!std::memcmp(data,"verified",8));
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+            std::printf("LFS %s eighty pages and 640 updates across wrap on %llu KiB PASS\n",banked?"2.0":"1.1",(unsigned long long)(size/1024));
+            continue;
+        }
         transaction(a+328,first+33,"external","previous",true);
         transaction(b+64,second,"verified","external",!undo);
         u64 tip=second+(undo?16:29),applied=second+16;
@@ -253,9 +324,30 @@ static void active_log(Driver&d,Disk&disk){
             for(u32 k:{2u,18u})std::memset(locate(k*4096),0xff,4096);
             auto left=locate(17*4096),right=locate(33*4096);
             std::memcpy(left,right,4096);
-            if(trial==21)std::memset(b,0xff,4096);
+            if(trial>=30){
+                // The checkpoint page contains the first part of a
+                // split update. Supply its own independent bank pair.
+                for(u32 k:{16u,32u}){
+                    auto copy=locate(k*4096);
+                    std::memcpy(copy,a,4096);fix(copy,false);
+                    put(copy+60,block,4);fix(copy,true);
+                }
+                if(trial==30||trial==32)std::memset(a,0xff,4096);
+                else {a[1534]^=1;a[1300]^=1;}
+                if(trial==33)locate(32*4096)[1300]^=1;
+                if(trial==34)std::memset(locate(16*4096),0,4096);
+                if(trial==35)a[520]^=1;
+                if(trial==36){
+                    for(u32 k:{16u,32u})locate(k*4096)[224]^=1;
+                }
+                if(trial==37){
+                    std::memcpy(locate(15*4096),locate(16*4096),4096);
+                    std::memset(locate(16*4096),0xff,4096);
+                }
+            }
+            if(trial==21||trial==32)std::memset(b,0xff,4096);
             else if(trial==22)std::memset(b,0,4096);
-            else {b[510]^=1;b[400]^=1;}
+            else if(trial!=30){b[510]^=1;b[400]^=1;}
             if(trial==24)std::memset(left,0xff,4096);
             if(trial==25)right[73]^=1;
             if(trial==26)b[520]^=1; // Conflict in an intact sector.
@@ -279,7 +371,7 @@ static void active_log(Driver&d,Disk&disk){
         }
         auto writes=disk.io.writes;
         REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_BUSY&&!v&&!disk.allocated&&writes==disk.io.writes);
-        if(trial<3||trial==4||(split&&trial<=12)||(trial>=17&&trial<=20)||(trial>=24&&trial<=28)){
+        if(trial<3||trial==4||(split&&trial<=12)||(trial>=17&&trial<=20)||(trial>=24&&trial<=28)||(trial>=33&&trial<=37)){
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
             continue;
         }
@@ -300,10 +392,20 @@ static void active_log(Driver&d,Disk&disk){
             REQUIRE(d.v->repair(v,0,&repaired)!=0&&disk.io.writes==writes);
             OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
         }
-        if(banked&&(trial==16||trial==23)){
+        if(trial==38){
+            // Both pairs still describe their pages, but the host has
+            // supplied a different pair after planning. Refuse all I/O.
+            for(u32 j:{16u,32u}){
+                std::memcpy(locate((j-1)*4096),locate(j*4096),4096);
+                std::memset(locate(j*4096),0xff,4096);
+            }
+            REQUIRE(d.v->repair(v,0,&repaired)!=0&&disk.io.writes==writes);
+            OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        }
+        if(banked&&(trial==16||trial==23||trial==31)){
             const auto pending=disk.image;
             OK(c->unmount(v));
-            const u32 barriers=trial==23?7:6;
+            const u32 barriers=trial==31?8:trial==23?7:6;
             for(u32 barrier=1;barrier<=barriers;barrier++){
                 std::memcpy(disk.image.data(),pending.data(),pending.size());
                 OK(c->mount(&rw,&v,&info));
@@ -333,7 +435,7 @@ static void active_log(Driver&d,Disk&disk){
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::puts("LFS 1.1 and 2.0 active read-only mounts denied before replay, clean remounts verified PASS");
-    std::puts("LFS 2.0 mirrored tail reconstruction, disagreement and seven cold restart barriers PASS");
+    std::puts("LFS 2.0 mirrored checkpoint and final pages, conflicting pairs and eight cold restart barriers PASS");
     std::puts("LFS 1.1 and controlled 2.0 split records, circular wrap, overlapping transactions, partial commit and changed media PASS");
     // Two table slots are active at once. A missing commit in one
     // slot must not roll back a different slot's completed update.
@@ -344,7 +446,8 @@ static void active_log(Driver&d,Disk&disk){
     for(u32 k=0;k<extents;k++)if(mft[k].physical_offset<=slot_b&&slot_b<mft[k].physical_offset+mft[k].length)
         rel_b=mft[k].logical_offset+slot_b-mft[k].physical_offset;
     REQUIRE(rel_b>=27*1024&&rel_b!=relative&&data_b==data);
-    for(int trial=0;trial<8;trial++){
+    for(int trial=0;trial<15;trial++){
+        const bool mixed=trial>=8&&trial<14;
         std::memcpy(disk.image.data(),prior.data(),prior.size());fix(page,false);
         u32 pos=328;
         u64 prev[2]{},edit_lsn[2]{};
@@ -364,11 +467,25 @@ static void active_log(Driver&d,Disk&disk){
         }
         for(int t=0;t<2;t++){
             auto q=frame(t,7,56);edit_lsn[t]=prev[t];
-            const auto address=t?rel_b:relative;
+            const auto address=t&&!mixed?rel_b:relative;
             put(q+2,7,2);put(q+6,8,2);put(q+8,48,2);put(q+10,8,2);put(q+14,1,2);
             put(q+16,attr,2);put(q+18,data-attr,2);put(q+20,(address%4096)/512,2);
-            put(q+22,2,2);put(q+24,address/4096);put(q+32,(t?slot_b:slot)/4096);
+            put(q+22,2,2);put(q+24,address/4096);put(q+32,(t&&!mixed?slot_b:slot)/4096);
             std::memcpy(q+40,t?"finishedstarting":"verifiedprevious",16);
+            if(mixed){
+                // The first transaction is incomplete. Its four bytes
+                // must roll back while the second transaction survives.
+                put(q+6,4,2);put(q+10,4,2);
+                put(q+18,data-attr+(t&&trial!=12?4:0),2);
+                std::memcpy(q+40,t?"done":"edit",4);
+                std::memcpy(q+48,t?(trial==12?"edit":"ious"):"prev",4);
+                if(trial==9||trial==10||trial==11){
+                    fix(file,false);put(file+8,prev[t]);
+                    if(t)std::memcpy(file+data+4,"done",4);
+                    else if(trial!=10)std::memcpy(file+data,trial==9?"edit":"xxxx",4);
+                    fix(file,true);
+                }
+            }
             if(t&&trial==0)put(q-48+8,prev[0]);
             if(t&&trial==1)put(q-48+16,prev[0]);
             if(t&&trial==2)put(q-48+36,32,4);
@@ -381,9 +498,9 @@ static void active_log(Driver&d,Disk&disk){
         auto finish=[&](int t,u32 op){
             auto q=frame(t,op,40);put(q+2,1,2);put(q+8,40,2);
         };
-        if(trial!=4)finish(0,26);
+        if(trial!=4&&!mixed)finish(0,26);
         if(trial!=5)finish(1,27);
-        if(trial!=4&&trial!=6)finish(0,27);
+        if(trial!=4&&trial!=6&&!mixed)finish(0,27);
         const auto tip=std::max(prev[0],prev[1]);
         REQUIRE(tip>edit_lsn[1]);
         put(page+8,tip);put(page+32,tip);put(page+24,pos,2);fix(page,true);
@@ -392,22 +509,29 @@ static void active_log(Driver&d,Disk&disk){
             put(copy+48,tip);put(copy+62,0,2);put(copy+80,40,4);fix(copy,true);
         }
         auto writes=disk.io.writes;
-        if(trial<4){
+        if(trial<4||trial==11||trial==12){
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
             continue;
         }
         OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
-        u64 repaired=0;OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==2);
+        u64 repaired=0;
+        if(trial==13){
+            disk.fail_flush=disk.io.flushes+1;
+            REQUIRE(d.v->repair(v,0,&repaired)!=0&&!repaired);disk.fail_flush=0;
+            REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+            OK(c->mount(&rw,&v,&info));
+        }
+        OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==(mixed?1u:2u));
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
         char actual[8];OK(c->read(v,name,0,actual,8));
-        REQUIRE(!std::memcmp(actual,trial==4?"previous":"verified",8));
+        REQUIRE(!std::memcmp(actual,mixed?"prevdone":trial==4?"previous":"verified",8));
         OK(c->read(v,peer,0,actual,8));
-        REQUIRE(!std::memcmp(actual,trial==5?"starting":"finished",8));
+        REQUIRE(!std::memcmp(actual,(trial==5||mixed)?"starting":"finished",8));
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
         writes=disk.io.writes;OK(d.df->recover(v,0,&repaired));REQUIRE(!repaired&&disk.io.writes==writes);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::puts("Interleaved LFS 1.1 transaction slots, isolated undo, commit and stale chains PASS");
+    std::puts("Interleaved LFS 1.1 slots, independent same-FILE undo, cold retry and overlap rejection PASS");
     // Use the fresh checkpoint from the preceding repair. Create a
     // named value, shift it by appending to the main stream, then
     // update it using its new offset. Exercise undo at different LSNs.

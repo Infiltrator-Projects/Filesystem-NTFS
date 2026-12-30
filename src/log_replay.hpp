@@ -2,8 +2,15 @@
     // bounded chain of complete records, including a circular wrap.
     // Check all updates and ownership before issuing any write.
     struct ReplayPlan {
-        Buffer source,images,proof;
-        u32 restore_at=0,slot=0;
+        Buffer source,images,proof,repairs;
+        // At most sixteen logical pages can have two matching copies.
+        // Store each destination and its protected page as one unit.
+        static constexpr u32 stride=4+4096;
+        u32 damaged=0;
+        const u8*checkpoint()const{
+            return damaged&&r32(repairs.p)==base?repairs.p+4:source.p+8192;
+        }
+        u32 base=0;
         u32 count=0,next_page=0,resume=0;
         u64 first=0;
         bool banked=false;
@@ -24,28 +31,32 @@
         w64(r,first+13);w16(r+14,2);w32(r+32,112);
         w64(r+64,first);w64(r+72,first+13);
     }
-    // A 2.0 group can lose the last primary during a write. Only use a
-    // unique pair in corresponding slots from the two banks, anchored by
-    // the preceding primary and both active restart pages. A lone copy,
-    // a newer LSN or conflicting intact sectors cannot establish history.
-    int restore_log_tip(Attr log,const u8*raw,u8*decoded,u32 at,u64 current){
+    // Reconstruct an active page only from unique corresponding slots
+    // in both LFS 2.0 banks. Preserve both banks for a second comparison
+    // before repair. The normal record parser still validates the entire
+    // checkpoint, group, split records, transaction chains and final LSN.
+    int restore_log_page(Attr log,const u8*raw,u8*decoded,u32 at,u64 start,u64 current){
         auto&plan=log_plan;
         const bool blank=!r32(raw)||r32(raw)==UINT32_MAX;
         if(blank){
             for(u32 j=4;j<4096;j+=4)if(r32(raw+j)!=r32(raw))return corrupt;
         }else if(!same(raw,"RCRD",4)||r16(raw+4)!=40||r16(raw+6)!=9||
-                 r64(raw+8)!=current||r64(raw+32)!=current||r32(raw+60))return corrupt;
+                 r64(raw+8)<start||r64(raw+8)>current||r32(raw+60))return corrupt;
+        if(plan.damaged>=16)return corrupt;
+        if(!plan.proof.p){
+            TRY(plan.proof.alloc(h,32*4096,false));
+            TRY(transfer(log,8192,plan.proof.p,plan.proof.size));
+            TRY(plan.repairs.alloc(h,16*ReplayPlan::stride,false));
+        }
         Buffer scratch;TRY(scratch.alloc(h,4096,false));
-        TRY(plan.proof.alloc(h,3*4096,false));
         u32 slots[2]={0,0};
         for(u32 i=0;i<32;i++){
             if(cancelled(h))return busy;
-            auto q=scratch.p;
-            TRY(transfer(log,(2+i)*4096,q,4096));
-            if(!same(q,"RCRD",4)||r64(q+8)!=current)continue;
-            if(slots[i/16]||r16(q+4)!=40||r64(q+32)!=current||r32(q+60)!=at)return corrupt;
+            const auto stored=plan.proof.p+i*4096;
+            if(!same(stored,"RCRD",4)||r64(stored+8)<start||r32(stored+60)!=at)continue;
+            if(slots[i/16]||r16(stored+4)!=40||r64(stored+8)>current)return corrupt;
             slots[i/16]=1+i%16;
-            memcpy(plan.proof.p+(i/16)*4096,q,4096);
+            auto q=scratch.p;memcpy(q,stored,4096);
             TRY(restore(q,4096,"RCRD"));
             if(i<16)memcpy(decoded,q,4096);
             else if(!slots[0]||!same(decoded,q,40)||!same(decoded+58,q+58,4096-58))return corrupt;
@@ -54,7 +65,6 @@
         w32(decoded+60,0);
         if(!blank){
             if(!same(raw,decoded,40)||!same(raw+58,decoded+58,6))return corrupt;
-            // Check each sector which carries the original update sequence.
             for(u32 j=0;j<8;j++){
                 const u32 tail=(j+1)*512-2,start=j?j*512:64;
                 if(r16(raw+tail)!=r16(raw+40))continue;
@@ -63,9 +73,11 @@
             }
             w16(decoded+40,r16(raw+40));
         }
-        auto image=plan.proof.p+8192;memcpy(image,decoded,4096);protect(image);
-        plan.restore_at=at;plan.slot=slots[0];
-        return ok;
+        auto entry=plan.repairs.p+plan.damaged*ReplayPlan::stride;
+        w32(entry,at);memcpy(entry+4,decoded,4096);protect(entry+4);++plan.damaged;
+        // Derive the next checkpoint from the exact generation which
+        // would be read back on a restart after this individual page.
+        memcpy(decoded,entry+4,4096);return restore(decoded,4096,"RCRD");
     }
     int prepare_log(Attr log,const u8*restart,bool banked){
         auto&plan=log_plan;
@@ -73,17 +85,20 @@
         const auto ring=plan.data_start();
         const u64 current=r64(restart),client=r64(restart+72);
         const u32 shift=r32(restart+16);
-        if(shift<3||shift>=64||!power(log.size())||current<=client||client<13)return unsupported;
+        if(shift<3||shift>=64||current<=client||client<13)return unsupported;
         const u64 mask=UINT64_MAX>>shift;
         const u64 off=(client&mask)*8;
         if(off%4096!=168||off<ring||off>=log.size())return unsupported;
-        const u32 base=off-168;
+        const u32 base=off-168;plan.base=base;
         // Every physical page after the reserved restart and tail copies
         // begins at offset 64. A wrap advances the sequence field, whose
         // width comes from the two validated restart copies.
-        constexpr u32 max_pages=64;
+        // Size the walk from the validated, page-aligned log. There
+        // must be room for a successor checkpoint outside the live run.
+        const u32 max_pages=(log.size()-ring)/4096;
         struct Page {u32 physical;u64 first;};
-        Page pages[max_pages+1]{};
+        Buffer positions_buf;TRY(positions_buf.alloc(h,(max_pages+1)*sizeof(Page)));
+        auto pages=(Page*)positions_buf.p;
         pages[0]={base,client-13};
         auto advance=[&](Page here,Page&next){
             if(here.physical+4096==log.size()){
@@ -125,8 +140,8 @@
             TRY(transfer(log,pages[j].physical,raw,4096));
             auto q=p+4096*j;memcpy(q,raw,4096);
             if(restore(q,4096,"RCRD")){
-                if(!banked||!j||j+1!=total||!same(restart,restart+4096,224))return corrupt;
-                TRY(restore_log_tip(log,raw,q,pages[j].physical,current));
+                if(!banked||!same(restart,restart+4096,224))return corrupt;
+                TRY(restore_log_page(log,raw,q,pages[j].physical,client-13,current));
             }
             u32 end=r16(q+24),span=r16(q+20),part=r16(q+22);
             if(!positions){group=span;positions=1;}
@@ -166,9 +181,10 @@
         Buffer scan;TRY(scan.alloc(h,4096,false));
         for(u64 i=8192;i<log.size();i+=4096){
             if(cancelled(h))return busy;
-            bool active_page=false;
-            for(u32 j=0;j<total;j++)if(i==pages[j].physical){active_page=true;break;}
-            if(active_page)continue;
+            if(i>=ring){
+                const u64 distance=i>=base?i-base:log.size()-base+i-ring;
+                if(distance<bytes)continue;
+            }
             TRY(transfer(log,i,scan.p,4096));auto q=scan.p;
             if(!same(q,"RCRD",4)){
                 if(r32(q)&&r32(q)!=UINT32_MAX)return unsupported;
@@ -197,6 +213,8 @@
                    r32(q+60)<ring||r32(q+60)>=log.size()||r32(q+60)%4096)return corrupt;
                 if(r64(q+8)>=start&&r64(q+32)<start)return unsupported;
             }
+            // A split frame may start on this page and finish on the
+            // next. Its last-start LSN can exceed its last-complete LSN.
             if(r64(q+32)>=start){
                 if(i>=ring)return corrupt;
                 const auto target=banked?r32(q+60):r64(q+8);
@@ -204,7 +222,11 @@
                 if(k==total)return corrupt;
                 if(!banked)TRY(restore(q,4096,"RCRD"));
                 auto original=p+4096*k;const u32 end=r16(q+24);
-                if(banked&&(r64(q+8)>r64(original+8)||r64(q+8)!=r64(q+32)))return unsupported;
+                if(banked&&r64(q+8)>r64(original+8))return unsupported;
+                if(banked&&r64(q+8)!=r64(q+32)){
+                    if(!same(q,original,40)||!same(q+58,original+58,2)||
+                       !same(q+64,original+64,4096-64))return corrupt;
+                }
                 if(end<64||end>r16(original+24)||r64(q+32)>r64(original+32)||
                    (r64(q+32)==r64(original+32)&&end!=r16(original+24))||
                    !same(q+64,original+64,end-64))return corrupt;
@@ -212,7 +234,7 @@
         }
         if((plan.resume!=0&&plan.resume!=1&&plan.resume!=3&&plan.resume!=7)||
            (split_restart&&plan.resume!=7))return corrupt;
-        if(plan.restore_at&&plan.resume)return corrupt;
+        if(plan.damaged&&plan.resume)return corrupt;
         if(split_restart)plan.resume|=8;
         // Slots are offsets into the native transaction table. A slot
         // can be reused after ForgetTransaction. Keep the old history
@@ -227,11 +249,18 @@
             const u8*after,*before;
             u64 lsn;
             Transaction*tx;
+            u32 previous,next;
         };
-        constexpr u32 capacity=512;
-        Buffer history,transactions;
+        // Every record has a 48-byte LFS header and at least 40 bytes
+        // of NTFS client data. Size the tables from that physical bound.
+        const u32 capacity=bytes/88,table_size=capacity*2+1;
+        Buffer history,transactions,lookup,last_change;
         TRY(history.alloc(h,capacity*sizeof(Update)));
         TRY(transactions.alloc(h,capacity*sizeof(Transaction)));
+        TRY(lookup.alloc(h,table_size*sizeof(u32)));
+        TRY(last_change.alloc(h,u64(count)*sizeof(u32)));
+        auto buckets=(u32*)lookup.p,last=(u32*)last_change.p;
+        u32 touched=0;
         auto changes=(Update*)history.p;
         auto slots=(Transaction*)transactions.p;
         u32 n=0,used_slots=0;
@@ -278,13 +307,13 @@
             auto op=frame+48;
             const u32 transaction=r32(frame+36);
             if(transaction<24||(transaction-24)%40)return corrupt;
-            Transaction*tx=nullptr;
-            for(u32 i=used_slots;i-->0;){
-                if(slots[i].slot==transaction&&!slots[i].forgotten){tx=slots+i;break;}
-            }
-            if(!tx){
+            u32 hash=((transaction-24)/40)%table_size;
+            while(buckets[hash]&&slots[buckets[hash]-1].slot!=transaction)
+                if(++hash==table_size)hash=0;
+            Transaction*tx=buckets[hash]?slots+buckets[hash]-1:nullptr;
+            if(!tx||tx->forgotten){
                 if(used_slots==capacity||r16(op)!=28)return unsupported;
-                tx=slots+used_slots++;tx->slot=transaction;
+                tx=slots+used_slots++;tx->slot=transaction;buckets[hash]=used_slots;
             }
             if(r64(frame+8)!=tx->previous)return corrupt;
             u32 redo=r16(op+4),newlen=r16(op+6),back=r16(op+8),oldlen=r16(op+10);
@@ -326,8 +355,13 @@
                 // offset into the current on-disk record.
                 if(operation!=7&&(ref||listed(id)||r32(info.value()+32)&0xa00))return unsupported;
                 if((zr||zu)&&!zero.p)TRY(zero.alloc(h,g.R));
-                changes[n++]={u32(id),operation,r16(op+16),r16(op+18),newlen,oldlen,
-                              zr?zero.p:op+redo,zu?zero.p:op+back,lsn,tx};
+                // One-based links keep replay linear even when many
+                // distinct FILEs have interleaved update histories.
+                if(last[id])changes[last[id]-1].next=n+1;
+                else ++touched;
+                changes[n]={u32(id),operation,r16(op+16),r16(op+18),newlen,oldlen,
+                            zr?zero.p:op+redo,zu?zero.p:op+back,lsn,tx,last[id],0};
+                last[id]=++n;
                 tx->undo=lsn;
             }else if(operation==26||operation==27){
                 if(!tx->undo||newlen||oldlen||r16(op+14)||r64(frame+16)||
@@ -340,7 +374,7 @@
         if(completed!=current)return corrupt;
         if(!n)return unsupported;
         for(u32 j=0;j<used_slots;j++)if(!slots[j].undo)return unsupported;
-        TRY(plan.images.alloc(h,u64(n)*(g.R+4)));plan.count=0;
+        TRY(plan.images.alloc(h,u64(touched)*(g.R+4)));plan.count=0;
         // Each operation is reversible on a scratch FILE image. Check
         // the full input span before changing lengths or moving a tail.
         auto apply=[&](u8*r,const Update&op,bool forward)->int{
@@ -430,44 +464,66 @@
         // prefix backwards, checking each after-image, to reconstruct
         // the original. Then verify every before-image in time order.
         // This allows overlapping writes and partially persisted files.
+        Buffer spans;
         for(u32 j=0;j<n;j++){
+            if(changes[j].previous)continue;
+            if(cancelled(h))return busy;
             const auto id=changes[j].id;
-            u32 slot=0;
-            while(slot<plan.count&&r32(plan.images.p+slot*(g.R+4))!=id)++slot;
-            if(slot<plan.count)continue;
-            auto dst=plan.images.p+slot*(g.R+4);
-            ++plan.count;w32(dst,id);dst+=4;memcpy(dst,rec(id),g.R);
-            const u64 seen=r64(dst+8);
+            auto dst=plan.images.p+u64(plan.count++)*(g.R+4);
+            w32(dst,id);dst+=4;
+            const u64 seen=r64(rec(id)+8);
             if(seen>current)return unsupported;
-            bool anchored=seen<=start;
-            for(u32 k=n;k-->j;){
-                const auto&op=changes[k];
-                if(op.id!=id||op.lsn>seen)continue;
-                if(op.lsn==seen)anchored=true;
-                TRY(apply(dst,op,false));
-            }
-            if(!anchored)return unsupported;
-            // A committed update after an outstanding one on the same
-            // FILE would require compensation records to make a second
-            // interrupted replay unambiguous. Do not guess at its LSN.
             u64 final_lsn=min(seen,start);
-            bool pending=false;
-            for(u32 k=j;k<n;k++){
-                const auto&op=changes[k];
-                if(op.id!=id)continue;
-                TRY(apply(dst,op,true));
+            bool pending=false,mixed=false;
+            for(u32 k=j+1;k;k=changes[k-1].next){
+                const auto&op=changes[k-1];
                 if(!op.tx->committed)pending=true;
-                else if(pending)return unsupported;
-                else final_lsn=op.lsn;
+                else {mixed|=pending;final_lsn=op.lsn;}
             }
-            for(u32 k=n;k-->j;){
-                const auto&op=changes[k];
-                if(op.id==id&&!op.tx->committed)TRY(apply(dst,op,false));
+            // Interleaved winners and losers on one FILE can be replayed
+            // independently only when every update is fixed-width and
+            // their byte ranges are disjoint. An attribute shift or
+            // overlap would require native compensation records.
+            if(mixed){
+                TRY(spans.alloc(h,g.R));
+                for(u32 k=j+1;k;k=changes[k-1].next){
+                    const auto&op=changes[k-1];const u32 off=op.offset+op.within;
+                    if(op.kind!=7||op.oldlen!=op.newlen||off+op.newlen>g.R)return unsupported;
+                    const u8 owner=op.tx->committed?1:2;
+                    for(u32 i=off;i<off+op.newlen;i++){
+                        if(spans.p[i]&&spans.p[i]!=owner)return unsupported;
+                        spans.p[i]=owner;
+                    }
+                }
+            }
+            auto rewind=[&](bool winners_only){
+                memcpy(dst,rec(id),g.R);
+                bool anchored=seen<=start;
+                for(u32 k=last[id];k;k=changes[k-1].previous){
+                    const auto&op=changes[k-1];
+                    if(op.lsn>seen||(winners_only&&!op.tx->committed))continue;
+                    if(op.lsn==seen)anchored=true;
+                    TRY(apply(dst,op,false));
+                }
+                return anchored?ok:unsupported;
+            };
+            // A previous repair may have written the final FILE but
+            // stopped before checkpointing. Accept this alternative
+            // only at the winner's LSN and only on exact reproduction.
+            int rc=rewind(false);
+            const bool already=mixed&&seen==final_lsn&&rc==corrupt;
+            if(already)TRY(rewind(true));
+            else if(rc)return rc;
+            for(u32 k=j+1;k;k=changes[k-1].next)TRY(apply(dst,changes[k-1],true));
+            for(u32 k=last[id];k;k=changes[k-1].previous){
+                const auto&op=changes[k-1];
+                if(!op.tx->committed)TRY(apply(dst,op,false));
             }
             TRY(visit(dst,g.R,[](Attr){return ok;}));
             w64(dst+8,final_lsn);
-            if(plan.resume&&!same(dst,rec(id),g.R))return corrupt;
+            if((already||plan.resume)&&!same(dst,rec(id),g.R))return corrupt;
         }
+        if(plan.count!=touched)return corrupt;
         plan.next_page=pages[total].physical;plan.first=pages[total].first;
         if((plan.first&mask)*8!=plan.next_page+64u)return corrupt;
         return ok;
@@ -478,7 +534,7 @@
         auto log=attr(rec(2),stream);
         Buffer next,heads;TRY(next.alloc(h,4096));TRY(heads.alloc(h,8192,false));
         memcpy(heads.p,plan.source.p,8192);
-        auto p=next.p;memcpy(p,plan.source.p+8192,4096);TRY(restore(p,4096,"RCRD"));
+        auto p=next.p;memcpy(p,plan.checkpoint(),4096);TRY(restore(p,4096,"RCRD"));
         // Reuse the OS's empty checkpoint template, with a fresh LSN,
         // after the transaction. Preserve the previous page until durable.
         finish_page(p,plan.first);
@@ -494,12 +550,15 @@
             return same(verify.p,page,4096)?ok:io;
         };
         failed=true;
-        // Restore and verify the primary before touching either the FILEs
-        // or the only copies of the final record in the tail banks.
-        if(plan.restore_at)TRY(write_page(plan.restore_at,plan.proof.p+8192));
+        // Each primary must be durable and re-read before touching any
+        // FILE or overwriting either bank with the new checkpoint.
+        for(u32 j=0;j<plan.damaged;j++){
+            auto entry=plan.repairs.p+j*ReplayPlan::stride;
+            TRY(write_page(r32(entry),entry+4));
+        }
         if(!plan.resume){
             for(u32 j=0;j<plan.count;j++){
-                auto item=plan.images.p+(g.R+4)*j;TRY(save(r32(item),item+4));
+                auto item=plan.images.p+u64(g.R+4)*j;TRY(save(r32(item),item+4));
             }
         }
         TRY(flush());
@@ -512,6 +571,6 @@
         TRY(write_page(0,heads.p));
         TRY(checkpoint_log(log));TRY(check());
         number=plan.count;dirty=failed=log_active=false;plan.images.reset();plan.source.reset();
-        plan.proof.reset();plan.restore_at=plan.slot=0;
+        plan.proof.reset();plan.repairs.reset();plan.damaged=0;
         return ok;
     }

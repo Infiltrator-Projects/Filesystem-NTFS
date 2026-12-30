@@ -4,6 +4,7 @@
 #include <algorithm>
 #include "maintenance.hpp"
 #include "native_metadata.hpp"
+#include "historical.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -348,7 +349,7 @@ int main(int argc,char**argv){
     IfsFsFormatProfileV2 p{};p.structure_bytes=sizeof p;
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));
     for(u32 s:{512u,4096u}){Disk disk(s);native_metadata(driver,disk);}
-    for(u32 s:{512u,4096u})run(driver,s);
+    for(u32 s:{512u,4096u}){run(driver,s);historical_read(driver,s);}
     for(u32 s:{512u,1024u,2048u,4096u}){
         bool ufs=!std::strcmp(argv[2],"ufs1");
         Disk d(s,p.minimum_bytes+(ufs?16384:0));auto h=d.host();

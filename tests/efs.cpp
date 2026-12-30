@@ -2,6 +2,7 @@
 // OpenSSL is a test oracle only. The fixture uses disposable credentials
 // and a synthetic envelope to test host binding independently of Windows.
 #include "host.hpp"
+#include "historical.hpp"
 #include <algorithm>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -45,10 +46,18 @@ static size_t independent(const Disk&d,const std::vector<u8>&input,u32 off){
 // Independent legacy import oracle. Build sectors only for the
 // disposable fixture, using a fresh key and synthetic envelope.
 static u8 response[48+448];
+static u32 grant=0;
 static int historic_key(void*,const char*format,const char*id,u32 purpose,void*out,u32 cap,u32*size){
     REQUIRE(!std::strcmp(format,"ntfs")&&!std::strcmp(id,scope));
     REQUIRE(purpose==IFS_FS_CREDENTIAL_AUTH&&cap>=sizeof response);
-    std::memcpy(out,response,sizeof response);*size=sizeof response;return 0;
+    if(grant){
+        REQUIRE(cap>=sizeof response+4);
+        std::memcpy(out,response,48);put((u8*)out+48,grant);
+        std::memcpy((u8*)out+52,response+48,448);*size=sizeof response+4;
+    }else{
+        std::memcpy(out,response,sizeof response);*size=sizeof response;
+    }
+    return 0;
 }
 static void historic_sector(u8*dst,const u8*src,u32 off,bool desx){
     const u64 iv=0x169119629891ad13ULL+off;
@@ -123,6 +132,114 @@ static void legacy_read(Driver&drv,u32 sector){
         REQUIRE(c->write(v,file,0,"x",1)==IFS_FS_ACCESS);
         REQUIRE(c->truncate(v,file,40)==IFS_FS_ACCESS);
         OK(c->unmount(v));REQUIRE(writes==disk.io.writes&&!disk.allocated);
+        const auto source=disk.image;
+        // In the Windows 2000 layout bytes 44..47 belong to the update
+        // sequence array. The host must still see the actual FILE ID.
+        old_headers(disk,false);
+        auto earlier=disk.host(true);earlier.credential=historic_key;
+        OK(c->mount(&earlier,&v,&info));
+        OK(c->read(v,file,507,read.data(),980));
+        REQUIRE(!std::memcmp(read.data(),data.data()+507,980));
+        OK(c->unmount(v));REQUIRE(writes==disk.io.writes&&!disk.allocated);
+        disk.image=source;
+        // Existing import credentials are unchanged. An explicit
+        // FILE_WRITE_DATA grant is bound to the same exact envelope.
+        const auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_STREAMS);
+        OK(c->mount(&h,&v,&info));
+        for(u32 denied:{1u,3u,0xffffffffu}){
+            grant=denied;
+            REQUIRE(c->write(v,file,0,"x",1)==IFS_FS_ACCESS&&disk.io.writes==writes);
+        }
+        grant=2;
+        for(u32 index:{0u,8u,47u,159u}){
+            response[index]^=1;
+            REQUIRE(c->write(v,file,0,"x",1)==IFS_FS_ACCESS&&disk.io.writes==writes);
+            response[index]^=1;
+        }
+        std::vector<u8> expected=data;
+        std::memcpy(expected.data()+509,"boundary",8);
+        OK(c->write(v,file,509,"boundary",8));
+        OK(c->truncate(v,file,1031));expected.resize(1031);
+        OK(c->truncate(v,file,4113));expected.resize(4113,0);
+        OK(c->write(v,file,4094,"updated",7));std::memcpy(expected.data()+4094,"updated",7);
+        u32 actual=0;
+        OK(a->write(v,file,"side",509,"original",8,&actual));REQUIRE(actual==8);
+        OK(a->write(v,file,"side",510,"change",6,&actual));REQUIRE(actual==6);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        // Independently verify all ciphertext at its mapped position,
+        // including partial-sector padding after truncate and extension.
+        auto auth=disk.host(true);auth.credential=historic_key;
+        OK(c->mount(&auth,&v,&info));
+        IfsFsExtentV2 ext[32]{};u32 extent_count=0;
+        REQUIRE(drv.df->map(v,file,0,ext,32,&extent_count)==IFS_FS_UNSUPPORTED&&!extent_count);
+        // The public map cannot describe ciphertext. Decode the FILE's
+        // nonresident DATA run directly from this disposable MFT.
+        OK(drv.df->map(v,"/$MFT",0,ext,32,&extent_count));REQUIRE(extent_count);
+        const auto get=[](const u8*p,u32 n){u64 x=0;std::memcpy(&x,p,n);return x;};
+        const auto ref=std::strtoull(scope+28,nullptr,16);
+        const int code=int8_t(disk.image[64]);
+        const u32 record_bytes=code<0?1u<<-code:code*info.block_bytes;
+        const auto at_file=(ref&0xffffffffffffULL)*record_bytes;
+        std::vector<u8> row(record_bytes);
+        for(u32 k=0;k<extent_count;k++){
+            const auto&e=ext[k];
+            if(at_file<e.logical_offset||at_file+record_bytes>e.logical_offset+e.length)continue;
+            std::memcpy(row.data(),disk.image.data()+e.physical_offset+(at_file-e.logical_offset),record_bytes);
+        }
+        auto r=row.data();REQUIRE(!std::memcmp(r,"FILE",4)&&get(r+16,2)==ref>>48);
+        auto usa=r+get(r+4,2);
+        for(u32 k=1;k<=record_bytes/512;k++){
+            REQUIRE(get(r+512*k-2,2)==get(usa,2));
+            std::memcpy(r+512*k-2,usa+2*k,2);
+        }
+        auto attr=r+get(r+20,2);
+        while(get(attr,4)!=128){
+            const auto length=get(attr+4,4);
+            REQUIRE(length>=24&&length<=size_t(r+record_bytes-attr)-8);
+            attr+=length;
+        }
+        REQUIRE(attr[8]&&!attr[9]&&get(attr+12,2)==0x4000&&get(attr+48,8)==expected.size());
+        auto runs=attr+get(attr+32,2);
+        u64 start_cluster=0,logical=0;extent_count=0;
+        while(*runs){
+            const u32 n=*runs&15,m=*runs>>4;++runs;
+            REQUIRE(n&&m&&n<=8&&m<=8&&extent_count<32);
+            auto length=get(runs,n)*info.block_bytes;
+            const u64 sign=1ull<<(8*m-1);
+            start_cluster+=(get(runs+n,m)^sign)-sign;
+            auto&e=ext[extent_count++];e.logical_offset=logical;
+            e.physical_offset=start_cluster*info.block_bytes;e.length=length;
+            logical+=length;runs+=n+m;
+        }
+        REQUIRE(logical>=expected.size());
+        read.resize(expected.size());
+        OK(c->read(v,file,0,read.data(),read.size()));REQUIRE(read==expected);
+        for(u32 j=0;j<expected.size();j+=512){
+            u8 clear[512]{},ciphertext[512];
+            std::memcpy(clear,expected.data()+j,std::min<size_t>(512,expected.size()-j));
+            historic_sector(ciphertext,clear,j,desx);
+            bool found=false;
+            for(u32 k=0;k<extent_count;k++){
+                if(j<ext[k].logical_offset||j-ext[k].logical_offset>=ext[k].length)continue;
+                const auto addr=ext[k].physical_offset+(j-ext[k].logical_offset);
+                REQUIRE(addr+512<=disk.image.size());
+                REQUIRE(!std::memcmp(disk.image.data()+addr,ciphertext,512));found=true;
+            }
+            REQUIRE(found);
+        }
+        u8 envelope[448]{};
+        OK(m->get_xattr(v,file,"system.ntfs_efsinfo",envelope,448,&actual));
+        REQUIRE(actual==448&&!std::memcmp(envelope,response+48,448));
+        OK(a->read(v,file,"side",0,read.data(),read.size(),&actual));REQUIRE(actual==517);
+        for(int j=0;j<509;j++)REQUIRE(!read[j]);
+        REQUIRE(!std::memcmp(read.data()+509,"ochangel",8));
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        grant=0;writes=disk.io.writes;
+        REQUIRE(a->remove(v,file,"side")==IFS_FS_ACCESS&&writes==disk.io.writes);
+        grant=2;OK(a->remove(v,file,"side"));
+        u64 errors=1;OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        grant=0;disk.image=source;writes=disk.io.writes;
         // An explicit credential-authorised conversion can import the
         // complete file without generating new legacy ciphertext.
         OK(c->mount(&h,&v,&info));meta.attributes&=~0x4000;
@@ -132,7 +249,7 @@ static void legacy_read(Driver&drv,u32 sector){
         OK(c->read(v,file,0,read.data(),1487));REQUIRE(!std::memcmp(read.data(),data.data(),1487));
         u32 n=0;REQUIRE(m->get_xattr(v,file,"system.ntfs_efsinfo",nullptr,0,&n)==IFS_FS_NOT_FOUND);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
-        std::printf("Authorised %s EFS import, explicit conversion and legacy write refusal on %u-byte sectors PASS\n",desx?"DES-X":"3DES",sector);
+        std::printf("Authorised %s EFS import, credential-gated edits, independent ciphertext and conversion on %u-byte sectors PASS\n",desx?"DES-X":"3DES",sector);
     }
 }
 static void listed_efs(Driver&drv,u32 sector){
