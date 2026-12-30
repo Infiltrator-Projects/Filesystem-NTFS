@@ -323,6 +323,17 @@ static void run(Driver& mod,u32 s){
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
+    // The interface is a menu. Only advertise native operations.
+    const u64 groups=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_STREAMS);
+    REQUIRE(driver.api->group_mask==groups);
+    REQUIRE(!driver.api->query_group(IFS_FS_GROUP_HANDLES,2,2));
+    REQUIRE(!driver.api->query_group(IFS_FS_GROUP_SNAPSHOTS,2,2));
+    REQUIRE(!driver.v->resize&&!(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
+    auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);
+    REQUIRE(meta_group&&meta_group->capabilities==(IFS_FS_META_ALL&~(IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE)));
     maintenance(driver,512,1);maintenance(driver,4096,1);
     if(!std::strcmp(argv[2],"ufs1"))maintenance(driver,512,2);
     auto api=driver.api;

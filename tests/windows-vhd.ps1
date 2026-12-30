@@ -11,8 +11,13 @@ $bytes = 128MB
 [System.Environment]::OSVersion.VersionString
 $failed = $false
 $kinds = @('native','provider')
-if (!$VerifyReturn) { $kinds += 'mft-512' }
+$hasEfs = $false
+if (!$VerifyReturn) { $kinds += @('mft-512','efs') }
 foreach ($kind in $kinds) {
+    if ($kind -eq 'efs') {
+        if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
+        & ./tests/windows-efs.ps1 -Work $work
+    }
     Write-Output "Creating disposable $kind VHD"
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
@@ -31,6 +36,7 @@ foreach ($kind in $kinds) {
         $file.Write($mbr,0,512)
         if ($VerifyReturn -or $kind -ne 'native') {
             $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
+            if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
             if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
             $file.Position = 1MB
@@ -69,17 +75,31 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($kind -eq 'mft-512') {
+        if ($kind -eq 'efs') {
+            $converted = "$drive\efs-new"
+            $expected = ('ABCDEFGHIJKLMNOPQRSTUVWXYZ' * 41).Substring(0,1041).Remove(510,8).Insert(510,'boundary')
+            if (!([IO.File]::GetAttributes($converted) -band [IO.FileAttributes]::Encrypted)) { throw 'EFS flag lost' }
+            if ([IO.File]::ReadAllText($converted) -cne $expected) { throw 'Windows EFS data mismatch' }
+            [IO.File]::AppendAllText($converted,'-Windows')
+            if ([IO.File]::ReadAllText($converted) -cne ($expected+'-Windows')) { throw 'Windows EFS append failed' }
+            if ([IO.File]::ReadAllText("$drive\efs-native") -cne 'Windows EFS disposable fixture') { throw 'Fixture changed' }
+            Write-Output 'Windows EFS verified a fresh certificate-wrapped provider file and native append'
+        } elseif ($kind -eq 'mft-512') {
             $testPath = "$drive\split-table"
             if ([IO.File]::ReadAllText($testPath) -cne 'segmented') { throw 'Listed MFT read failed' }
             [IO.File]::WriteAllText($testPath,'windows')
             if ([IO.File]::ReadAllText($testPath) -cne 'windows') { throw 'Listed MFT write failed' }
-            Write-Output 'Windows read and wrote a file in the second MFT segment'
+            $grown = "$drive\expanded-114"
+            if ([IO.File]::ReadAllText($grown) -cne 'expanded-114') { throw 'Expanded MFT read failed' }
+            [IO.File]::WriteAllText($grown,'grown')
+            if ([IO.File]::ReadAllText($grown) -cne 'grown') { throw 'Expanded MFT write failed' }
+            Write-Output 'Windows read and wrote the original and newly allocated MFT segments'
         } elseif ($VerifyReturn) {
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified') {
                 throw "NTFS recovery mismatch on $kind"
             }
-            Write-Output "Windows verified recovered resident data on $kind"
+            if ([IO.File]::ReadAllText("$drive\parallel") -cne 'finished') { throw 'Second transaction mismatch' }
+            Write-Output "Windows verified both interleaved transactions on $kind"
             $series = "$drive\series"
             if ([IO.File]::ReadAllText($series) -cne 'done' -or
                 [IO.File]::ReadAllText("$drive\adjacent") -cne 'fresh') { throw 'Listed file edit failed' }
@@ -244,6 +264,7 @@ foreach ($kind in $kinds) {
             if ([IO.File]::Exists($secret)) {
                 if (!([IO.File]::GetAttributes($secret) -band [IO.FileAttributes]::Encrypted) -or
                     [IO.File]::ReadAllText($secret) -cne 'Windows EFS disposable fixture') { throw 'EFS fixture failed' }
+                if ($kind -eq 'native') { $hasEfs = $true }
                 Write-Output "Windows created an encrypted file on $kind"
             }
             [IO.File]::WriteAllText($stream,'reply')
@@ -270,7 +291,7 @@ foreach ($kind in $kinds) {
             $failed = $true
         } else { Write-Output "Windows checked $kind" }
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
-    if ($VerifyReturn -or $kind -eq 'mft-512') { continue }
+    if ($VerifyReturn -or $kind -in 'mft-512','efs') { continue }
     $src = [IO.File]::OpenRead($image)
     try {
         $src.Position = 1MB

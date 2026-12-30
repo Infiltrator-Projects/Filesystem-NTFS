@@ -99,13 +99,22 @@
                    !same(q+64,original+64,end-64))return corrupt;
             }
         }
-        struct Update {u32 id,offset,n;const u8*after,*before;u64 lsn;};
+        // Slots are offsets into the native transaction table. A slot
+        // can be reused after ForgetTransaction. Keep the old history
+        // until all FILE records have been validated.
+        struct Transaction {
+            u64 previous,undo;
+            u32 slot,target;
+            bool committed,forgotten;
+        };
+        struct Update {u32 id,offset,n;const u8*after,*before;u64 lsn;Transaction*tx;};
         constexpr u32 capacity=512;
-        Buffer history;TRY(history.alloc(h,capacity*sizeof(Update)));
+        Buffer history,transactions;
+        TRY(history.alloc(h,capacity*sizeof(Update)));
+        TRY(transactions.alloc(h,capacity*sizeof(Transaction)));
         auto changes=(Update*)history.p;
-        u32 n=0,durable=0,transaction=0,target=0,first_change=0;
-        bool committed=false;
-        u64 previous=0,undo=0;
+        auto slots=(Transaction*)transactions.p;
+        u32 n=0,used_slots=0;
         for(u32 page=0;page<total;page++){
           p=decoded.p+page*4096;
           const u32 end=r16(p+24);
@@ -115,30 +124,42 @@
             u64 lsn=r64(frame);u32 length=r32(frame+24);
             if(lsn!=pages[page].first+(at-64)/8||length<40||length>end-at-48||r32(frame+32)!=1||
                r16(frame+28)!=r16(restart+84)||r16(frame+30)||(r16(frame+40)&~6u))return corrupt;
-            if(!transaction)transaction=r32(frame+36);
-            if(transaction<24||transaction%8||r32(frame+36)!=transaction||
-               r64(frame+8)!=previous)return unsupported;
+            const u32 transaction=r32(frame+36);
+            if(transaction<24||(transaction-24)%40)return corrupt;
+            Transaction*tx=nullptr;
+            for(u32 i=used_slots;i-->0;){
+                if(slots[i].slot==transaction&&!slots[i].forgotten){tx=slots+i;break;}
+            }
+            if(!tx){
+                if(used_slots==capacity||r16(op)!=28)return unsupported;
+                tx=slots+used_slots++;tx->slot=transaction;
+            }
+            if(r64(frame+8)!=tx->previous)return corrupt;
             u32 redo=r16(op+4),newlen=r16(op+6),back=r16(op+8),oldlen=r16(op+10);
             if(redo<40||redo%8||redo>length||newlen>length-redo||
                back%8||back>length||oldlen>length-back)return corrupt;
             const u32 operation=r16(op);
             if(operation==28){
-                if(previous||newlen!=40||oldlen||r16(op+2)||r16(op+14)||r64(frame+16))return unsupported;
+                if(tx->previous||newlen!=40||oldlen||r16(op+2)||r16(op+14)||r64(frame+16))return unsupported;
                 auto opened=op+redo;
                 if(r32(opened)!=UINT32_MAX||r32(opened+8)!=stream||r64(opened+16)!=reference(rec(0))||
                    r32(opened+12)||r64(opened+32))return unsupported;
-                target=r16(op+12);if(target<24||(target-24)%40)return corrupt;
+                tx->target=r16(op+12);if(tx->target<24||(tx->target-24)%40)return corrupt;
             }else if(operation==7){
-                if(!target||committed||n>=capacity||r16(op+2)!=7||r16(op+12)!=target||
+                if(!tx->target||tx->committed||n>=capacity||r16(op+2)!=7||r16(op+12)!=tx->target||
                    r16(op+14)!=1||!newlen||oldlen!=newlen||back<redo+newlen||
-                   r64(frame+16)!=undo||g.R>g.C)return unsupported;
+                   r64(frame+16)!=tx->undo||g.R>g.C)return unsupported;
                 const u64 vcn=r64(op+24),within=u64(r16(op+20))*512;
                 if(vcn>=g.clusters||within%g.R||within+g.R>g.C)return corrupt;
                 const u64 pos=vcn*g.C+within,id=pos/g.R;
-                if(id<27||!active(id)||listed(id)||r64(rec(id)+32)||r16(rec(id)+22)!=1)return unsupported;
+                if(id<27||!active(id)||r16(rec(id)+22)!=1)return unsupported;
+                const u64 ref=r64(rec(id)+32);
+                const u64 base_id=ref?(ref&0xffffffffffffULL):id;
+                if(base_id<27||!active(base_id)||r16(rec(base_id)+22)!=1||
+                   (ref&&(reference(rec(base_id))!=ref||!listed(base_id))))return unsupported;
                 u64 lcn=0;TRY(physical(pos,lcn));
                 if(lcn/g.C!=r64(op+32))return corrupt;
-                auto info=attr(rec(id),standard);
+                auto info=attr(rec(base_id),standard);
                 if(!info||info.remote()||info.size()<36||r32(info.value()+32)&0x4400)return unsupported;
                 Attr a{};TRY(visit(rec(id),g.R,[&](Attr x){
                     if(u32(x.p-rec(id))==r16(op+16))a=x;
@@ -148,24 +169,21 @@
                 const u32 begin=r16(op+18),value=r16(a.p+20);
                 if(begin<value||begin+newlen>value+a.size())return corrupt;
                 const u32 offset=r16(op+16)+begin;
-                changes[n++]={u32(id),offset,newlen,op+redo,op+back,lsn};undo=lsn;
+                changes[n++]={u32(id),offset,newlen,op+redo,op+back,lsn,tx};tx->undo=lsn;
             }else if(operation==26||operation==27){
-                if(n==first_change||newlen||oldlen||r16(op+14)||r64(frame+16)||
-                   (operation==26&&committed))return unsupported;
-                durable=n;committed=true;
+                if(!tx->undo||newlen||oldlen||r16(op+14)||r64(frame+16)||
+                   (operation==26&&tx->committed))return unsupported;
+                tx->committed=true;
+                tx->forgotten=operation==27;
             }else return unsupported;
             at+=48+align(length,8);
             if(at>end||(at==end&&(lsn!=r64(p+8)||
                (page+1==total&&length!=r32(restart+32)))))return corrupt;
-            previous=lsn;
-            if(operation==27){
-                // The following transaction may reuse the slot. Its
-                // previous and undo chains must restart independently.
-                previous=undo=transaction=0;committed=false;first_change=n;
-            }
+            tx->previous=lsn;
           }
         }
-        if(!n||!target||(transaction&&n==first_change))return unsupported;
+        if(!n)return unsupported;
+        for(u32 j=0;j<used_slots;j++)if(!slots[j].undo)return unsupported;
         TRY(plan.images.alloc(h,u64(n)*(g.R+4)));plan.count=0;
         // Anchor each FILE at its own on-disk LSN. Walk the applied
         // prefix backwards, checking each after-image, to reconstruct
@@ -189,17 +207,23 @@
                 memcpy(dst+op.offset,op.before,op.n);
             }
             if(!anchored)return unsupported;
+            // A committed update after an outstanding one on the same
+            // FILE would require compensation records to make a second
+            // interrupted replay unambiguous. Do not guess at its LSN.
             u64 final_lsn=min(seen,start);
+            bool pending=false;
             for(u32 k=j;k<n;k++){
                 const auto&op=changes[k];
                 if(op.id!=id)continue;
                 if(!same(dst+op.offset,op.before,op.n))return corrupt;
                 memcpy(dst+op.offset,op.after,op.n);
-                if(k<durable)final_lsn=op.lsn;
+                if(!op.tx->committed)pending=true;
+                else if(pending)return unsupported;
+                else final_lsn=op.lsn;
             }
-            for(u32 k=n;k-->durable;){
+            for(u32 k=n;k-->j;){
                 const auto&op=changes[k];
-                if(op.id==id)memcpy(dst+op.offset,op.before,op.n);
+                if(op.id==id&&!op.tx->committed)memcpy(dst+op.offset,op.before,op.n);
             }
             w64(dst+8,final_lsn);
         }

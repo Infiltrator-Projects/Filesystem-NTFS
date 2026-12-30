@@ -47,6 +47,7 @@ jobs:
             build/mft-list "$so" "build/mft-$profile"
             for image in "build/mft-$profile"/*.img; do
               test "$(ntfscat "$image" /split-table)" = segmented
+              test "$(ntfscat "$image" /expanded-114)" = expanded-114
               ntfsfix -n "$image"
             done
             if [ "$profile" = portable ]; then

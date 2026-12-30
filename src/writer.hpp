@@ -466,51 +466,131 @@
         if(creating)inherited[directory]={reference(rec(parent)),child_sid};
         return ok;
     }
+    // Grow the last segment in place. List keys describe the *first*
+    // VCN of a segment and its instance, so both must stay unchanged.
+    // Work in a separate decoded table until all offsets are rebound.
+    int extend_mft_value(Volume&next,Attr first,u64 bytes,u8*map,u32&last_id)const{
+        if(!first||!first.remote()||r16(first.p+12)||low(first)||
+           first.initial()!=first.size()||bytes<first.size())return unsupported;
+        Attr last=first;
+        auto span=range(0);
+        for(u32 j=0;j<span.count;++j){
+            auto part=member(span.at+j);
+            if(same_key(first,part))last=part;
+        }
+        last_id=owner(last);
+        auto find=[&](Attr a){
+            // An earlier expansion can have moved the bitmap inside a FILE.
+            return attr(next.rec(owner(a)),a.type());
+        };
+        auto base=find(first),tail=find(last);
+        if(!base||!tail||low(tail)!=low(last)||r16(tail.p+14)!=r16(last.p+14))return corrupt;
+        u64 limit=r64(last.p+24)+1;
+        if(limit*g.C!=r64(first.p+40))return corrupt;
+        const u64 required=ceildiv(bytes,g.C);
+        if(required>limit){
+            u64 previous=0,end=0;
+            TRY(last.runs(g.clusters,[&](u64,u64 at,u64 n,bool hole){
+                if(hole)return corrupt;
+                previous=at;end=at+n;return ok;
+            }));
+            u32 pos=r16(last.p+32);
+            // runs() validated the old mapping and its terminator.
+            while(last.p[pos])pos+=1+(last.p[pos]&15)+(last.p[pos]>>4);
+            auto r=next.rec(last_id);
+            const u32 length=r32(r+24),old=r32(tail.p+4);
+            if(length>g.R||pos>=old)return corrupt;
+            const u32 capacity=old+((g.R-length)&~7u);
+            Buffer pairs;TRY(pairs.alloc(h,capacity));
+            memcpy(pairs.p,tail.p,pos);
+            while(limit<required){
+                if(cancelled(h))return busy;
+                u64 n=required-limit,at=0;
+                // Prefer adjacent free space. Fall back to several runs
+                // when no single free extent can hold the new records.
+                if(end&&end<g.clusters&&n<=g.clusters-end){
+                    u64 k=0;while(k<n&&!bit(map,end+k))++k;
+                    if(k==n){
+                        at=end;for(k=0;k<n;k++)mark(map,end+k,true);
+                    }
+                }
+                while(!at&&n){at=take(map,n);if(!at)n/=2;}
+                if(!at)return full;
+                const u64 diff=at-previous;
+                u32 w=1,k=1;
+                while(w<8&&n>>(8*w-1))++w;
+                while(k<8&&int64_t(diff)>>(8*k-1)!=(int64_t(diff)<0?-1:0))++k;
+                if(pos+2+w+k>capacity)return full;
+                pairs.p[pos++]=w|(k<<4);
+                put(pairs.p+pos,n,w);pos+=w;
+                put(pairs.p+pos,diff,k);pos+=k;
+                previous=at;end=at+n;limit+=n;
+            }
+            u32 size=max(old,align(pos+1,8));
+            if(size>capacity)return full;
+            if(size>old){
+                memmove(tail.p+size,tail.p+old,length-(tail.p-r)-old);
+                w32(r+24,length+size-old);
+            }
+            memcpy(tail.p,pairs.p,size);w32(tail.p+4,size);w64(tail.p+24,limit-1);
+            w64(base.p+40,limit*g.C);
+        }
+        w64(base.p+48,bytes);w64(base.p+56,bytes);
+        return ok;
+    }
     int grow_mft(){
-        // Extend the native MFT using a separate extent. The first run
-        // and the boot sector stay in place. No bitmap bit is published for
-        // a new record until that record has been initialised.
-        // Growing a listed system record requires repacking the
-        // self-referential list as well as extending the final run.
-        if(listed(0))return full;
-        auto table=attr(rec(0),stream),slots=attr(rec(0),bits);
-        if(!table.remote()||!slots.remote()||count>=65536)return full;
-        const u32 new_count=align(count+64,64);
-        const u64 bytes=u64(new_count)*g.R,mask=new_count/8;
-        if(mask>r64(slots.p+40))return full;
-        Buffer fresh,newbits,map,first;
-        TRY(fresh.alloc(h,bytes));TRY(newbits.alloc(h,mask));TRY(map.alloc(h,bitmap.size,false));
-        TRY(first.alloc(h,g.R));memcpy(map.p,bitmap.p,map.size);
-        memcpy(fresh.p,records.p,records.size);memcpy(newbits.p,used.p,min(mask,used.size));
-        Run runs[96];u32 k=0;
-        TRY(table.runs(g.clusters,[&](u64,u64 at,u64 n,bool hole){
-            if(hole||k>=95)return unsupported;
-            runs[k++]={at,n};return ok;
-        }));
-        u64 old_clusters=r64(table.p+24)+1;
-        if(old_clusters<ceildiv(bytes,g.C)){
-            const u64 extra=ceildiv(bytes,g.C)-old_clusters;
-            u64 at=take(map.p,extra);if(!at)return full;
-            runs[k++]={at,extra};
-        }
-        Builder b(first.p,g.R,0,r16(rec(0)+16));
-        TRY(visit(rec(0),g.R,[&](Attr a){
-            if(a.p==table.p)return b.remote(stream,bytes,g.C,runs,k);
-            return b.copy(a);
-        }));
-        auto data=attr(b.r,stream),mb=attr(b.r,bits);
-        w64(mb.p+48,mask);w64(mb.p+56,mask);
+        auto table=logical_attr(0,stream),slots=logical_attr(0,bits);
+        const u64 ceiling=256*MiB/g.R;
+        if(count>=ceiling||!table||!slots)return full;
+        TRY(load_through(count));
+        const u32 new_count=min(ceiling,align(count+64,64));
+        const u64 bytes=u64(new_count)*g.R,mask=max(used.size,ceildiv(new_count,8));
+        Volume next(h);next.g=g;next.count=next.loaded=new_count;
+        Buffer map;TRY(map.alloc(h,bitmap.size,false));memcpy(map.p,bitmap.p,map.size);
+        TRY(next.records.alloc(h,bytes));TRY(next.used.alloc(h,mask));
+        memcpy(next.records.p,records.p,records.size);memcpy(next.used.p,used.p,used.size);
         for(u32 j=count;j<new_count;j++){
-            Builder empty(fresh.p+j*g.R,g.R,j,1,0,0);protect(empty.r);
+            if(next.active(j))return corrupt;
+            Builder empty(next.rec(j),g.R,j,1,0,0);protect(empty.r);
         }
-        TRY(transfer(data,records.size,fresh.p+records.size,bytes-records.size,true));
+        u32 tail=0,mask_tail=0;
+        TRY(extend_mft_value(next,table,bytes,map.p,tail));
+        TRY(extend_mft_value(next,slots,mask,map.p,mask_tail));
+        TRY(next.bind_lists());
+        auto data=next.logical_attr(0,stream),mb=next.logical_attr(0,bits);
+        const Attr values[]={data,mb};
+        for(Attr a:values){
+            if(!a||!a.remote())return corrupt;
+            u64 count=0;
+            TRY(next.file_runs(a,[&](u64 v,u64,u64 n,bool hole){
+                if(v!=count||hole)return corrupt;
+                count+=n;return ok;
+            }));
+            if(count*g.C!=r64(a.p+40)||a.size()>count*g.C)return corrupt;
+        }
+        if(cancelled(h))return busy;
+        // Write only previously unused space until all new FILEs are durable.
+        TRY(next.transfer(data,records.size,next.rec(count),bytes-records.size,true));
         const u64 mirrored=min(new_count,mirror_slots())*g.R;
         if(mirrored>records.size)
-            TRY(write(g.mirror*g.C+records.size,fresh.p+records.size,mirrored-records.size));
+            TRY(write(g.mirror*g.C+records.size,next.rec(count),mirrored-records.size));
         TRY(flush());failed=true;TRY(set_dirty(true));TRY(store_map(map.p));TRY(flush());
-        TRY(transfer(mb,0,newbits.p,mask,true));TRY(save(0,b.r));TRY(flush());
-        TRY(set_dirty(false));memcpy(fresh.p,records.p,records.size);
-        records.reset();records.p=fresh.p;records.size=bytes;fresh.p=nullptr;
-        used.reset();used.p=newbits.p;used.size=mask;newbits.p=nullptr;
+        TRY(next.transfer(mb,0,next.used.p,mask,true));
+        // The old prefix always maps its own extension records. Publish
+        // each changed extension once, before increasing the base size.
+        const u32 changed[]={tail,owner(slots),mask_tail};
+        for(u32 k=0;k<3;k++){
+            const u32 id=changed[k];
+            if(!id||same(next.rec(id),rec(id),g.R))continue;
+            bool earlier=false;for(u32 i=0;i<k;i++)earlier|=changed[i]==id;
+            if(!earlier)TRY(next.save(id,next.rec(id)));
+        }
+        TRY(flush());TRY(next.save(0,next.rec(0)));TRY(flush());
+        TRY(set_dirty(false));memcpy(next.rec(3),rec(3),g.R);
+        auto adopt=[&](Buffer&to,Buffer&from){
+            to.reset();to.owner=&h;to.p=from.p;to.size=from.size;from.p=nullptr;
+        };
+        adopt(records,next.records);adopt(used,next.used);
+        adopt(ranges,next.ranges);adopt(segments,next.segments);
         count=loaded=new_count;failed=false;recount();return ok;
     }

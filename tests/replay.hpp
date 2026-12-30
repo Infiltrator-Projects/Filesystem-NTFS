@@ -10,7 +10,11 @@ static void active_log(Driver&d,Disk&disk){
     OK(c->mount(&rw,&v,&info));
     const char*name="/replayed";
     OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->write(v,name,0,"previous",8));
-    IfsFsExtentV2 log[128]{},mft[128]{},record[8]{};u32 logs=0,extents=0,files=0;
+    const char*peer="/parallel";
+    OK(c->create(v,peer,IFS_FS_ENTRY_FILE));OK(c->write(v,peer,0,"starting",8));
+    IfsFsExtentV2 log[128]{},mft[128]{},record[8]{},other[8]{};
+    u32 logs=0,extents=0,files=0,peers=0;
+    OK(d.df->map(v,peer,0,other,8,&peers));REQUIRE(peers==1);
     OK(d.df->map(v,"/$LogFile",0,log,128,&logs));
     OK(d.df->map(v,"/$MFT",0,mft,128,&extents));
     OK(d.df->map(v,name,0,record,8,&files));OK(c->unmount(v));
@@ -166,4 +170,77 @@ static void active_log(Driver&d,Disk&disk){
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::puts("LFS 1.1 two pages, circular wrap, overlapping transactions, partial commit and changed media PASS");
+    // Two table slots are active at once. A missing commit in one
+    // slot must not roll back a different slot's completed update.
+    const auto slot_b=other[0].physical_offset/1024*1024;
+    const auto data_b=other[0].physical_offset-slot_b;
+    auto file_b=disk.image.data()+slot_b;
+    u64 rel_b=0;
+    for(u32 k=0;k<extents;k++)if(mft[k].physical_offset<=slot_b&&slot_b<mft[k].physical_offset+mft[k].length)
+        rel_b=mft[k].logical_offset+slot_b-mft[k].physical_offset;
+    REQUIRE(rel_b>=27*1024&&rel_b!=relative&&data_b==data);
+    for(int trial=0;trial<8;trial++){
+        std::memcpy(disk.image.data(),prior.data(),prior.size());fix(page,false);
+        u32 pos=328;
+        u64 prev[2]{},edit_lsn[2]{};
+        auto frame=[&](int t,u32 op,u32 length){
+            const u64 seq=checkpoint+20+(pos-328)/8;
+            auto p=page+pos;pos+=48+length;
+            std::memset(p,0,48+length);put(p,seq);put(p+8,prev[t]);prev[t]=seq;
+            put(p+24,length,4);put(p+28,get(head+132,2),2);put(p+32,1,4);
+            put(p+36,24+40*t,4);
+            auto q=p+48;put(q,op,2);put(q+4,40,2);put(q+12,24+40*t,2);put(q+32,UINT64_MAX);
+            return q;
+        };
+        for(int t=0;t<2;t++){
+            auto o=frame(t,28,80);
+            put(o+6,40,2);put(o+8,80,2);put(o+40,UINT32_MAX,4);put(o+48,128,4);
+            put(o+56,get(disk.image.data()+mft[0].physical_offset+16,2)<<48);
+        }
+        for(int t=0;t<2;t++){
+            auto q=frame(t,7,56);edit_lsn[t]=prev[t];
+            const auto address=t?rel_b:relative;
+            put(q+2,7,2);put(q+6,8,2);put(q+8,48,2);put(q+10,8,2);put(q+14,1,2);
+            put(q+16,attr,2);put(q+18,data-attr,2);put(q+20,(address%4096)/512,2);
+            put(q+22,2,2);put(q+24,address/4096);put(q+32,(t?slot_b:slot)/4096);
+            std::memcpy(q+40,t?"finishedstarting":"verifiedprevious",16);
+            if(t&&trial==0)put(q-48+8,prev[0]);
+            if(t&&trial==1)put(q-48+16,prev[0]);
+            if(t&&trial==2)put(q-48+36,32,4);
+            if(t&&trial==3)put(q+12,24,2);
+            if(trial==4||trial==5){
+                auto fp=t?file_b:file;fix(fp,false);
+                std::memcpy(fp+data,q+40,8);put(fp+8,prev[t]);fix(fp,true);
+            }
+        }
+        auto finish=[&](int t,u32 op){
+            auto q=frame(t,op,40);put(q+2,1,2);put(q+8,40,2);
+        };
+        if(trial!=4)finish(0,26);
+        if(trial!=5)finish(1,27);
+        if(trial!=4&&trial!=6)finish(0,27);
+        const auto tip=std::max(prev[0],prev[1]);
+        REQUIRE(tip>edit_lsn[1]);
+        put(page+8,tip);put(page+32,tip);put(page+24,pos,2);fix(page,true);
+        for(int j=0;j<2;j++){
+            auto copy=locate(4096*j);fix(copy,false);
+            put(copy+48,tip);put(copy+62,0,2);put(copy+80,40,4);fix(copy,true);
+        }
+        auto writes=disk.io.writes;
+        if(trial<4){
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
+            continue;
+        }
+        OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
+        u64 repaired=0;OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==2);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        char actual[8];OK(c->read(v,name,0,actual,8));
+        REQUIRE(!std::memcmp(actual,trial==4?"previous":"verified",8));
+        OK(c->read(v,peer,0,actual,8));
+        REQUIRE(!std::memcmp(actual,trial==5?"starting":"finished",8));
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        writes=disk.io.writes;OK(d.df->recover(v,0,&repaired));REQUIRE(!repaired&&disk.io.writes==writes);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("Interleaved LFS 1.1 transaction slots, isolated undo, commit and stale chains PASS");
 }

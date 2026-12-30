@@ -92,7 +92,28 @@ int main(int argc,char**argv){
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         IfsFsExtentV2 spans[4]{};u32 n=0;
         OK(d.df->map(v,path,0,spans,4,&n));REQUIRE(n==1&&spans[0].physical_offset>=u64(destination)*cluster);
+        // Cross two growth boundaries, including a larger mapping-pair
+        // field in the same FILE as the allocation bitmap.
+        for(u32 j=0;j<115;j++){
+            char file[32];std::snprintf(file,sizeof file,"/expanded-%03u",j);
+            OK(c->create(v,file,IFS_FS_ENTRY_FILE));
+            OK(c->write(v,file,0,file+1,12));
+        }
+        OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        for(u32 j=0;j<115;j++){
+            char file[32],data[12];std::snprintf(file,sizeof file,"/expanded-%03u",j);
+            OK(c->read(v,file,0,data,12));REQUIRE(!std::memcmp(file+1,data,12));
+        }
+        // Inspect copies so fixup sequence numbers on disk never change.
+        std::vector<u8> first_record(m,m+rs),last_record(ext,ext+rs);
+        data=first_record.data()+(data-m);
+        second=last_record.data()+(second-ext);
+        fix(first_record.data(),false);fix(last_record.data(),false);
+        REQUIRE(get(data+48)>=192*rs&&get(data+56)==get(data+48)&&get(data+24)==split-1);
+        REQUIRE(get(second+16)==split&&get(second+24)+1==get(data+40)/cluster);
+        auto bitmap_part=second+get(second+4,4);
+        REQUIRE(get(bitmap_part,4)==176&&get(bitmap_part+14,2)==1&&get(bitmap_part+48)>=24);
         char value[9];OK(c->read(v,path,0,value,9));REQUIRE(!std::memcmp(value,"segmented",9));
         OK(c->unmount(v));
         if(argc==3){
@@ -102,6 +123,6 @@ int main(int argc,char**argv){
         }
         OK(c->mount(&h,&v,&info));OK(c->remove(v,path));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
-        std::printf("Listed MFT, external record bitmap, continuation writes and invalid references %u PASS\n",sector);
+        std::printf("Listed MFT growth, external record bitmap, continuation writes and invalid references %u PASS\n",sector);
     }
 }
