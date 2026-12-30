@@ -1,5 +1,10 @@
 #include "historical_case.hpp"
 #include "historical_acl.hpp"
+    static void modern_case(u8*out){
+        for(u32 i=0;i<65536;i++)w16(out+2*i,i);
+        for(auto&r:tables::upper)
+            for(u32 i=r[0];i<=r[1];i++)w16(out+2*i,r[2]+i-r[0]);
+    }
     static int format(const Host&host,const char*label,u32 variant,u32 allocation,bool nt351=false){
         Volume v(host);u8 name[256];u32 units=0;
         v.original_revision=variant;
@@ -50,9 +55,7 @@
         TRY(records.alloc(h,count*rs));TRY(used.alloc(h,count/8));
         TRY(bitmap.alloc(h,align(ceildiv(n,8),8)));
         TRY(uppercase.alloc(h,131072));
-        for(u32 i=0;i<65536;i++)w16(uppercase.p+2*i,i);
-        for(auto&r:tables::upper)
-            for(u32 i=r[0];i<=r[1];i++)w16(uppercase.p+2*i,r[2]+i-r[0]);
+        modern_case(uppercase.p);
         if(short_files)historical_case(uppercase.p);
         for(u64 i=n;i<bitmap.size*8;i++)mark(bitmap.p,i,true);
         auto own=[&](u64 lcn,u64 length){

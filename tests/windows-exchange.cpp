@@ -209,6 +209,13 @@ int main(int argc,char**argv){
         OK(c->write(v,"/lab/source",0,"source",6));
         OK(m->hardlink(v,"/lab/source","/alias"));
         REQUIRE(info.total_bytes==small.volume_bytes-disk.sector);
+        if(variant==12){
+            // The NT 4 table is retained on NT 4 disks. Explicitly
+            // migrate its sort weights before the Server 2025 upgrade.
+            u64 migrated=0;OK(driver.v->repair(v,4,&migrated));REQUIRE(migrated==1);
+            OK(driver.v->repair(v,4,&migrated));REQUIRE(!migrated);
+            std::puts("NTFS 1.2 case table prepared for Windows upgrade");
+        }
         OK(driver.v->resize(v,88ull<<20,0));OK(driver.v->resize(v,h.volume_bytes,0));
         OK(driver.v->query(v,&info));REQUIRE(info.total_bytes==h.volume_bytes-disk.sector);
         std::printf("NTFS %u populated partition resized 96 to 88 to 128 MB for Windows\n",variant);

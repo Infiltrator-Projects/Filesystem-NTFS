@@ -63,10 +63,11 @@
             const auto r=runs[i];if(!r.count||n>sizeof(pairs)-18)return full;
             u32 w=1,k=0;
             while(w<8&&(r.count>>(8*w-1)))++w;
-            const auto delta=r.at-previous;
-            if(r.at){
+            const auto target=r.at?r.at:UINT64_MAX;
+            const auto delta=target-previous;
+            if(r.at||nt4){
                 k=1;while(k<8&&(int64_t(delta)>>(8*k-1))!=(int64_t(delta)<0?-1:0))++k;
-                previous=r.at;physical+=r.count;
+                previous=target;if(r.at)physical+=r.count;
             }
             pairs[n++]=w|(k<<4);put(pairs+n,r.count,w);n+=w;
             put(pairs+n,delta,k);n+=k;blocks+=r.count;

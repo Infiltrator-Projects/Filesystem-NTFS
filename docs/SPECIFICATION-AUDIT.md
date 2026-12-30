@@ -40,7 +40,7 @@ Track the version in $Volume independently of the size and update sequence field
 | V-12 | Native | Windows migration from 1.2 | Exercise current Windows conversion to 3.1 with older user records retained below the new allocation floor. | [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 | V-13 | Native | Windows edits on 3.0 | Exercise current Windows edits with a retained 3.0 version and mixed header lengths. Check both styles after MFT growth. | [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 | V-14 | Tested | Invalid mixtures | Reject incorrect physical file numbers and mixtures missing native checkpoint evidence before writing. | [windows-exchange.cpp](../tests/windows-exchange.cpp) |
-| V-15 | Partial | In-place format conversion | Preserve the observed upgraded media. The provider has no full independent 1.x to 3.x conversion utility. | [volume.hpp](../src/volume.hpp) |
+| V-15 | Partial | In-place format conversion | Preserve Windows upgrades. Explicitly migrate the NT 4.0 case table for later Windows after checking all stored names and index keys. Roll back on returned I/O errors. The full volume revision conversion still uses Windows. | [case_upgrade.hpp](../src/case_upgrade.hpp), [early-windows.hpp](../tests/early-windows.hpp), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
 
 ## Boot record, volume geometry and limits
 

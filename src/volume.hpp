@@ -546,6 +546,7 @@ struct Volume : Session {
 #include "writer.hpp"
 #include "resize.hpp"
 #include "defects.hpp"
+#include "case_upgrade.hpp"
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"

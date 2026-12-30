@@ -124,6 +124,12 @@ A new bitmap is staged in previously free space. Shrink can move the clean log a
 
 An in-memory undo set covers the metadata switch. The fault suite injects individual write and flush errors, then checks the original size and data on a new mount. This requires a responsive device during rollback. Sudden power loss, torn sectors and multiple simultaneous I/O errors remain unqualified.
 
+### Preparing an NT 4.0 data volume for later Windows
+
+Server 2025 reads the exact NT 4.0 uppercase table during conversion but reports a table error in CHKDSK. NT 4.0 formatting and normal repair retain that table. When the destination is a newer Windows installation, volume repair flag `4` explicitly requests the 3.1 case weights before Windows converts the filesystem.
+
+This operation requires a clean exclusive NT 4.0 volume and no outstanding handles. It checks the source table, every FILE name, all attribute names including alternate streams and every directory key. It refuses a change in any stored character's sort weight or an unrecognised index. A successful change is flushed and reread, keeping the revision at 1.2. It returns one changed table, then zero on repetition. Tests cover incompatible names and streams and byte-exact rollback on each returned write and flush failure. Power loss during the switch is unqualified.
+
 ### Repairing the boot sectors
 
 An explicitly selected exclusive partition can enter maintenance when its primary boot sector retains the NTFS identifier but fails geometry validation. Exactly one backup must describe the partition. The usual location is the final logical sector. For NT 3.x the earlier profile accounts for the whole partition and uses a second $Boot extent at the midpoint. The driver requires the live extent mapping and the adjacent mirror to agree before restoring either copy. A wholly zeroed sector may be restored from a validated surviving copy. Otherwise both copies must agree byte-for-byte outside one of seven fields. Those fields are sector size, sectors per cluster, volume sector count, MFT and mirror cluster addresses, FILE size and the terminal signature. Boot code, serial and partition offsets must match. A valid primary always takes the usual path.

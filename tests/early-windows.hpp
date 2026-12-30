@@ -1,7 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "boot-recovery.hpp"
+static void case_transition(Driver&d){
+    Disk disk(512,16u<<20);auto h=disk.host(),ro=disk.host(true);auto c=d.c;
+    auto streams=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_STREAMS);
+    REQUIRE(streams);OK(d.v->format(&h,12,"NT4",0));
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    OK(c->mount(&h,&v,&info));
+    // Georgian U+10D0 has different sort weights on the two systems.
+    const char*key="\xe1\x83\x90";
+    OK(c->create(v,"/\xe1\x83\x90",IFS_FS_ENTRY_FILE));
+    u64 count=0;auto writes=disk.io.writes;
+    REQUIRE(d.v->repair(v,4,&count)==IFS_FS_UNSUPPORTED&&!count&&disk.io.writes==writes);
+    OK(c->remove(v,"/\xe1\x83\x90"));
+    OK(c->create(v,"/compatible",IFS_FS_ENTRY_FILE));
+    u32 length=0;OK(streams->write(v,"/compatible",key,0,"a",1,&length));
+    writes=disk.io.writes;
+    REQUIRE(d.v->repair(v,4,&count)==IFS_FS_UNSUPPORTED&&!count&&disk.io.writes==writes);
+    OK(streams->remove(v,"/compatible",key));OK(c->unmount(v));
+    const auto before=disk.image;
+    OK(c->mount(&h,&v,&info));writes=disk.io.writes;const auto flushes=disk.io.flushes;
+    OK(d.v->repair(v,4,&count));REQUIRE(count==1);
+    const u64 nw=disk.io.writes-writes,nf=disk.io.flushes-flushes;REQUIRE(nw&&nf);
+    OK(d.v->repair(v,4,&count));REQUIRE(!count&&disk.io.writes==writes+nw);
+    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));REQUIRE(info.variant==12);
+    u8 weight[2];OK(c->read(v,"/$UpCase",2*0x10d0,weight,2));
+    REQUIRE(weight[0]==0xd0&&weight[1]==0x10);OK(c->unmount(v));
+    for(u64 i=1;i<=nw+nf;i++){
+        disk.image=before;OK(c->mount(&h,&v,&info));
+        if(i<=nw)disk.fail_write=disk.io.writes+i;else disk.fail_flush=disk.io.flushes+i-nw;
+        REQUIRE(d.v->repair(v,4,&count)==IFS_FS_IO_ERROR&&!count);
+        disk.fail_write=disk.fail_flush=0;
+        OK(c->unmount(v));REQUIRE(disk.image==before&&!disk.allocated);
+        OK(c->mount(&ro,&v,&info));OK(c->read(v,"/$UpCase",2*0x10d0,weight,2));
+        REQUIRE(weight[0]==0xa0&&weight[1]==0x10);OK(c->unmount(v));
+    }
+    std::printf("NTFS 1.2 guarded case transition and %llu returned I/O failures PASS\n",(unsigned long long)(nw+nf));
+}
 static void early_windows(Driver&d){
+    case_transition(d);
     // FNV-1a over the complete numeric tables of independent disk images.
     struct Case{u32 version;bool middle;u64 up;};
     const Case entries[]={{11,true,0x223306f2e08dce70ULL},{12,true,0xcd9c6c149f069d2dULL},
