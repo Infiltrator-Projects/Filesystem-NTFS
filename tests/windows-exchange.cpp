@@ -148,7 +148,11 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
         char name[36];std::snprintf(name,sizeof name,"/lab/f-%u",j);
         OK(c->create(v,name,IFS_FS_ENTRY_FILE));
     }
-    OK(c->write(v,"/lab/f-54",0,"grown",5));OK(c->unmount(v));
+    OK(c->write(v,"/lab/f-54",0,"grown",5));
+    constexpr char ensure[]="system.ntfs_object_id_ensure";
+    OK(m->set_xattr(v,"/lab/f-54",ensure,nullptr,0,0));
+    auto saved=disk.io.writes;OK(m->set_xattr(v,"/lab/f-54",ensure,nullptr,0,0));
+    REQUIRE(saved==disk.io.writes);OK(c->unmount(v));
     for(u32 slot:{0u,3u,5u,first,first+1,first+2})check_header(slot,42);
     check_header(modern,48);
     OK(c->mount(&ro,&v,&info));REQUIRE(info.variant==version);

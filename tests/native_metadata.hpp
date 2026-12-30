@@ -48,7 +48,7 @@ static void native_metadata(Driver&driver,Disk&disk,bool exchange=false,bool win
     OK(c->read(v,"/DRAFTS~1/test",0,tmp,2));REQUIRE(!std::memcmp(tmp,"ok",2));
     OK(c->read(v,"/QUARTE~1.TXT",0,tmp,5));REQUIRE(!std::memcmp(tmp,"April",5));
     OK(c->unmount(v));OK(c->mount(&h,&v,&info));
-    constexpr auto ea="system.ntfs_ea";
+    constexpr auto ea="system.ntfs_ea",patch="system.ntfs_ea_update";
     const u8 example[]={20,0,0,0,0,7,4,0,'P','R','O','J','E','C','T',0,33,0,128,255};
     auto check=[&](const char*p,const u8*data,u32 n){
         u32 got=0;REQUIRE(m->get_xattr(v,p,ea,nullptr,0,&got)==IFS_FS_NO_SPACE&&got==n);
@@ -60,7 +60,7 @@ static void native_metadata(Driver&driver,Disk&disk,bool exchange=false,bool win
         OK(m->get_xattr(v,"/ea-windows",ea,native,sizeof native,&got));
         REQUIRE(got==20&&(native[0]==0||native[0]==20)&&!std::memcmp(native+4,example+4,12));
         REQUIRE(!std::memcmp(native+16,"WINS",4));
-        OK(m->set_xattr(v,"/ea-windows",ea,example,sizeof example,0));
+        OK(m->set_xattr(v,"/ea-windows",patch,example,sizeof example,0));
     }
     if(!exchange){
         u8 bad[40];std::memcpy(bad,example,20);std::memcpy(bad+20,example,20);
@@ -71,12 +71,30 @@ static void native_metadata(Driver&driver,Disk&disk,bool exchange=false,bool win
             REQUIRE(m->set_xattr(v,path,ea,bad,20,0)==IFS_FS_INVALID);
         }
         REQUIRE(before==disk.io.writes);
+        // Set, replace and delete selected records without replacing siblings.
+        const u8 setting[]={0,0,0,0,128,1,2,0,'x',0,5,7};
+        const u8 erase[]={0,0,0,0,0,1,0,0,'X',0};
+        OK(m->set_xattr(v,path,ea,example,sizeof example,0));
+        OK(m->set_xattr(v,"/archive",patch,setting,sizeof setting,0));
+        u8 both[32];std::memcpy(both,example,20);std::memcpy(both+20,setting,12);
+        both[20]=12;both[28]='X';check(path,both,32);
+        std::memcpy(both,example,20);std::memcpy(both+20,erase,10);
+        both[8]='p';both[16]=99;
+        OK(m->set_xattr(v,path,patch,both,30,0));both[8]='P';check("/archive",both,20);
+        auto unchanged=disk.io.writes;
+        both[8]=129;
+        REQUIRE(m->set_xattr(v,path,patch,both,30,0)==IFS_FS_UNSUPPORTED&&disk.io.writes==unchanged);
+        const u8 drop[]={0,0,0,0,0,7,0,0,'P','R','O','J','E','C','T',0};
+        OK(m->set_xattr(v,path,patch,drop,sizeof drop,0));
+        u32 none=0;REQUIRE(m->get_xattr(v,path,ea,nullptr,0,&none)==IFS_FS_NOT_FOUND&&!none);
         std::vector<u8> block(65536,91);std::memcpy(block.data(),example,20);
         std::memcpy(block.data()+20,example,20);block[28]='A';block[24]=128;
         block[20]=236;block[21]=255;block[26]=220;block[27]=255;
         OK(m->set_xattr(v,path,ea,block.data(),block.size(),0));
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));
-        check("/archive",block.data(),block.size());
+        check("/archive",block.data(),block.size());unchanged=disk.io.writes;
+        REQUIRE(m->set_xattr(v,path,patch,setting,sizeof setting,0)==IFS_FS_NO_SPACE);
+        REQUIRE(disk.io.writes==unchanged);check("/archive",block.data(),block.size());
         OK(m->set_xattr(v,"/archive",ea,nullptr,0,0));
         u32 got=0;REQUIRE(m->get_xattr(v,path,ea,nullptr,0,&got)==IFS_FS_NOT_FOUND);
         OK(m->set_xattr(v,"/DRAFTS~1",ea,example,20,0));

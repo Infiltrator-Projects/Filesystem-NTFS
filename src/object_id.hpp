@@ -101,3 +101,35 @@
         if(rc)return rc;
         TRY(stage_catalogs(t,catalog,indexes,1));TRY(commit(t));return rebind();
     }
+
+    // An explicit ensure request never changes an existing identity. Read
+    // the ordinary 64-byte property to obtain the result, including any
+    // tracking data already supplied by the Windows host.
+    int ensure_object(const Node&n){
+        if(nt4)return unsupported;
+        if(!user_record(n.id))return denied;
+        if(logical_attr(n.id,object_id)){
+            u8 current[64];u32 used=0;
+            return read_object(n.id,false,current,sizeof current,&used);
+        }
+        TRY(mutable_metadata(n.id));
+        u8 data[64]{};
+        // MS-FSCC FILE_OBJECTID_BUFFER Type 1. A volume without an
+        // object ID contributes a zero BirthVolumeId, not the BPB serial.
+        auto volume=logical_attr(3,object_id);
+        if(volume){
+            if(volume.remote()||volume.size()!=16||r16(volume.p+12))return corrupt;
+            memcpy(data+16,volume.value(),16);
+        }
+        for(u32 attempt=0;attempt<8;attempt++){
+            if(cancelled(h))return busy;
+            TRY(ifs_fs_host_random_bytes_v2(&h,data,16));
+            // GUID Data3 is little-endian. Use the version 4 and RFC
+            // variant bits and keep the initial birth identity unchanged.
+            data[7]=(data[7]&15)|0x40;data[8]=(data[8]&63)|0x80;
+            memcpy(data+32,data,16);
+            const int rc=write_object(n,data,sizeof data,false);
+            if(rc!=exists)return rc;
+        }
+        return exists;
+    }

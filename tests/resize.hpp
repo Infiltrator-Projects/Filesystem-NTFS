@@ -103,6 +103,22 @@ static void large_units(Driver&d){
             OK(c->read(v,"/child/proof",unit-3,sample,5));REQUIRE(!std::memcmp(sample,"\0abcd",5));
             u64 errors=1;OK(ops->check(v,0,&errors));REQUIRE(!errors);
             OK(c->unmount(v));REQUIRE(!disk.allocated);
+            if(unit==32768&&sector==512){
+                // Model an existing full mirror from a different formatter.
+                // A contradictory live entry must still stop the writer.
+                auto mirror=disk.image.data()+u64(number(disk.image.data()+56))*unit;
+                auto mft=disk.image.data()+u64(number(disk.image.data()+48))*unit;
+                std::memcpy(mirror,mft,unit);mirror[27*record+88]^=1;
+                const auto before=disk.io.writes;
+                REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==before);
+                mirror[27*record+88]^=1;
+                OK(c->mount(&h,&v,&info));
+                OK(c->write(v,"/child/proof",unit+7,"e",1));
+                OK(c->create(v,"/later",IFS_FS_ENTRY_FILE));
+                OK(ops->check(v,0,&errors));REQUIRE(!errors);
+                OK(c->unmount(v));REQUIRE(!std::memcmp(mirror,mft,unit));
+                std::puts("NTFS full-cluster mirror updates and divergence refusal PASS");
+            }
             std::printf("NTFS sector %u allocation unit %u format, directory, data, mirror and resize PASS\n",sector,unit);
         }
         const auto writes=disk.io.writes;

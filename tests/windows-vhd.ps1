@@ -165,6 +165,12 @@ foreach ($kind in $kinds) {
                 [IO.File]::ReadAllText("$drive\lab\f-54") -cne 'grown' -or
                 [IO.File]::ReadAllText("$drive\new-link") -cne $linked -or
                 [IO.File]::Exists($aliasPath)) { throw "Mixed FILE edits failed on $kind" }
+            $autoId = [NativeEA]::ObjectId("$drive\lab\f-54")
+            if (($autoId[7] -band 240) -ne 64 -or ($autoId[8] -band 192) -ne 128) { throw "GUID layout on $kind" }
+            for ($i = 0; $i -lt 16; $i++) {
+                if ($autoId[$i] -ne $autoId[32+$i] -or $autoId[48+$i] -ne 0) { throw "Birth object mismatch on $kind" }
+            }
+            Write-Output "Windows verified generated object and birth fields on $kind"
             $createdId = [NativeEA]::ObjectId("$drive\new-link")
             for ($i = 0; $i -lt 64; $i++) {
                 if ($createdId[$i] -ne ($i + 1)) { throw "Object ID mismatch on $kind at byte $i" }

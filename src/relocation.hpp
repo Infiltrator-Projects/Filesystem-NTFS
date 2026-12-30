@@ -10,10 +10,15 @@
     // Additional space in a large 3.1 mirror contains unused FILE slots.
     // Do not install live user files there. A later Windows edit would
     // leave their copies stale even after a successful clean dismount.
-    u32 mirror_live_slots()const{return short_files?mirror_slots():min(16,mirror_slots());}
+    // NTFS-3G may populate the remaining records as well. If the
+    // original mirror contains active copies, maintain that convention.
+    u32 mirror_live_slots()const{
+        return short_files||backup.full_cluster?mirror_slots():min(16,mirror_slots());
+    }
     struct MirrorPlan {
         Buffer before,after;
         u32 damaged=0;
+        bool full_cluster=false;
     } backup;
     // Trust only a validated primary. The mirror must retain the identical
     // FILE header, LSN, update sequence array and first sector payload.
@@ -56,9 +61,13 @@
             if(plan){memcpy(scratch.p,p,g.R);p=scratch.p;}
             if(decode_file(p,g.R,i)){
                 if(!plan)return corrupt;
-                TRY(stage_copy(*plan,copy,i,p));continue;
+                TRY(stage_copy(*plan,copy,i,p));
+                if(i>=16)plan->full_cluster=true;
+                continue;
             }
-            if(!same(p,rec(i),g.R)){
+            if(same(p,rec(i),g.R)){
+                if(plan&&i>=16&&(r16(p+22)&1u))plan->full_cluster=true;
+            }else{
                 // Windows reserves an entire cluster for the mirror.
                 // On large-cluster media, entries beyond the first
                 // system records can still be unused FILE templates.

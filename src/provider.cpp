@@ -364,12 +364,16 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(!key||(!data&&bytes))return invalid;
     const bool dos=equal(key,"system.ntfs_dos_name"),ea=equal(key,"system.ntfs_ea");
     const bool object=equal(key,"system.ntfs_object_id"),extended=equal(key,"system.ntfs_object_id_extended");
-    if(flags||(!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
-    if(!dos&&!ea&&!object&&!extended&&!data)return invalid;
+    const bool ensure=equal(key,"system.ntfs_object_id_ensure"),patch=equal(key,"system.ntfs_ea_update");
+    if(flags||(!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
+    if(ensure&&bytes)return invalid;
+    if(!ensure&&!dos&&!ea&&!object&&!extended&&!data)return invalid;
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
+    if(ensure)return v.ensure_object(n);
+    if(patch)return v.update_eas(n.id,(const u8*)data,bytes);
     if(object||extended)return v.write_object(n,(const u8*)data,bytes,extended);
     if(dos)return v.write_alias(path,n.id,(const u8*)data,bytes);
     if(ea)return v.write_eas(n.id,(const u8*)data,bytes);

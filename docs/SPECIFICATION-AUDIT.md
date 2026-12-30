@@ -4,8 +4,8 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| Native | 20 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
-| Tested | 66 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Native | 21 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
+| Tested | 65 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
 | Partial | 35 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 11 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
@@ -54,7 +54,7 @@ Use the Microsoft overview sections on size and file names and the volume struct
 | G-04 | Partial | Backup boot recovery | Repair a lost zero-filled primary or secondary sector or one invalid geometry field, after validating the other boot sector and live metadata. Conflicting valid copies and older middle-of-volume locations remain unresolved. | [boot_recovery.hpp](../src/boot_recovery.hpp), [boot-recovery.hpp](../tests/boot-recovery.hpp) |
 | G-05 | Tested | Sector choices | Format and reopen 512, 1024, 2048 and 4096-byte sectors. Exercise repair across all four sizes. | [historical.hpp](../tests/historical.hpp), [mirror.hpp](../tests/mirror.hpp) |
 | G-06 | Tested | Cluster variants | Cross-check 13 sector and cluster combinations with NTFS-3G, covering supported clusters from 512 through 65536 bytes. | [native-clusters.cpp](../tests/native-clusters.cpp), [native-clusters.sh](../tests/native-clusters.sh) |
-| G-07 | Tested | Larger clusters | Read and format 3.1 allocation units through 2 MB, including signed BPB encoding, mirror sizing, directory creation, cross-unit writes, resize and cold checks. The largest address space is synthetic. | [format.hpp](../src/format.hpp), [volume.hpp](../src/volume.hpp), [resize.hpp](../tests/resize.hpp), [limits.cpp](../tests/limits.cpp) |
+| G-07 | Native | Larger clusters | Windows Server 2025 read, edited and checked volumes with 8 KB, 64 KB, 128 KB and 2 MB units from both formatters in run 52795968743. Both builds reopened them. The 8 PB address-space fixture is synthetic. | [format.hpp](../src/format.hpp), [relocation.hpp](../src/relocation.hpp), [large-units.cpp](../tests/large-units.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1), [resize.hpp](../tests/resize.hpp), [limits.cpp](../tests/limits.cpp) |
 | G-08 | Tested | Upper and lower format boundary | The 3.1 format profile spans 8 MB to 8 PB in binary units. Sparse-host tests exercise 256 TB and 8 PB with 4,294,967,295 clusters, and reject the next sector. Earlier formats retain the 256 TB bound. | [limits.cpp](../tests/limits.cpp), [format.hpp](../src/format.hpp) |
 | G-09 | Partial | Mounting large filesystems | Mounted FILE storage is capped at 256 MB and the volume bitmap at 512 MB. Current tests cannot establish unrestricted native capacity. | [volume.hpp](../src/volume.hpp) |
 | G-10 | Partial | File size and fragmentation limits | The implementation is constrained by memory, mapping pairs, record and list sizes. Full Windows maximum file size and fragmentation tests remain open. | [streams.hpp](../src/streams.hpp), [lists.hpp](../src/lists.hpp) |
@@ -133,7 +133,7 @@ Compare MS-FSCC §5.2 and the Windows functionality table sections on allocation
 | A-12 | Tested | $STANDARD_INFORMATION times | Read and set four timestamps at 100 ns precision. Check timestamp replay independently of other resident fields. | [test_contract.cpp](../tests/test_contract.cpp), [replay.hpp](../tests/replay.hpp) |
 | A-13 | Partial | Time and file flags | Set read-only, hidden, system, archive and not-content-indexed bits. Native delayed access time and all other attributes remain unqualified. | [native_metadata.hpp](../src/native_metadata.hpp), [writer.hpp](../src/writer.hpp) |
 | A-14 | Native | $EA and $EA_INFORMATION | Exchange native EA records and summary data using Windows EA operations, including provider-origin and guest-origin files. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
-| A-15 | Partial | EA boundary behaviour | Support packed records and explicit replacement. Native selective update, size exhaustion and every OEM name case remain open. | [native_metadata.hpp](../src/native_metadata.hpp) |
+| A-15 | Partial | EA boundary behaviour | Apply selective ASCII updates, delete named values, preserve other entries, check the 65536-byte limit and reject an oversized result before a write. OEM case mappings and full system policy remain open. | [native_metadata.hpp](../src/native_metadata.hpp), [native_metadata.hpp](../tests/native_metadata.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 
 ## Object identity and reparse points
 
@@ -148,7 +148,7 @@ Use [FILE_OBJECTID_BUFFER](https://learn.microsoft.com/en-us/windows/win32/api/w
 | O-05 | Tested | Identity lifecycle | Keep the identity across rename and non-final unlink. Retire it on last unlink, including files with extension records. | [objects.hpp](../tests/objects.hpp), [expansion.hpp](../src/expansion.hpp) |
 | O-06 | Tested | Stale sequence rejection | Check both directions against live attributes. Reject a stale FILE reference on lookup, deletion and volume check with no writes. | [objects.hpp](../tests/objects.hpp), [object_id.hpp](../src/object_id.hpp) |
 | O-07 | Native | Current Windows object exchange | Use a Windows-created ID, verify it through a renamed alias and require Windows to retrieve the new 64-byte provider buffer on return. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
-| O-08 | Partial | Create or get and tracking service | Caller-supplied IDs work. Autonomous creation, cross-volume tracking, reconciliation after partial index writes and distributed tracking remain open. | [object_id.hpp](../src/object_id.hpp) |
+| O-08 | Partial | Create or get and tracking service | Generate or reuse object IDs, retain birth fields, detect collisions and respect hard links. Cross-volume tracking, reconciliation after partial index writes and the distributed tracking service remain open. | [object_id.hpp](../src/object_id.hpp), [objects.hpp](../tests/objects.hpp), [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 | O-09 | Native | $REPARSE_POINT and $Extend/$Reparse | Exchange relative file links and junctions. Keep the native tag and index consistent with the file reference. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
 | O-10 | Tested | Link path encoding | Compare substitute and display names with different offsets, Unicode surrogate pairs and drive-qualified targets. | [reparse.cpp](../tests/reparse.cpp), [reparse-fixture.c](../tests/reparse-fixture.c) |
 | O-11 | Tested | Reparse index growth | Exercise creation, rename and removal in an index spanning many keys. Reopen and verify targets. | [reparse.cpp](../tests/reparse.cpp), [catalogs.hpp](../src/catalogs.hpp) |

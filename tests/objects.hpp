@@ -18,11 +18,32 @@ static void object_ids(Driver&driver,Disk&disk,u32 version){
         OK(m->get_xattr(v,path,oid_key,got,64,&count));
         REQUIRE(count==64&&!std::memcmp(id,got,64));
     };
+    auto ensure=[&](const char*path){
+        return m->set_xattr(v,path,"system.ntfs_object_id_ensure",nullptr,0,0);
+    };
     auto before=disk.io.writes;
     if(version==12){
+        REQUIRE(ensure("/fixed")==IFS_FS_UNSUPPORTED);
         REQUIRE(set("/fixed")==IFS_FS_UNSUPPORTED&&disk.io.writes==before);
         OK(c->unmount(v));REQUIRE(!disk.allocated);return;
     }
+    disk.no_entropy=true;
+    REQUIRE(ensure("/fixed")==IFS_FS_IO_ERROR&&before==disk.io.writes);
+    disk.no_entropy=false;
+    OK(ensure("/fixed"));OK(m->get_xattr(v,"/fixed",oid_key,got,64,&count));
+    REQUIRE(count==64&&(got[7]&240)==64&&(got[8]&192)==128&&!std::memcmp(got,got+32,16));
+    for(unsigned i=0;i<16;i++)REQUIRE(!got[16+i]&&!got[48+i]);
+    OK(m->hardlink(v,"/fixed","/auto-link"));OK(c->unmount(v));
+    OK(c->mount(&h,&v,&info));disk.no_entropy=true;before=disk.io.writes;
+    OK(ensure("/auto-link"));REQUIRE(disk.io.writes==before);
+    u8 cold[64];OK(m->get_xattr(v,"/auto-link",oid_key,cold,64,&count));
+    REQUIRE(count==64&&!std::memcmp(got,cold,64));disk.no_entropy=false;
+    OK(c->remove(v,"/auto-link"));OK(clear("/fixed"));OK(c->unmount(v));
+    auto repeated=h;repeated.random_bytes=[](void*,void*p,u32 n){std::memset(p,0x55,n);return 0;};
+    OK(c->mount(&repeated,&v,&info));OK(ensure("/fixed"));before=disk.io.writes;
+    REQUIRE(ensure("/folder")==IFS_FS_EXISTS&&disk.io.writes==before);
+    OK(clear("/fixed"));OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    before=disk.io.writes;
     REQUIRE(m->set_xattr(v,"/fixed",oid_key,id,63,0)==IFS_FS_INVALID);
     REQUIRE(clear("/fixed")==IFS_FS_NOT_FOUND&&disk.io.writes==before);
     OK(set("/fixed"));check("/fixed");

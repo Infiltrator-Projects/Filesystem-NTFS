@@ -123,6 +123,12 @@
     // $EA is a sequence of FILE_FULL_EA_INFORMATION entries. The on-disk
     // length includes alignment. The size in a FILE_NAME does not.
     static constexpr u32 ea_limit=65536;
+    static u8 ea_fold(u8 c){return c>='a'&&c<='z'?c-32:c;}
+    static bool same_ea_name(const u8*a,const u8*b){
+        if(a[5]!=b[5])return false;
+        for(u32 i=0;i<a[5];i++)if(ea_fold(a[8+i])!=ea_fold(b[8+i]))return false;
+        return true;
+    }
     static int ea_summary(const u8*raw,u32 bytes,u8*info){
         if(!raw||!bytes||bytes>ea_limit)return invalid;
         u32 packed=0,need=0;
@@ -137,13 +143,8 @@
                 if(c<32)return invalid;
                 for(auto bad="\"*+,/:;<=>?[\\]|";*bad;bad++)if(c==u8(*bad))return invalid;
             }
-            auto fold=[](u8 c){return c>='a'&&c<='z'?c-32:c;};
-            for(u32 pos=0;pos<off;pos+=r32(raw+pos)){
-                auto earlier=raw+pos;
-                if(earlier[5]!=n)continue;
-                u32 j=0;while(j<n&&fold(p[8+j])==fold(earlier[8+j]))++j;
-                if(j==n)return invalid;
-            }
+            for(u32 pos=0;pos<off;pos+=r32(raw+pos))
+                if(same_ea_name(p,raw+pos))return invalid;
             packed+=length-4;need+=p[4]>>7;
             off+=r32(p)?span:left;
         }
@@ -166,6 +167,43 @@
         Buffer data;TRY(load_eas(id,data));
         *size=data.size;if(cap<*size)return full;
         memcpy(out,data.p,*size);return ok;
+    }
+    // Apply a FILE_FULL_EA_INFORMATION batch in memory. A zero-length
+    // value removes one name. Validate the final size before retiring data.
+    int update_eas(u32 id,const u8*raw,u32 bytes){
+        u8 info[8];TRY(ea_summary(raw,bytes,info));TRY(mutable_metadata(id));
+        if(logical_attr(id,reparse))return unsupported;
+        Buffer old,merged;
+        const int state=load_eas(id,old);if(state!=ok&&state!=missing)return state;
+        TRY(merged.alloc(h,ea_limit));
+        u32 used=0;
+        auto step=[](const u8*p,u32 left){return r32(p)?r32(p):left;};
+        auto append=[&](const u8*p,bool uppercase){
+            const u32 size=9+p[5]+r16(p+6),span=align(size,4);
+            if(span>ea_limit-used)return full;
+            auto dst=merged.p+used;memcpy(dst,p,size);w32(dst,span);
+            if(uppercase)for(u32 j=0;j<p[5];j++)dst[8+j]=ea_fold(dst[8+j]);
+            used+=span;return ok;
+        };
+        // The offline provider has no code-page table for folding OEM
+        // names. Preserve the complete-list route for that representation.
+        for(u32 off=0;off<bytes;off+=step(raw+off,bytes-off)){
+            auto p=raw+off;
+            for(u32 k=0;k<p[5];k++)if(p[8+k]>=128)return unsupported;
+        }
+        for(u32 off=0;off<old.size;off+=step(old.p+off,old.size-off)){
+            if(cancelled(h))return busy;
+            auto p=old.p+off;
+            for(u32 k=0;k<p[5];k++)if(p[8+k]>=128)return unsupported;
+            bool changed=false;
+            for(u32 j=0;j<bytes;j+=step(raw+j,bytes-j))
+                if(same_ea_name(p,raw+j)){changed=true;break;}
+            if(!changed)TRY(append(p,false));
+        }
+        for(u32 off=0;off<bytes;off+=step(raw+off,bytes-off))
+            if(r16(raw+off+6))TRY(append(raw+off,true));
+        if(!used&&state==missing)return ok;
+        return write_eas(id,merged.p,used);
     }
     int write_eas(u32 id,const u8*raw,u32 bytes){
         u8 summary[8]{};
