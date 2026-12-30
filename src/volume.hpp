@@ -62,6 +62,9 @@ struct Volume : Session {
     static int geometry(const Host&h,Geometry&out){
         if(h.volume_bytes<512)return missing;
         u8 b[512];TRY(ifs_fs_host_read_bytes_v2(&h,0,b,512));
+        return decode_geometry(h,b,out);
+    }
+    static int decode_geometry(const Host&h,const u8*b,Geometry&out){
         if(!same(b+3,"NTFS    ",8))return missing;
         const u32 s=r16(b+11);
         if(r16(b+510)!=0xaa55||!power(s)||s<512||s>4096||!power(b[13])||
@@ -228,8 +231,12 @@ struct Volume : Session {
         if(mapped<records.size||!used.p||mask<used.size||!active(0))return corrupt;
         return ok;
     }
-    int open(){
-        TRY(geometry(h,g));
+    int open(bool maintenance=false){
+        const int rc=geometry(h,g);
+        if(rc){
+            if(!maintenance)return rc;
+            TRY(alternate_geometry(rc));
+        }
         Buffer first;TRY(first.alloc(h,g.R,false));TRY(read(g.mft*g.C,first.p,g.R));
         TRY(validate(first.p,0));
         if(r64(first.p+32))return corrupt;
@@ -317,6 +324,7 @@ struct Volume : Session {
             // A log restart requiring replay locks the lease even if the
             // independent volume dirty bit is clear.
             if(!dirty){TRY(mirrors(&backup));TRY(check_log(8192));}
+            if(boot_repair.before.p)return prove_boot();
             if(backup.damaged){
                 if(dirty||log_active)return corrupt;
                 TRY(load_through(count));TRY(audit(false,true));
@@ -520,6 +528,7 @@ struct Volume : Session {
 #include "security.hpp"
 #include "efs.hpp"
 #include "log_replay.hpp"
+#include "boot_recovery.hpp"
 #include "relocation.hpp"
 };
 }

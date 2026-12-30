@@ -47,7 +47,7 @@ static int mount(const Host*h,void**out,Info*info){
     if(!empty||next_id==UINTPTR_MAX)return busy;
     void*p=h->allocate(h->context,sizeof(Volume));if(!p)return nomem;
     auto*v=new(p)Volume(*h);
-    int rc=v->open();
+    int rc=v->open(true);
     if(rc){v->~Volume();h->release(h->context,p);return rc;}
     *empty={++next_id,v};*out=(void*)next_id;*info=v->info;
     return ok;

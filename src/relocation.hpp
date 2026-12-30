@@ -296,11 +296,12 @@
         return ok;
     }
     int recover(u64&number){
-        Volume fresh(h);TRY(fresh.open());
+        Volume fresh(h);TRY(fresh.open(boot_repair.before.p!=nullptr));
         if(!fresh.dirty||fresh.log_active!=log_active||fresh.records.size!=records.size||
            !same(fresh.records.p,records.p,records.size)||fresh.bitmap.size!=bitmap.size||
            !same(fresh.bitmap.p,bitmap.p,bitmap.size))return corrupt;
         if(cancelled(h))return busy;
+        if(boot_repair.before.p)return restore_boot(fresh,number);
         if(backup.damaged||fresh.backup.damaged){
             if(g.mirror!=fresh.g.mirror||g.C!=fresh.g.C||g.R!=fresh.g.R||g.mft!=fresh.g.mft||
                g.bytes!=fresh.g.bytes||used.size!=fresh.used.size||!same(used.p,fresh.used.p,used.size))

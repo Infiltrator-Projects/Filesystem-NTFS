@@ -4,11 +4,11 @@ Reviewed 30 December 2026. **Full original-system compatibility remains open.** 
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| Native | 19 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
+| Native | 20 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 65 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
 | Partial | 35 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 12 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
-| Total | 131 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
+| Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
 
@@ -18,7 +18,7 @@ The original targets under review are 1.2 for Windows NT 4.0, 3.0 for Windows 20
 
 [MS-FSCC §5.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/a82e9105-2405-4e37-b2c3-28c773902d85) lists attribute types. [§5.3](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/b04c3bd0-79dc-4e58-b8ed-74f19fc2ea0a) lists reserved files. Both lists are covered below, including obsolete names. Field references use [Master File Table](https://learn.microsoft.com/en-us/windows/win32/devnotes/master-file-table), [FILE_RECORD_SEGMENT_HEADER](https://learn.microsoft.com/en-us/windows/win32/devnotes/file-record-segment-header) and [ATTRIBUTE_RECORD_HEADER](https://learn.microsoft.com/en-us/windows/win32/devnotes/attribute-record-header). The annotations distinguish production code from substitutes used only for testing.
 
-[Baseline run 52746712910](https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions/runs/52746712910) used [af136a4](https://github.com/Infiltrator-Projects/Filesystem-NTFS/commit/af136a443bbd65885f59200376009f8bd824167d). Current Windows evidence is Windows Server 2025 with disposable fixed virtual disks. It can upgrade the format. A native result in that environment does not qualify NT 4.0, Windows 2000 or XP. The cross-checks using NTFS-3G and constructed checkpoint records are classified separately. [Table provenance](provenance/README.md) identifies the embedded format data.
+[Baseline run 52746712910](https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions/runs/52746712910) used [af136a4](https://github.com/Infiltrator-Projects/Filesystem-NTFS/commit/af136a443bbd65885f59200376009f8bd824167d). Current Windows evidence is Windows Server 2025 with disposable fixed virtual disks. It can upgrade the format. A native result in that environment does not qualify NT 4.0, Windows 2000 or XP. [Run 52753015161](https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions/runs/52753015161) at [757d268](https://github.com/Infiltrator-Projects/Filesystem-NTFS/commit/757d268c34ff030e0aa62b5561cb22c9273de7b7) verified all 64 object ID bytes on both migrated disks with Windows. CHKDSK accepted all four returned images. Cross-checks using NTFS-3G and constructed checkpoint records are classified separately. [Table provenance](provenance/README.md) identifies the embedded format data.
 
 ## Version selection, historical variants and OS acceptance
 
@@ -51,7 +51,7 @@ Use the Microsoft overview sections on size and file names and the volume struct
 | G-01 | Tested | Boot parameter block | Check OEM identifier, sector fields, power-of-two cluster geometry, volume size, record encoding and terminal signature. | [volume.hpp](../src/volume.hpp), [test_probe.c](../tests/test_probe.c) |
 | G-02 | Tested | MFT location and mirror | Bound the primary and mirror cluster addresses and derive FILE record spans before reading the tables. | [volume.hpp](../src/volume.hpp), [mirror.hpp](../tests/mirror.hpp) |
 | G-03 | Native | $Boot and alternate sector | Current Windows mounts the generated volume and checks the formatted layout. No native Windows installation is implied. | [format.hpp](../src/format.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
-| G-04 | Partial | Backup boot recovery | No general primary reconstruction from an alternate boot sector or policy for competing valid copies. | [volume.hpp](../src/volume.hpp) |
+| G-04 | Partial | Backup boot recovery | Only one unambiguously invalid field can be restored. Missing sectors, old alternate locations and differing valid copies remain unresolved. | [volume.hpp](../src/volume.hpp) |
 | G-05 | Tested | Sector choices | Format and reopen 512, 1024, 2048 and 4096-byte sectors. Exercise repair across all four sizes. | [historical.hpp](../tests/historical.hpp), [mirror.hpp](../tests/mirror.hpp) |
 | G-06 | Tested | Cluster variants | Cross-check 13 sector and cluster combinations with NTFS-3G, covering supported clusters from 512 through 65536 bytes. | [native-clusters.cpp](../tests/native-clusters.cpp), [native-clusters.sh](../tests/native-clusters.sh) |
 | G-07 | Partial | Larger clusters | The driver stops at 64 KB clusters. Larger modern Windows allocation units and their large-volume addressing remain unsupported. | [volume.hpp](../src/volume.hpp) |
@@ -61,6 +61,7 @@ Use the Microsoft overview sections on size and file names and the volume struct
 | G-11 | Tested | $Volume and $VOLUME_NAME | Validate UTF-16 label size through 128 units and preserve native serial identity on label changes. | [format.hpp](../src/format.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
 | G-12 | Tested | $VOLUME_INFORMATION | Read major and minor revisions, preserve recognised state bits and refuse unsupported states before editing. | [volume.hpp](../src/volume.hpp), [historical.hpp](../tests/historical.hpp) |
 | G-13 | Partial | Booting Windows | The signed EFI payload and distribution kernel test exercises the provider read path. Native Windows system-disk boot and recovery remain unqualified. | [uefi.sh](../tests/uefi.sh) |
+| G-14 | Tested | Primary boot repair | Revalidate a matching end-of-volume copy, $Boot mapping, MFT, mirror, journal and allocation. Test seven fields and two interrupted recoveries on all three versions and four sector sizes. | [boot-recovery.hpp](../tests/boot-recovery.hpp), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
 
 ## Metadata files and FILE record layout
 
@@ -146,7 +147,7 @@ Use [FILE_OBJECTID_BUFFER](https://learn.microsoft.com/en-us/windows/win32/api/w
 | O-04 | Tested | Extended tracking information | Change just the extended field. The independent implementation reads it back with 60 other keys in a multi-page index. | [object-fixture.c](../tests/object-fixture.c), [object-exchange.cpp](../tests/object-exchange.cpp) |
 | O-05 | Tested | Identity lifecycle | Keep the identity across rename and non-final unlink. Retire it on last unlink, including files with extension records. | [objects.hpp](../tests/objects.hpp), [expansion.hpp](../src/expansion.hpp) |
 | O-06 | Tested | Stale sequence rejection | Check both directions against live attributes. Reject a stale FILE reference on lookup, deletion and volume check with no writes. | [objects.hpp](../tests/objects.hpp), [object_id.hpp](../src/object_id.hpp) |
-| O-07 | Tested | Current Windows object exchange | Use a Windows-created ID, verify it through a renamed alias and require Windows to retrieve the new 64-byte provider buffer on return. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
+| O-07 | Native | Current Windows object exchange | Use a Windows-created ID, verify it through a renamed alias and require Windows to retrieve the new 64-byte provider buffer on return. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
 | O-08 | Partial | Create or get and tracking service | Caller-supplied IDs work. Autonomous creation, cross-volume tracking, reconciliation after partial index writes and distributed tracking remain open. | [object_id.hpp](../src/object_id.hpp) |
 | O-09 | Native | $REPARSE_POINT and $Extend/$Reparse | Exchange relative file links and junctions. Keep the native tag and index consistent with the file reference. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
 | O-10 | Tested | Link path encoding | Compare substitute and display names with different offsets, Unicode surrogate pairs and drive-qualified targets. | [reparse.cpp](../tests/reparse.cpp), [reparse-fixture.c](../tests/reparse-fixture.c) |

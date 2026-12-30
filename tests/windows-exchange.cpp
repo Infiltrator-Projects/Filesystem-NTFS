@@ -8,6 +8,7 @@
 #include "replay.hpp"
 #include "native_metadata.hpp"
 #include "mirror.hpp"
+#include "boot-recovery.hpp"
 // Build a controlled FILE_NAME namespace pair inside a dedicated
 // directory on the returned Windows volume. Start from ordinary hard
 // links and change the name types in both FILE and resident $I30.
@@ -109,6 +110,7 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     REQUIRE(!std::memcmp(log,"RSTR",4));
     OK(c->unmount(v));
     mirror_repair(driver,disk,version);
+    boot_repair(driver,disk,version);
     auto header=[&](u32 slot){return disk.image.data()+mft+1024*slot;};
     auto check_header=[&](u32 slot,u32 off){
         auto r=header(slot);REQUIRE(!std::memcmp(r,"FILE",4)&&r[4]==off&&!r[5]);

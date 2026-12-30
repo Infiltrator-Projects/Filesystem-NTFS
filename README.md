@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.75
+## C++20 Common V2 provider 1.0.76
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -100,6 +100,12 @@ METADATA get_acl and set_acl exchange a complete self-relative Windows security 
 
 On NTFS 3.x, both read-only and writable mounts inspect the first 8 KiB of the native log. A writable mount also checks the critical mirror. If the volume dirty flag is clear but the log still requires recovery, an ordinary reader (including Boot) receives IFS_FS_BUSY. No uncommitted FILE contents are exposed. The host must complete recovery using an exclusive, durable writable mount before retrying a read-only mount. A clean LFS 2.0 checkpoint additionally requires a protected, complete primary client record and inspection of both sixteen-page tail banks. The 2.0 tests place a Windows restart payload in a controlled layout. Recovery on an original Windows 2.0 log remains unqualified. The first edit or relocation plan checks hibernation state, log state and cluster ownership before writing. A blank-log volume must have an entirely blank journal, including its tail. For a Windows checkpoint both 4 KiB protected restart pages must agree on the clean NTFS client, LSN, version, size and layout. Offline edits preserve the log contents and the volume flags. An inconsistent checkpoint blocks write access. A supported active checkpoint allows explicit recovery only. A dirty mount runs the full recovery audit immediately. The driver loads the native uppercase table at first lookup and defers unused trailing MFT slots until reuse. New or extended file data is staged before its FILE reference changes. A fixed-length write inside initialised external data uses the audited mapping directly. The record update sequence advances with each rewrite. Neither writes nor cross-directory renames are atomic transactions.
 
+### Repairing the primary boot sector
+
+An explicitly selected exclusive partition can enter maintenance when its primary boot sector retains the NTFS identifier but fails geometry validation. The last logical sector must contain a valid copy describing precisely this partition. Both copies must agree byte-for-byte outside one of seven fields. Those fields are sector size, sectors per cluster, volume sector count, MFT and mirror cluster addresses, FILE size and the terminal signature. Boot code, serial and partition offsets must match. A valid primary always takes the usual path.
+
+The driver checks the $Boot mapping at cluster zero, the actual MFT and mirror locations, all allocation claims, applicable object IDs and a clean native journal. It permits no ordinary access during repair. An explicit repair repeats the proof from a fresh mount, compares both sectors and live maps, writes the primary sector, flushes, rereads it and rechecks the filesystem. Probe and read-only mounts still use the original primary. Images with conflicting copies, unavailable sectors or other unresolved damage need independent recovery.
+
 ### Repairing the MFT mirror
 
 On NTFS 1.2, 3.0 and 3.1 an exclusive mount can offer explicit repair of a damaged backup FILE record in `$MFTMirr`. The primary file table must be readable and valid. Its allocation must agree with the volume bitmap, the backup location must agree with the boot record, and the log must be clean. The driver accepts a failed update sequence only when the first 510 bytes still match the protected primary. Later 512-byte portions must match apart from their trailers or be entirely zero or entirely 0xff. It refuses a damaged primary, contradictory surviving contents, a valid but different backup, a pending transaction or an independent dirty flag.
@@ -162,7 +168,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.75-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.76-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
