@@ -142,6 +142,10 @@
         }));
         Buffer pages;u32 blocks;
         TRY(index(b,keys,pages,blocks,parent==5));
+        // The directory index carries the native inheritance flags.
+        auto old_index=logical_attr(parent,rootkey,"$I30");
+        if(!old_index)return corrupt;
+        w16(attr(b.r,rootkey,"$I30").p+12,r16(old_index.p+12));
         if(blocks){
             const u32 at=take(t.map.p,pages.size/g.C);if(!at)return full;
             TRY(index_extents(b,at,blocks));
@@ -323,10 +327,8 @@
             inherit_efs=parent_flags&encrypted;
             if(inherit_efs){
                 if(ch.to||(parent_flags&0xe00))return unsupported;
-                if(ch.offset==file){
-                    if(h.structure_bytes<IFS_FS_HOST_V2_CREDENTIAL_BYTES||!h.credential)return denied;
-                    if(!EfsCipher::available())return unsupported;
-                }
+                if(h.structure_bytes<IFS_FS_HOST_V2_CREDENTIAL_BYTES||!h.credential)return denied;
+                if(!EfsCipher::available())return unsupported;
             }
             // NTFS reserves file numbers 0..23. 24..26 are $Extend files.
             for(i=27;i<count&&active(i);i++){}
@@ -419,7 +421,7 @@
             // Bind the fresh wrapped key to the new FILE sequence before
             // creating any name. There is no intermediate plain file.
             Buffer envelope;
-            if(inherit_efs&&!directory){
+            if(inherit_efs){
                 EfsCipher temporary;
                 TRY(efs_key(i,true,temporary,&envelope,reference(b.r)));
             }
@@ -431,11 +433,12 @@
             TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,0));
             if(directory){
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
+                if(inherit_efs)w16(attr(b.r,rootkey,"$I30").p+12,encrypted);
             }else if(inherit_efs){
                 TRY(b.remote(stream,0,g.C,nullptr,0));
                 w16(attr(b.r,stream).p+12,encrypted);
-                TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
             }else TRY(b.local(stream,nullptr,0));
+            if(inherit_efs)TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
             if(ch.to)TRY(new_link(t,b,ch.to,directory));
             mark(t.mft_bits.p,i,true);
         }else if(ch.op==Edit::rename||link||ch.op==Edit::unlink){

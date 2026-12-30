@@ -64,7 +64,7 @@ TEST_API int exercise(u8*image,u32 size,u8*answer,u32 length,int create){
         u32 bytes=0;CHECK(m->get_xattr(v,"/efs-native","system.ntfs_efsinfo",answer,length,&bytes));
         CHECK(c->unmount(v));return int(bytes);
     }
-    const auto path=create==1?"/efs-new":create==2?"/efs-folder/nested/inherited":"/efs-policy/inherited";
+    const auto path=create==1?"/efs-new":create==4?"/efs-folder/nested/inherited":"/efs-policy/inherited";
     IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
     if(create==2){
         CHECK(m->get(v,"/efs-folder",&meta));
@@ -74,6 +74,10 @@ TEST_API int exercise(u8*image,u32 size,u8*answer,u32 length,int create){
         CHECK(c->create(v,"/efs-policy",IFS_FS_ENTRY_DIRECTORY));
         CHECK(m->get(v,"/efs-policy",&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
         CHECK(m->set(v,"/efs-policy",&meta));
+    }
+    if(create==2||create==3){
+        if(!*f.scope)return -105;
+        CHECK(c->unmount(v));return 0;
     }
     CHECK(c->create(v,path,IFS_FS_ENTRY_FILE));
     if(create!=1){

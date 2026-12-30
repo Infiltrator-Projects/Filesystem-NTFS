@@ -48,7 +48,7 @@ try {
     [BitConverter]::GetBytes([uint32]32).CopyTo($plain,0)
     [BitConverter]::GetBytes([uint32]256).CopyTo($plain,4)
     [BitConverter]::GetBytes([uint32]0x6610).CopyTo($plain,8)
-    foreach ($mode in 1,2,3) {
+    foreach ($mode in 1,2,3,4,5) {
         $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
         try { $rng.GetBytes($plain,16,32) } finally { $rng.Dispose() }
         $encrypted = $rsa.Encrypt($plain,[Security.Cryptography.RSAEncryptionPadding]::Pkcs1)

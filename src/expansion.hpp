@@ -87,6 +87,10 @@
         Builder b(index_record.p,g.R,0,1);
         u32 blocks=0;
         TRY(index(b,keys,pages,blocks,keys.used>3));
+        // The directory index carries the native inheritance flags.
+        auto old_index=logical_attr(id,rootkey,"$I30");
+        if(!old_index)return corrupt;
+        w16(attr(b.r,rootkey,"$I30").p+12,r16(old_index.p+12));
         if(blocks){
             const u32 at=take(t.map.p,pages.size/g.C);if(!at)return full;
             TRY(index_extents(b,at,blocks));

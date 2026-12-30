@@ -86,9 +86,13 @@ foreach ($kind in $kinds) {
             Write-Output 'Windows EFS verified a fresh certificate-wrapped provider file and native append'
             foreach ($folder in "$drive\efs-folder\nested","$drive\efs-policy") {
                 $child = "$folder\inherited"
-                if (!([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::Encrypted) -or
-                    !([IO.File]::GetAttributes($child) -band [IO.FileAttributes]::Encrypted) -or
-                    [IO.File]::ReadAllText($child) -cne $expected) { throw 'Inherited EFS content mismatch' }
+                $fa = [IO.File]::GetAttributes($folder)
+                $ca = [IO.File]::GetAttributes($child)
+                Write-Output "Checking $folder ($fa) and child ($ca)"
+                if (!($fa -band [IO.FileAttributes]::Encrypted)) { throw "Folder policy missing on $folder" }
+                if (!($ca -band [IO.FileAttributes]::Encrypted)) { throw "Missing encrypted flag on $child" }
+                $actual = [IO.File]::ReadAllText($child)
+                if ($actual -cne $expected) { throw "EFS content mismatch on $child ($($actual.Length) characters)" }
                 [IO.File]::AppendAllText($child,'-Windows')
                 if ([IO.File]::ReadAllText($child) -cne ($expected+'-Windows')) { throw 'Inherited append failed' }
                 [IO.File]::WriteAllText("$folder\windows-child",'native')

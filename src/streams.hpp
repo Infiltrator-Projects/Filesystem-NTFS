@@ -132,8 +132,13 @@
         if(policy){
             // A directory policy affects future children only. Do not
             // reinterpret an encrypted value or convert existing streams.
-            if(n.type!=dir||(n.attrs&0xe01)||logical_attr(n.id,utility,"$EFS"))return unsupported;
-            TRY(logical_visit(n.id,[](Attr a){return a.type()==stream?unsupported:ok;}));
+            if(n.type!=dir||(n.attrs&0xe01))return unsupported;
+            auto idx=logical_attr(n.id,rootkey,"$I30");
+            if(!idx||idx.remote()||r16(idx.p+12)!=(n.attrs&encrypted))return unsupported;
+            if(bool(logical_attr(n.id,utility,"$EFS"))!=bool(n.attrs&encrypted))return corrupt;
+            TRY(logical_visit(n.id,[](Attr a){
+                return a.type()==stream||(a.type()>=utility&&!a.named("$EFS"))?unsupported:ok;
+            }));
         }else if(n.attrs&encrypted)return denied;
         if(listed(n.id))return unsupported;
         if(!m.mask||(m.mask&~(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
@@ -156,10 +161,16 @@
         TRY(prepare_writer());
         EditSet t;TRY(t.prepare(*this,links+1));TRY(t.add(*this,n.id));
         Builder b(t.record(0),g.R,n.id,r16(p+16),r16(p+22),links);
+        Buffer envelope;
+        if(policy){
+            EfsCipher temporary;
+            TRY(efs_key(n.id,flags&encrypted,temporary,&envelope));
+        }
         // Compression belongs to the file and applies to all its DATA
         // streams. Sparseness can belong to one stream independently.
         const Change preserve{Edit::write,nullptr,nullptr,0,nullptr,0};
         TRY(visit(p,g.R,[&](Attr a){
+            if(policy&&a.type()==utility&&a.named("$EFS"))return retire(a,t.retired.p);
             if(a.type()!=stream||!(delta&0xa00))return b.copy(a);
             const bool primary=!a.p[9];
             int encoding=(flags&0x800)?1:((flags&0x200)&&primary)?0x8000:0;
@@ -170,6 +181,10 @@
             const u32 tail=r32(p+24)-8-((a.p-p)+r32(a.p+4));
             return payload(t,b,a,a.size(),preserve,name,tail,encoding);
         }));
+        if(policy){
+            w16(attr(b.r,rootkey,"$I30").p+12,flags&encrypted);
+            if(flags&encrypted)TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
+        }
         auto si=attr(b.r,standard).value();
         w32(si+32,flags);if(policy)w64(si+16,stamp(h));
         for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(si+8*i,epoch+*values[i]/100);
