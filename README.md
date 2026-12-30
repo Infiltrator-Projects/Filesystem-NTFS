@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.72
+## C++20 Common V2 provider 1.0.73
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -45,13 +45,19 @@ The format selector is a Common V2 request parameter. On disk the driver writes 
 | 30 | NTFS 3.0 | 42 | Shared security and extended metadata without the later uppercase information stream |
 | 12 | NTFS 1.2 | 42 | Individual descriptors, the original attribute definitions, unused quota file in slot 9 and user records from slot 16 |
 
-The 1.2 formatter omits the shared security data and extended directory. Its attribute table follows the [NT example](https://flatcap.github.io/linux-ntfs/ntfs/files/attrdef.html), including the old volume-version and symbolic-link types. The driver reads compatible NTFS 1.2 and 3.0 volumes and can edit clean volumes with uniform short FILE headers, 1–4 KiB records, a complete uppercase table, a supported log, a nonresident MFT bitmap and a consistent mirror. An ordinary edit preserves the volume version. Mixed headers prevent write access. Recovery of interrupted relocation requires an exclusive host, an empty native log and a unique, byte-matched live copy for each surplus allocation. A dirty bit alone is insufficient. Earlier active log transactions require native recovery.
+The 1.2 formatter omits the shared security data and extended directory. Its attribute table follows the [NT example](https://flatcap.github.io/linux-ntfs/ntfs/files/attrdef.html), including the old volume-version and symbolic-link types. The driver reads compatible NTFS 1.2 and 3.0 volumes and can edit clean volumes with uniform short FILE headers, 1–4 KiB records, a complete uppercase table, a supported log, a nonresident MFT bitmap and a consistent mirror. An ordinary edit preserves the volume version. The mixed-layout qualification below covers volumes that Windows has changed since formatting. Recovery of interrupted relocation requires an exclusive host, an empty native log and a unique, byte-matched live copy for each surplus allocation. A dirty bit alone is insufficient. Earlier active log transactions require native recovery.
 
 For these versions, the update sequence array starts at byte 42. The driver obtains the FILE number from the physical record slot. It restores sector tails before using the decoded slot and regenerates every fixup from the sector contents before writing. Newly allocated records use the mounted layout, including extension records and records created by MFT growth. NTFS 1.2 creates a 48-byte STANDARD_INFORMATION value and a per-file SECURITY_DESCRIPTOR, without using a shared security ID. Creation of reparse points, EFS and sparse-file attributes is disabled on this version.
 
 The tests start with both controlled short-header conversions of 3.1 images and independently formatted 1.2 and 3.0 volumes. The converted images deliberately retain later system files. The new layouts exercise all four logical sector sizes from 512 to 4096 bytes, links, resident and nonresident data, ACLs, directory index growth, MFT expansion, slot reuse, torn records, inconsistent mirrors, unreadable logs and interruptions on both sides of a relocation. At 512 and 4096 bytes a separate exchange passes both origins to NTFS-3G, changes one link with ntfscp, reopens and edits it through the driver, then rechecks the volume version, mirror and file contents.
 
-The Windows job mounts disposable 128 MiB images formatted as 1.2 and 3.0, checks named streams and hard links, edits them and runs CHKDSK. The return test reports the volume version after the Windows mount. This measures interoperability with the current Windows runner. Original NT 4.0 and Windows 2000 formatter output, uppercase tables and operating-system qualification remain outstanding.
+### Files retained across a Windows upgrade
+
+In the [Windows Server 2025 exchange](https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions/runs/52742038937) at revision a365f2395f04, Windows build 26100 upgraded the 128 MiB NTFS 1.2 image to 3.1 and retained the 3.0 version on the other image. Both used 512-byte sectors, 4096-byte clusters and 1024-byte records. Windows preserved the original short FILE headers and added long ones on both volumes.
+
+The writer preserves each existing record layout and writes new records with the longer header. It requires the original short MFT and volume headers, modern security and extension catalogues, correct physical record numbers and a matching clean restart pair. A mixture with an empty or active log is refused. Existing files in slots 16 to 23 must have a valid name and directory reference. Fresh allocations start at 27 and leave the system catalogues untouched. Active LFS replay on mixed layouts remains unsupported.
+
+The release test edits hard links and named streams with Windows, checks both volumes with CHKDSK and reopens them with both builds. It tests incorrect file numbers and missing checkpoints before any edit. The driver changes data and names, adds files and a hard link, grows the MFT and reopens each image. Windows then checks the returned edits, appends through the new link and repeats CHKDSK. This measures interoperability with the current Windows runner. Original NT 4.0 and Windows 2000 formatter output, uppercase tables and operating-system qualification remain outstanding.
 
 ### NTFS 3.1
 
@@ -140,7 +146,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.72-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.73-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

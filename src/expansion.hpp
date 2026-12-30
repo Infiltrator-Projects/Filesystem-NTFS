@@ -78,7 +78,7 @@
     // Replace only the directory's $I30 triplet. Preserve every
     // alternate data stream, EA and utility attribute in list order.
     int parent_list(EditSet&t,u32 id,Keys&keys){
-        if(id<first_user||t.has(id))return unsupported;
+        if(!user_record(id)||t.has(id))return unsupported;
         u32 count=0;
         TRY(physical_visit(id,[&](Attr){++count;return ok;}));
         TRY(t.reserve_parent(*this,count+5));
@@ -183,7 +183,7 @@
             TRY(logical_visit(id,[&](Attr a){return retire(a,t.retired.p);}));
             TRY(retire(attr(rec(id),attrlist),t.retired.p));
             TRY(parent_edit(t,parent,id,nullptr));
-            for(u32 j=first_user;j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
+            for(u32 j=scan_start();j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
                 TRY(t.add(*this,j));const u16 seq=r16(rec(j)+16);
                 build_record(t.record(t.n-1),j,seq==65535?1:seq+1,0,0);
                 mark(t.mft_bits.p,j,false);

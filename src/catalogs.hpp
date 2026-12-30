@@ -143,7 +143,7 @@
     int attach_link(const Node&n,const u8*data,u32 bytes){
         if(nt4)return unsupported;
         if(logical_attr(n.id,ea_info)||logical_attr(n.id,ea_data))return unsupported;
-        if(n.id<27||n.attrs&0x4401||listed(n.id)||r16(rec(n.id)+18)!=1)return denied;
+        if(!user_record(n.id)||n.attrs&0x4401||listed(n.id)||r16(rec(n.id)+18)!=1)return denied;
         const bool directory=n.type==dir;
         if(!directory&&(n.type!=file||n.size))return invalid;
         Buffer name;TRY(name.alloc(h,24577));u32 size=0;

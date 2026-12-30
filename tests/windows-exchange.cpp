@@ -86,6 +86,79 @@ static void paired_names(Driver&d,Disk&disk){
     }
     std::puts("NTFS Win32 and DOS name pair, removal and rename through both aliases, retained hard link PASS");
 }
+// The Windows runner has written new long FILE records beside older
+// records retained from 1.2 or 3.0. Exercise the two header layouts on
+// a single mount, then return that exact partition for another CHKDSK.
+static void migrated(Driver&driver,Disk&disk,const char*output){
+    auto c=driver.c;auto h=disk.host();auto ro=disk.host(true);
+    auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_STREAMS);
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    OK(c->mount(&ro,&v,&info));const auto version=info.variant;
+    REQUIRE(version==1||version==30);
+    const auto first=version==1?16u:27u;
+    IfsFsExtentV2 ext[128]{};u32 n=0;
+    OK(driver.df->map(v,"/$MFT",0,ext,128,&n));
+    REQUIRE(n&&ext[0].logical_offset==0&&ext[0].length>=40*1024&&disk.image[64]==246);
+    const u64 mft=ext[0].physical_offset,initial_extent=ext[0].length;
+    REQUIRE(mft<disk.image.size()&&initial_extent<=disk.image.size()-mft);
+    OK(driver.df->map(v,"/$LogFile",0,ext,128,&n));
+    REQUIRE(n&&ext[0].logical_offset==0&&ext[0].length>=8192);
+    auto log=disk.image.data()+ext[0].physical_offset;
+    REQUIRE(!std::memcmp(log,"RSTR",4));
+    OK(c->unmount(v));
+    auto header=[&](u32 slot){return disk.image.data()+mft+1024*slot;};
+    auto check_header=[&](u32 slot,u32 off){
+        auto r=header(slot);REQUIRE(!std::memcmp(r,"FILE",4)&&r[4]==off&&!r[5]);
+        for(u32 j=1;j<=2;j++)REQUIRE(!std::memcmp(r+off,r+j*512-2,2));
+        if(off==48){u32 id=0;std::memcpy(&id,r+44,4);REQUIRE(id==slot);}
+    };
+    u32 modern=27;
+    while(modern<40&&(header(modern)[4]!=48||!(header(modern)[22]&1)))++modern;
+    REQUIRE(modern<40);
+    check_header(first,42);check_header(first+1,42);check_header(modern,48);
+    const auto before=disk.io.writes;
+    // A mismatched physical file number or an erased restart pair
+    // must never confer write access to a mixture of FILE layouts.
+    header(modern)[44]^=1;
+    REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+    header(modern)[44]^=1;
+    std::vector<u8> restart(log,log+8192);std::memset(log,255,8192);
+    REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+    std::memcpy(log,restart.data(),8192);
+    OK(c->mount(&h,&v,&info));
+    REQUIRE(c->write(v,"/$Extend/$Quota",0,"x",1)!=0&&before==disk.io.writes);
+    OK(c->write(v,"/alias",0,"edited",6));
+    OK(c->write(v,"/lab/proof.bin",0,"checked!",8));
+    OK(a->write(v,"/lab/proof.bin","test",0,"mixed",5,&n));REQUIRE(n==5);
+    OK(c->create(v,"/lab/new",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/lab/new",0,"joined",6));OK(m->hardlink(v,"/lab/new","/new-link"));
+    OK(c->rename(v,"/alias","/renamed"));OK(driver.v->set_label(v,"UPGRADED"));
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    for(unsigned j=0;j<55;j++){
+        char name[36];std::snprintf(name,sizeof name,"/lab/f-%u",j);
+        OK(c->create(v,name,IFS_FS_ENTRY_FILE));
+    }
+    OK(c->write(v,"/lab/f-54",0,"grown",5));OK(c->unmount(v));
+    for(u32 slot:{0u,3u,5u,first,first+1,first+2})check_header(slot,42);
+    check_header(modern,48);
+    OK(c->mount(&ro,&v,&info));REQUIRE(info.variant==version);
+    char data[16]{};
+    for(const char*path:{"/renamed","/lab/source"}){
+        OK(c->read(v,path,0,data,6));REQUIRE(!std::memcmp(data,"edited",6));
+    }
+    OK(c->read(v,"/lab/f-54",0,data,5));REQUIRE(!std::memcmp(data,"grown",5));
+    OK(c->read(v,"/new-link",0,data,6));REQUIRE(!std::memcmp(data,"joined",6));
+    OK(driver.df->map(v,"/new-link",0,ext,128,&n));REQUIRE(n==1&&ext[0].physical_offset>mft);
+    const auto fresh=(ext[0].physical_offset-mft)/1024;
+    REQUIRE(fresh>=27&&fresh<initial_extent/1024);check_header(fresh,48);
+    OK(a->read(v,"/lab/proof.bin","test",0,data,sizeof data,&n));
+    REQUIRE(n==5&&!std::memcmp(data,"mixed",5));
+    u64 issues=1;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    auto file=std::fopen(output,"wbx");REQUIRE(file);
+    REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),file)==disk.image.size()&&!std::fclose(file));
+    std::printf("Windows variant %u mixed FILE preservation, links, named data, growth and cold remount PASS\n",version);
+}
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
@@ -117,18 +190,22 @@ int main(int argc,char**argv){
                 std::fgetc(f)==EOF&&!std::ferror(f)&&!std::fclose(f));
     }
     auto ro=disk.host(true);OK(c->mount(&ro,&v,&info));
-    bool returned=!std::strcmp(argv[2],"returned");
+    const bool mixed=!std::strcmp(argv[2],"migrated");
+    bool returned=mixed||!std::strcmp(argv[2],"returned");
     const char*main=returned?"windows!":"provider";
     char buf[16]{};
     OK(c->read(v,path,0,buf,8));REQUIRE(!std::memcmp(buf,main,8));
     OK(a->read(v,path,"test",0,buf,sizeof buf,&count));
     REQUIRE(count==5&&!std::memcmp(buf,returned?"reply":"named",5));
     IfsFsExtentV2 ext[128]{};u32 used=0;
-    if(returned&&argc==4){
+    if(returned&&(mixed||argc==4)){
         OK(c->read(v,"/alias",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
         OK(c->read(v,"/lab/source",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
         u64 issues=0;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);
         std::printf("Returned %s has NTFS variant %u after Windows mount and edit PASS\n",argv[3],info.variant);
+    }
+    if(mixed){
+        REQUIRE(argc==5);OK(c->unmount(v));migrated(driver,disk,argv[4]);return 0;
     }
     if(returned&&argc>=5)OK(driver.df->map(v,"/$LogFile",0,ext,128,&used));
     OK(c->unmount(v));REQUIRE(!disk.allocated);

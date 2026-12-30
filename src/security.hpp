@@ -144,7 +144,7 @@
     int change_security(u32 id,const u8*value,u32 bytes){
         inherited[0]={};inherited[1]={};
         if(!valid_descriptor(value,bytes))return invalid;
-        if(id<first_user&&id!=5)return denied;
+        if(!user_record(id)&&id!=5)return denied;
         TRY(prepare_writer());
         auto old=rec(id);Attr info=attr(old,standard);
         if(!info||info.remote()||info.size()<48)return corrupt;

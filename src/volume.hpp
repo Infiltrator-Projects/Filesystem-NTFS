@@ -19,10 +19,32 @@ struct Volume : Session {
     }
     struct Geometry {u32 sector=0,C=0,R=0;u64 clusters=0,mft=0,mirror=0,bytes=0;};
     Geometry g{};
-    bool short_files=false,nt4=false;
+    bool short_files=false,nt4=false,mixed_files=false;
     u32 first_user=27;
+    // Windows can upgrade the volume without rewriting existing FILEs.
+    // Keep each allocated record's own layout. Fresh records on a mixed
+    // volume use the longer header that Windows now writes.
+    bool short_record(u32 slot)const{
+        return mixed_files?(active(slot)&&r16(rec(slot)+4)==42):short_files;
+    }
+    // NT 4 files in slots 16..23 survive conversion. Keep the modern
+    // allocation floor and never offer these slots for reuse. Records
+    // 24..26 remain protected even when an older user record is editable.
+    u32 scan_start()const{return mixed_files?16:first_user;}
+    bool user_record(u32 slot)const{
+        if(slot>=count)return false;
+        if(slot>=first_user)return true;
+        if(!mixed_files||slot<16||slot>=24||!active(slot)||!short_record(slot))return false;
+        const auto p=rec(slot);
+        if((r16(p+22)&~3u)||!r16(p+18)||r64(p+32))return false;
+        const auto name=logical_attr(slot,filename);
+        if(!valid_name(name))return false;
+        const auto key=r64(name.value()),parent=key&u64(0xffffffffffff);
+        if(parent!=5&&(parent<16||(parent>=24&&parent<27)))return false;
+        return parent!=slot&&active(parent)&&reference(rec(parent))==key&&(r16(rec(parent)+22)&2);
+    }
     Builder build_record(u8*p,u32 slot,u16 sequence,u16 flags=1,u16 links=1)const{
-        return Builder(p,g.R,slot,sequence,flags,links,short_files);
+        return Builder(p,g.R,slot,sequence,flags,links,short_record(slot));
     }
     Buffer records,used,bitmap;
     mutable Buffer uppercase;
@@ -247,14 +269,29 @@ struct Volume : Session {
         // partially converted volumes that still have the new catalogue.
         first_user=nt4&&!attr(rec(9),stream,"$SDS")?16:27;
         if(!readonly(h)){
-            if(short_files&&g.R<1024)return unsupported;
+            bool earlier=false,later=false;
             for(u32 i=0;i<loaded;i++)if(active(i)){
-                if(r16(rec(i)+4)!=(short_files?42:48))return unsupported;
+                const u16 header=r16(rec(i)+4);
+                if(header==42)earlier=true;
+                else if(header==48)later=true;
+                else return unsupported;
                 if(nt4){
                     auto si=attr(rec(i),standard);
                     if(si&&(si.remote()||si.size()!=48||(r32(si.value()+32)&0x4600)))return unsupported;
                 }
             }
+            if(earlier&&g.R<1024)return unsupported;
+            mixed_files=earlier&&later;
+            if(mixed_files){
+                // Only the upgrade layout corroborated by the original
+                // system files, modern catalogues and a clean checkpoint.
+                if(nt4||r16(rec(0)+4)!=42||r16(rec(3)+4)!=42||
+                   !attr(rec(9),stream,"$SDS")||!(r16(rec(11)+22)&2))return unsupported;
+                for(u32 i=0;i<loaded;i++)if(active(i)){
+                    if(r32(rec(i)+44)!=i)return corrupt;
+                    if(i>=16&&i<24&&!user_record(i))return unsupported;
+                }
+            }else if(earlier!=short_files)return unsupported;
         }
         const u16 flags=r16(v.value()+10);
         // Preserve bit 7 on volumes returned by Windows. The writer

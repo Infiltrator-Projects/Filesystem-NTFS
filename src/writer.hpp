@@ -1,5 +1,5 @@
     int save(u32 i,u8*record){
-        if(i>=count||r16(record+4)!=(short_files?42:48))return corrupt;
+        if(i>=count||r16(record+4)!=(short_record(i)?42:48))return corrupt;
         Buffer disk;TRY(disk.alloc(h,g.R,false));memcpy(disk.p,record,g.R);
         // Use the preceding update sequence even if this record was rebuilt.
         const u32 before=r16(rec(i)+4);
@@ -101,7 +101,7 @@
         failed=false;recount();return t.repacked_parent?rebind():ok;
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement){
-        if(parent!=5&&parent<first_user)return denied;
+        if(parent!=5&&!user_record(parent))return denied;
         if(logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
@@ -129,7 +129,7 @@
         }
         auto old=rec(parent);
         bool split=listed(parent);
-        if(!split&&parent>=first_user)TRY(visit(old,g.R,[&](Attr a){
+        if(!split&&user_record(parent))TRY(visit(old,g.R,[&](Attr a){
             if(a.type()==stream)split=true;
             return ok;
         }));
@@ -382,7 +382,7 @@
             TRY(load_through(i+1));
         }else{
             if(status)return status;
-            if(i<first_user||!r16(rec(i)+18)||r64(rec(i)+32))return unsupported;
+            if(!user_record(i)||!r16(rec(i)+18)||r64(rec(i)+32))return unsupported;
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
             if(r32(si.value()+32)&1)return unsupported;
@@ -719,7 +719,7 @@
         const u32 new_count=min(ceiling,align(count+64,64));
         const u64 bytes=u64(new_count)*g.R,mask=max(used.size,ceildiv(new_count,8));
         Volume next(h);next.g=g;next.count=next.loaded=new_count;
-        next.short_files=short_files;next.nt4=nt4;next.first_user=first_user;
+        next.short_files=short_files;next.mixed_files=mixed_files;next.nt4=nt4;next.first_user=first_user;
         Buffer map;TRY(map.alloc(h,bitmap.size,false));memcpy(map.p,bitmap.p,map.size);
         TRY(next.records.alloc(h,bytes));TRY(next.used.alloc(h,mask));
         memcpy(next.records.p,records.p,records.size);memcpy(next.used.p,used.p,used.size);

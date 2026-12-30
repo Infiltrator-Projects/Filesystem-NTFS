@@ -44,7 +44,7 @@
         *got=size;return ok;
     }
     int stream_edit(const Node&n,const char*name,u64 off,const void*data,u32 count,bool remove){
-        if(n.id<first_user||n.attrs&0x401||r64(rec(n.id)+32))return denied;
+        if(!user_record(n.id)||n.attrs&0x401||r64(rec(n.id)+32))return denied;
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
@@ -126,7 +126,7 @@
         return ok;
     }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id<first_user||(n.attrs&0x400))return denied;
+        if(!user_record(n.id)||(n.attrs&0x400))return denied;
         if(nt4&&(m.mask&IFS_FS_METADATA_ATTRIBUTES)&&((m.attributes^n.attrs)&0x6600))return unsupported;
         const bool policy=m.mask==IFS_FS_METADATA_ATTRIBUTES&&(m.attributes^n.attrs)==encrypted;
         if(policy&&n.type==file)return edit_efs(n.id,{Edit::write,nullptr},true,m.attributes&encrypted);

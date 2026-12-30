@@ -93,7 +93,7 @@
         // Only an exclusive, durable host may plan and apply recovery.
         // Check both restart pages before returning this status.
         if(readonly(h))return busy;
-        if(short_files)return unsupported;
+        if(short_files||mixed_files)return unsupported;
         // Only the specific mixed restart pair proved by prepare_log
         // can be resumed. Never elect a winner by LSN alone.
         if(r16(r+4096+14)!=2&&!same(r,r+4096,224))return unsupported;
@@ -114,7 +114,7 @@
                 if(dirty&&!log_active)return unsupported;
                 return checkpoint_log(log);
             }
-            if(!i&&(r16(attr(rec(3),volinfo).value()+10)&0x80))return unsupported;
+            if(!i&&(mixed_files||(r16(attr(rec(3),volinfo).value()+10)&0x80)))return unsupported;
             // SSE2 is baseline amd64. Unaligned loads are confined to
             // complete vectors. All remaining bytes are checked separately.
             using Pair=u64 __attribute__((vector_size(16)));
@@ -165,7 +165,7 @@
                        !logical_attr(base,utility,"$EFS"))return corrupt;
                 }
                 if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
-                const bool can_move=i>=first_user&&(!r64(rec(i)+32)||u32(r64(rec(i)+32))>=first_user)&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
+                const bool can_move=user_record(i)&&(!r64(rec(i)+32)||user_record(u32(r64(rec(i)+32))))&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
                 return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
@@ -221,7 +221,7 @@
         // Before the FILE switch a materialised value still has its only
         // live copy in the MFT. The staged cluster must match all its
         // bytes including zero-filled slack. Consume each such value once.
-        for(u32 i=first_user;left&&i<count;i++)if(active(i)){
+        for(u32 i=scan_start();left&&i<count;i++)if(active(i)&&user_record(i)){
             TRY(visit(rec(i),g.R,[&](Attr a){
                 if(!left||a.type()!=stream||a.remote()||!a.size()||a.size()>g.C||r16(a.p+12))return ok;
                 memset(live.p,0,g.C);memcpy(live.p,a.value(),a.size());return consume();
@@ -327,17 +327,17 @@
         return ok;
     }
     int plan(const Node&target,u32 policy){
-        if(target.id!=5&&((target.type!=file&&target.type!=dir)||target.id<first_user))return unsupported;
+        if(target.id!=5&&((target.type!=file&&target.type!=dir)||!user_record(target.id)))return unsupported;
         if(g.clusters>UINT32_MAX)return unsupported;
         if(readonly(h))TRY(audit(false,false));
         else TRY(prepare_writer());
         auto file_id=[&](u32 i){const u64 ref=r64(rec(i)+32);return ref?u32(ref):i;};
         auto selected=[&](u32 i){
-            return active(i)&&file_id(i)>=first_user&&(target.id==5||target.id==file_id(i));
+            return active(i)&&user_record(file_id(i))&&(target.id==5||target.id==file_id(i));
         };
         auto movable=[](Attr a){return a.type()==stream||(a.type()==indexdata&&a.named("$I30"));};
         u32 slots=0;
-        for(u32 i=first_user;i<count;i++)if(selected(i)){
+        for(u32 i=scan_start();i<count;i++)if(selected(i)){
             TRY(visit(rec(i),g.R,[&](Attr a){if(movable(a)&&(a.size()||a.remote()))++slots;return ok;}));
         }
         if(!slots)return ok;
@@ -346,10 +346,10 @@
         Buffer preview,extents;TRY(preview.alloc(h,g.R));
         if(segments.p){
             TRY(extents.alloc(h,segments.size/4*sizeof(Move)));
-            for(u32 id=first_user;id<count;id++)if(selected(id)&&listed(id))
+            for(u32 id=scan_start();id<count;id++)if(selected(id)&&listed(id))
                 TRY(place_extents(id,policy,(Move*)extents.p));
         }
-        for(u32 i=first_user;i<count;i++)if(selected(i)){
+        for(u32 i=scan_start();i<count;i++)if(selected(i)){
             if(cancelled(h))return busy;
             const auto base=file_id(i);
             if(logical_attr(base,reparse)){

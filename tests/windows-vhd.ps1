@@ -47,9 +47,9 @@ New-Item -Path $work -ItemType Directory | Out-Null
 $bytes = 128MB
 [System.Environment]::OSVersion.VersionString
 $failed = $false
-$kinds = @('native','provider')
+$kinds = @('native','provider','early-30','early-12')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('mft-512','mft-full-512','mft-external-512','efs','early-30','early-12') }
+if (!$VerifyReturn) { $kinds += @('mft-512','mft-full-512','mft-external-512','efs') }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
@@ -112,7 +112,19 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($kind -in 'early-12','early-30') {
+        if ($VerifyReturn -and $kind -in 'early-12','early-30') {
+            if ([IO.File]::ReadAllText($path) -cne 'checked!' -or
+                [IO.File]::ReadAllText($stream) -cne 'mixed' -or
+                [IO.File]::ReadAllText($source) -cne 'edited' -or
+                [IO.File]::ReadAllText("$drive\renamed") -cne 'edited' -or
+                [IO.File]::ReadAllText("$drive\lab\f-54") -cne 'grown' -or
+                [IO.File]::ReadAllText("$drive\new-link") -cne 'joined' -or
+                [IO.File]::Exists($aliasPath)) { throw "Mixed FILE edits failed on $kind" }
+            [IO.File]::AppendAllText("$drive\new-link",'-native',$ascii)
+            if ([IO.File]::ReadAllText("$drive\lab\new") -cne 'joined-native') {
+                throw "New hard link lost on $kind"
+            }
+        } elseif ($kind -in 'early-12','early-30') {
             # The current Windows driver can change the NTFS version.
             # Check the files before and after writing and record the
             # on-disk version returned to the Linux verification job.
