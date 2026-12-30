@@ -12,7 +12,7 @@ struct Volume : Session {
     static constexpr u32 ntfs12=12,ntfs30=30,ntfs31=1;
     static bool format_version(u32 v){return v==ntfs12||v==ntfs30||v==ntfs31;}
     static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
-        IFS_FS_LAYOUT_BLOCKED_GROWTH,8*MiB,64*MiB,u64(1)<<48,0};
+        IFS_FS_LAYOUT_BLOCKED_GROWTH,8*MiB,64*MiB,u64(1)<<53,0};
     static bool fits(u64 bytes,u32 sector){
         return power(sector)&&sector>=512&&sector<=4096&&bytes%sector==0&&
                bytes>=defaults.minimum_bytes&&bytes<=defaults.maximum_bytes;
@@ -67,14 +67,17 @@ struct Volume : Session {
     static int decode_geometry(const Host&h,const u8*b,Geometry&out){
         if(!same(b+3,"NTFS    ",8))return missing;
         const u32 s=r16(b+11);
-        if(r16(b+510)!=0xaa55||!power(s)||s<512||s>4096||!power(b[13])||
+        // Large allocation units encode log2(sectors per cluster)
+        // as a negative byte. 0x80 retains its original literal value.
+        const u32 sectors_per=b[13]<=128?b[13]:b[13]>=244?(1u<<(256-b[13])):0;
+        if(r16(b+510)!=0xaa55||!power(s)||s<512||s>4096||!sectors_per||!power(sectors_per)||
            r16(b+14)||b[16]||r16(b+17)||r16(b+19)||r16(b+22)||r32(b+32))return corrupt;
         if(s!=h.logical_sector_bytes)return unsupported;
-        const u32 cluster=s*b[13];const u64 sectors=r64(b+40);
+        const u32 cluster=s*sectors_per;const u64 sectors=r64(b+40);
         const int exponent=int8_t(b[64]);
-        if(cluster>65536||exponent==0||exponent< -16||!sectors||sectors>h.volume_bytes/s)return corrupt;
+        if(cluster>2*MiB||exponent==0||exponent< -16||!sectors||sectors>h.volume_bytes/s)return corrupt;
         const u32 rs=exponent<0?1u<<(-exponent):cluster*exponent;
-        const u64 n=sectors/b[13],m=r64(b+48),mirror=r64(b+56);
+        const u64 n=sectors/sectors_per,m=r64(b+48),mirror=r64(b+56);
         if(!power(rs)||rs<512||rs>65536||!m||m>=n||!mirror||mirror>=n||mirror==m)return corrupt;
         out={s,cluster,rs,n,m,mirror,sectors*s};
         return ok;
@@ -520,6 +523,7 @@ struct Volume : Session {
 #include "index.hpp"
 #include "format.hpp"
 #include "writer.hpp"
+#include "resize.hpp"
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"

@@ -1,13 +1,13 @@
 # NTFS specification audit
 
-Reviewed 30 December 2026. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
+Reviewed 31 December 2026. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | Native | 20 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
-| Tested | 65 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Tested | 66 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
 | Partial | 35 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
-| Open | 12 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Open | 11 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
@@ -51,11 +51,11 @@ Use the Microsoft overview sections on size and file names and the volume struct
 | G-01 | Tested | Boot parameter block | Check OEM identifier, sector fields, power-of-two cluster geometry, volume size, record encoding and terminal signature. | [volume.hpp](../src/volume.hpp), [test_probe.c](../tests/test_probe.c) |
 | G-02 | Tested | MFT location and mirror | Bound the primary and mirror cluster addresses and derive FILE record spans before reading the tables. | [volume.hpp](../src/volume.hpp), [mirror.hpp](../tests/mirror.hpp) |
 | G-03 | Native | $Boot and alternate sector | Current Windows mounts the generated volume and checks the formatted layout. No native Windows installation is implied. | [format.hpp](../src/format.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
-| G-04 | Partial | Backup boot recovery | Only one unambiguously invalid field can be restored. Missing sectors, old alternate locations and differing valid copies remain unresolved. | [volume.hpp](../src/volume.hpp) |
+| G-04 | Partial | Backup boot recovery | Repair a lost zero-filled primary or secondary sector or one invalid geometry field, after validating the other boot sector and live metadata. Conflicting valid copies and older middle-of-volume locations remain unresolved. | [boot_recovery.hpp](../src/boot_recovery.hpp), [boot-recovery.hpp](../tests/boot-recovery.hpp) |
 | G-05 | Tested | Sector choices | Format and reopen 512, 1024, 2048 and 4096-byte sectors. Exercise repair across all four sizes. | [historical.hpp](../tests/historical.hpp), [mirror.hpp](../tests/mirror.hpp) |
 | G-06 | Tested | Cluster variants | Cross-check 13 sector and cluster combinations with NTFS-3G, covering supported clusters from 512 through 65536 bytes. | [native-clusters.cpp](../tests/native-clusters.cpp), [native-clusters.sh](../tests/native-clusters.sh) |
-| G-07 | Partial | Larger clusters | The driver stops at 64 KB clusters. Larger modern Windows allocation units and their large-volume addressing remain unsupported. | [volume.hpp](../src/volume.hpp) |
-| G-08 | Tested | Upper and lower format boundary | The format profile spans 8 MB to 256 TB in binary units. A sparse host exercises the maximum and the rejection boundary. | [limits.cpp](../tests/limits.cpp), [format.hpp](../src/format.hpp) |
+| G-07 | Tested | Larger clusters | Read and format 3.1 allocation units through 2 MB, including signed BPB encoding, mirror sizing, directory creation, cross-unit writes, resize and cold checks. The largest address space is synthetic. | [format.hpp](../src/format.hpp), [volume.hpp](../src/volume.hpp), [resize.hpp](../tests/resize.hpp), [limits.cpp](../tests/limits.cpp) |
+| G-08 | Tested | Upper and lower format boundary | The 3.1 format profile spans 8 MB to 8 PB in binary units. Sparse-host tests exercise 256 TB and 8 PB with 4,294,967,295 clusters, and reject the next sector. Earlier formats retain the 256 TB bound. | [limits.cpp](../tests/limits.cpp), [format.hpp](../src/format.hpp) |
 | G-09 | Partial | Mounting large filesystems | Mounted FILE storage is capped at 256 MB and the volume bitmap at 512 MB. Current tests cannot establish unrestricted native capacity. | [volume.hpp](../src/volume.hpp) |
 | G-10 | Partial | File size and fragmentation limits | The implementation is constrained by memory, mapping pairs, record and list sizes. Full Windows maximum file size and fragmentation tests remain open. | [streams.hpp](../src/streams.hpp), [lists.hpp](../src/lists.hpp) |
 | G-11 | Tested | $Volume and $VOLUME_NAME | Validate UTF-16 label size through 128 units and preserve native serial identity on label changes. | [format.hpp](../src/format.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
@@ -85,7 +85,7 @@ Cover the master table, reserved files and attribute record fields from MS-FSCC 
 | M-14 | Tested | User extension records | Create and remove extension records as named streams change. Preserve links and data on collapse to the base record. | [listed.cpp](../tests/listed.cpp), [listed-recovery.cpp](../tests/listed-recovery.cpp) |
 | M-15 | Partial | List and system-file scope | Lists are bounded at 256 KB. Listed system records below 16 other than the supported MFT case remain unsupported. | [lists.hpp](../src/lists.hpp) |
 | M-16 | Tested | $AttrDef | Write checked-in attribute definitions and select the legacy adjustments on 1.2. This tests the generated layouts only. | [format.hpp](../src/format.hpp), [historical.hpp](../tests/historical.hpp) |
-| M-17 | Partial | $BadClus and bad-cluster accounting | Create the native bad-cluster stream and respect allocated ownership. No complete bad-sector discovery, relocation or hot-fix implementation. | [format.hpp](../src/format.hpp), [relocation.hpp](../src/relocation.hpp) |
+| M-17 | Partial | $BadClus and bad-cluster accounting | Keep equal physical and virtual addresses for existing bad clusters when changing the sparse tail. Reject truncating through a defect. General media discovery and hot fixing remain open. | [format.hpp](../src/format.hpp), [resize.hpp](../src/resize.hpp) |
 | M-18 | Tested | $Bitmap volume ownership | Compare every live claim with the cluster map and reject duplications. Handle the partially used final byte. | [relocation.hpp](../src/relocation.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
 | M-19 | Tested | $BITMAP attribute | Update the MFT and supported index allocation bitmaps when records or INDX pages change. | [writer.hpp](../src/writer.hpp), [index.hpp](../src/index.hpp) |
 | M-20 | Native | Root directory and $Extend | Use the native root and extension catalogue. Protect reserved records during user writes and mixed-header expansion. | [windows-exchange.cpp](../tests/windows-exchange.cpp) |
@@ -210,7 +210,7 @@ Use the Windows functionality table sections on limits and quotas and [change jo
 | Q-07 | Partial | Relocation recovery | Reclaim only a unique byte-matched surplus allocation with proven ownership. Ambiguity and arbitrary partial writes remain unresolved. | [relocation.hpp](../src/relocation.hpp), [process-exits.cpp](../tests/process-exits.cpp) |
 | Q-08 | Tested | Scrub, trim and synchronisation | Use host barriers and a freshly audited free map for discard. Scrub checks structure and readability, without a general data checksum. | [maintenance.hpp](../tests/maintenance.hpp) |
 | Q-09 | Partial | Native file-system check | Mirror, object association and ownership checks are implemented. General CHKDSK-equivalent recovery for lost clusters, orphan records, indexes and security descriptors is outstanding. | [relocation.hpp](../src/relocation.hpp) |
-| Q-10 | Open | Volume expansion and shrink | No full in-place grow or shrink with system metadata relocation and alternate boot publication. | [provider.cpp](../src/provider.cpp) |
+| Q-10 | Partial | Volume expansion and shrink | Grow and shrink offline, move the allocation map, MFT mirror and clean log when needed, resize the bad-cluster stream and update the root index and both boot copies. Refuse other occupied tail clusters. Moving arbitrary data, online changes and power failure recovery remain open. | [resize.hpp](../src/resize.hpp), [resize.hpp](../tests/resize.hpp), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
 | Q-11 | Partial | Online operating-system semantics | Offline exclusive writes cannot establish native cache, oplock, share-mode, section mapping or live-open semantics. | [provider.cpp](../src/provider.cpp) |
 | Q-12 | Open | Physical system qualification | No complete original Windows system boot, real firmware or physical power-loss qualification across all revisions. | [uefi.sh](../tests/uefi.sh) |
 | Q-13 | Tested | Partition boundaries | Verify host GPT planning and backup-before-primary publication separately from the original NTFS structures. | [gpt.hpp](../src/gpt.hpp), [test_contract.cpp](../tests/test_contract.cpp) |

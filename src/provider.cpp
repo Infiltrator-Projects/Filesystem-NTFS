@@ -108,6 +108,25 @@ static int set_label(void*handle,const char*name){
     if(v.plan_id||cancelled(v.h))return busy;
     return v.set_label(name);
 }
+static int resize_volume(void*handle,u64 bytes,u32 flags){
+    if(flags)return unsupported;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    if(!bytes||bytes>v.h.volume_bytes||bytes%v.h.logical_sector_bytes)return invalid;
+    // Prepare and validate against fresh on-disk structures. Keep the
+    // old session untouched until a new generation is durable.
+    Volume edit(v.h);
+    TRY(edit.open());TRY(edit.available());
+    TRY(edit.resize_volume(v,bytes));
+    if(!v.failed)return ok;
+    const Host host=v.h;
+    v.~Volume();auto*next=new(&v)Volume(host);
+    int rc=next->open();
+    if(!rc)rc=next->available();
+    if(rc)next->failed=true;
+    return rc;
+}
 static int sync(void*handle){
     ACTIVE;
     if(readonly(v.h))return denied;
@@ -118,9 +137,10 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(readonly(*h))return denied;
     LOCK;
     for(auto&s:slots)if(s.v)return busy;
-    if(unsupported_target(*h)||flags||!Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
+    if(flags&&(variant!=Volume::ntfs31||flags<4096||flags>2*MiB||!power(flags)))return unsupported;
+    if(unsupported_target(*h)||!Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
     if(cancelled(*h))return busy;
-    return Volume::format(*h,name?name:"",variant);
+    return Volume::format(*h,name?name:"",variant,flags);
 }
 static int check(void*handle,u32 flags,u64*errors){
     if(!errors)return invalid;
@@ -196,7 +216,7 @@ static int repair(void*handle,u32 flags,u64*repairs){
     if(readonly(v.h))return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
-    if(!v.dirty)return v.check();
+    if(!v.dirty)return v.repair_secondary(*repairs);
     TRY(v.recover(*repairs));
     return v.check();
 }
@@ -265,9 +285,9 @@ static int profile(Profile*p){
 }
 constexpr IfsFsCoreOpsV2 core{{2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate};
 constexpr IfsFsVolumeOpsV2 volume{
-    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT|
+    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_RESIZE|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT|
      IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM},
-    query,label,set_label,sync,nullptr,check,repair,scrub,trim,format};
+    query,label,set_label,sync,resize_volume,check,repair,scrub,trim,format};
 constexpr IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),4,0,IFS_FS_DEFRAG_ALL},map,plan,execute,verify,recover,release};
 constexpr IfsFsAllocationOpsV2 space{{2,sizeof(space),8,0,IFS_FS_ALLOCATION_MAP},allocation};
 constexpr IfsFsFormatProfileOpsV2 geometry{{2,sizeof(geometry),9,0,IFS_FS_FORMAT_PROFILE_DEFAULT},profile};

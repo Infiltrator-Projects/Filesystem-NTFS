@@ -326,6 +326,7 @@ static void run(Driver& mod,u32 s){
     REQUIRE(c->write(vol,file,0,src.data(),4096)!=0);REQUIRE(c->unmount(vol)!=0&&!d.allocated);
     std::printf("%s %u Contract, partitions, mapping, edits, defrag, recovery, damaged media PASS\n",mod.api->format_id,s);
 }
+#include "resize.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
@@ -337,7 +338,9 @@ int main(int argc,char**argv){
     REQUIRE(driver.api->group_mask==groups);
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_HANDLES,2,2));
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_SNAPSHOTS,2,2));
-    REQUIRE(!driver.v->resize&&!(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
+    REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
+    test_resize(driver);
+    large_units(driver);
     auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);
     REQUIRE(meta_group&&meta_group->capabilities==(IFS_FS_META_ALL&~(IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE)));
     maintenance(driver,512,1);maintenance(driver,4096,1);

@@ -62,7 +62,7 @@ $bytes = 128MB
 $failed = $false
 $kinds = @('native','provider','early-30','early-12')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('mft-512','mft-full-512','mft-external-512','efs') }
+if (!$VerifyReturn) { $kinds += @('large-131072','large-2097152','mft-512','mft-full-512','mft-external-512','efs') }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
@@ -125,7 +125,22 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($VerifyReturn -and $kind -in 'early-12','early-30') {
+        if ($kind -like 'large-*') {
+            $unit = [int]$kind.Substring(6)
+            $actualUnit = (Get-Volume -DriveLetter $letter).AllocationUnitSize
+            if ($actualUnit -ne $unit) { throw "Windows reported $actualUnit for $kind" }
+            $streamFile = [IO.File]::Open("$drive\wide",'Open','ReadWrite','None')
+            try {
+                $streamFile.Position = $unit-3
+                $sample = [byte[]]::new(5)
+                if ($streamFile.Read($sample,0,5) -ne 5 -or $sample[0] -ne 0 -or
+                    $ascii.GetString($sample,1,4) -cne 'abcd') { throw "Boundary read failed for $kind" }
+                $streamFile.Position = $unit-2
+                $streamFile.Write($ascii.GetBytes('WXYZ'),0,4)
+                $streamFile.Flush($true)
+            } finally { $streamFile.Dispose() }
+            Write-Output "Windows verified and edited $kind"
+        } elseif ($VerifyReturn -and $kind -in 'early-12','early-30') {
             $primary = if ($kind -eq 'early-30') { 'verified' } else { 'checked!' }
             $linked = if ($kind -eq 'early-12') { 'verified' } else { 'joined' }
             if ([IO.File]::ReadAllText($path) -cne $primary -or

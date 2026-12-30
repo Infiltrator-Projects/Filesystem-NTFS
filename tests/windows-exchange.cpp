@@ -183,7 +183,7 @@ int main(int argc,char**argv){
     if(!std::strcmp(argv[2],"create")){
         const u32 variant=argc==4?1:!std::strcmp(argv[4],"1.2")?12:!std::strcmp(argv[4],"3.0")?30:0;
         REQUIRE(variant);
-        auto h=disk.host();OK(driver.v->format(&h,variant,"COMMON",0));OK(c->mount(&h,&v,&info));
+        auto h=disk.host(),small=h;small.volume_bytes=96ull<<20;OK(driver.v->format(&small,variant,"COMMON",0));OK(c->mount(&h,&v,&info));
         REQUIRE(info.variant==variant);
         OK(c->create(v,"/dir",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(v,"/dir/proof.bin",IFS_FS_ENTRY_FILE));
@@ -193,6 +193,10 @@ int main(int argc,char**argv){
         OK(c->create(v,"/lab/source",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/lab/source",0,"source",6));
         OK(m->hardlink(v,"/lab/source","/alias"));
+        REQUIRE(info.total_bytes==small.volume_bytes-disk.sector);
+        OK(driver.v->resize(v,88ull<<20,0));OK(driver.v->resize(v,h.volume_bytes,0));
+        OK(driver.v->query(v,&info));REQUIRE(info.total_bytes==h.volume_bytes-disk.sector);
+        std::printf("NTFS %u populated partition resized 96 to 88 to 128 MB for Windows\n",variant);
         OK(c->unmount(v));
         auto f=std::fopen(argv[3],"wbx");REQUIRE(f);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));

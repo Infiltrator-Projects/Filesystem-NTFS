@@ -96,6 +96,10 @@ jobs:
           make
           mkdir media
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/large-units.cpp -ldl -o build/large
+          for unit in 131072 2097152; do
+            build/large build/NTFS.so create "$unit" "media/large-$unit.img"
+          done
           build/exchange build/NTFS.so create media/provider.img
           build/exchange build/NTFS.so create media/early-30.img 3.0
           build/exchange build/NTFS.so create media/early-12.img 1.2
@@ -106,6 +110,7 @@ jobs:
           name: ntfs-provider-volume
           path: |
             media/provider.img
+            media/large-*.img
             media/early-30.img
             media/early-12.img
             media/mft-512.img
@@ -153,6 +158,11 @@ jobs:
           make
           make PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/large-units.cpp -ldl -o build/large
+          for unit in 131072 2097152; do
+            build/large build/NTFS.so returned "$unit" "media/large-$unit-return.img"
+            build/large build/native/NTFS.so returned "$unit" "media/large-$unit-return.img"
+          done
           for kind in early-30 early-12; do
             build/exchange build/NTFS.so migrated "media/$kind-return.img" "media/$kind-edited.img"
             build/exchange build/native/NTFS.so migrated "media/$kind-return.img" "media/$kind-native.img"
@@ -276,7 +286,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. NTFS 1.2, 3.0 and 3.1 can restore a damaged primary boot field from a verified final sector and rebuild damaged MFT mirror sectors from a verified primary. Each interrupted write or flush must recover the exact original bytes. Preserves short and long FILE records together after Windows migration. Both builds maintain object IDs and replay fixed-size LFS 1.1 changes on mixed NTFS 3.x volumes. The installer includes offline source. Windows checks the edits with CHKDSK. Windows NT 4.0 and Windows 2000 remain unqualified. NTFS 3.1 recovery covers selected LFS 1.1 and 2.0 transactions, including three-page records with mirrored continuation pages. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
+              --notes "Freestanding Common V2 NTFS driver and manual with offline source installer. Add offline grow and shrink, relocation of the bitmap, mirror and clean log, and recovery of a zeroed primary or secondary boot sector. NTFS 3.1 accepts allocation units through 2 MB. The 8 PB boundary uses synthetic media. See the specification audit for remaining limitations."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

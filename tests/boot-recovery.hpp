@@ -48,5 +48,15 @@ static void boot_repair(Driver&d,Disk&disk,u32 version){
         OK(d.v->repair(v,0,&repairs));REQUIRE(!repairs&&disk.io.writes==after);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::printf("NTFS variant %u sector %u seven boot fields, alternate disagreement and two cold retries byte exact PASS\n",version,s);
+    std::memset(primary,0,s);primary[30]=1;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);primary[30]=0;
+    OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&repairs));
+    REQUIRE(repairs==1&&disk.image==clean);OK(c->unmount(v));
+    OK(c->mount(&rw,&v,&info));
+    alt[72]^=1;const auto before=disk.io.writes;
+    REQUIRE(d.v->repair(v,0,&repairs)!=0&&!repairs&&disk.io.writes==before);alt[72]^=1;
+    alt[13]=0;OK(d.v->repair(v,0,&repairs));REQUIRE(repairs==1&&disk.image==clean);
+    std::memset(alt,0,s);OK(d.v->repair(v,0,&repairs));REQUIRE(repairs==1&&disk.image==clean);
+    OK(d.v->repair(v,0,&repairs));REQUIRE(!repairs);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("NTFS variant %u sector %u seven boot fields, lost primary or secondary, alternate disagreement and two cold retries byte exact PASS\n",version,s);
 }

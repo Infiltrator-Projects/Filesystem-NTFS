@@ -1,10 +1,10 @@
-    static int format(const Host&host,const char*label,u32 variant){
+    static int format(const Host&host,const char*label,u32 variant,u32 allocation){
         Volume v(host);u8 name[256];u32 units=0;
         v.nt4=variant==ntfs12;v.short_files=variant!=ntfs31;
         v.first_user=v.nt4?16:27;
         TRY(encode(label,name,128,units));
         u64 serial=0;TRY(ifs_fs_host_random_bytes_v2(&host,&serial,sizeof(serial)));
-        return v.initialise(name,units,serial);
+        return v.initialise(name,units,serial,allocation);
     }
     // The original NT attribute catalogue has fourteen 160-byte
     // entries followed by zero padding. The later object and reparse
@@ -25,16 +25,17 @@
         replace(0xc0,"$SYMBOLIC_LINK",0,UINT64_MAX);
         return ok;
     }
-    int initialise(const u8*title,u32 units,u64 serial){
+    int initialise(const u8*title,u32 units,u64 serial,u32 allocation){
         // Generate a data volume from native NTFS attributes. No prebuilt
         // MFT, foreign volume image, helper program or embedded ELF.
         const u32 sector=h.logical_sector_bytes;
         const u64 bytes=h.volume_bytes-sector;
-        u32 cluster=4096;
-        while(bytes/cluster>UINT32_MAX&&cluster<65536)cluster*=2;
+        u32 cluster=allocation?allocation:4096;
+        if(!allocation)while(bytes/cluster>UINT32_MAX&&cluster<(short_files?65536u:2*MiB))cluster*=2;
+        if(bytes/cluster>UINT32_MAX||bytes/cluster<32)return unsupported;
         const u32 rs=max(1024,sector);const u64 n=bytes/cluster;
         g={sector,cluster,rs,n,4,n/2,bytes};
-        count=64; // Grow in 64-record steps when file numbers run out.
+        count=max(64,cluster/rs); // The mirror must fit in the initial MFT.
         TRY(records.alloc(h,count*rs));TRY(used.alloc(h,count/8));
         TRY(bitmap.alloc(h,align(ceildiv(n,8),8)));
         TRY(uppercase.alloc(h,131072));
@@ -136,7 +137,7 @@
         for(u32 i=0;i<count;i++)protect(rec(i));
         Buffer boot,scratch;TRY(boot.alloc(h,8192));TRY(scratch.alloc(h,65536));
         u8*p=boot.p;p[0]=0xeb;p[1]=0x52;p[2]=0x90;memcpy(p+3,"NTFS    ",8);
-        w16(p+11,sector);p[13]=cluster/sector;p[21]=0xf8;p[36]=128;p[38]=128;
+        w16(p+11,sector);p[13]=cluster/sector<=128?cluster/sector:u8(-__builtin_ctz(cluster/sector));p[21]=0xf8;p[36]=128;p[38]=128;
         w64(p+40,bytes/sector);w64(p+48,g.mft);w64(p+56,g.mirror);
         p[64]=rs==cluster?1:u8(-__builtin_ctz(rs));
         p[68]=cluster==4096?1:u8(-12);w64(p+72,serial);w16(p+510,0xaa55);
