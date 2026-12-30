@@ -6,6 +6,7 @@
 #include "native_metadata.hpp"
 #include "historical.hpp"
 #include "continuations.hpp"
+#include "mirror.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -352,6 +353,10 @@ int main(int argc,char**argv){
     for(u32 s:{512u,4096u}){Disk disk(s);native_metadata(driver,disk);}
     for(u32 s:{512u,4096u}){run(driver,s);historical_read(driver,s);}
     for(u32 s:{512u,1024u,2048u,4096u})historical_read(driver,s,false,true);
+    for(u32 s:{512u,1024u,2048u,4096u})for(u32 variant:{12u,30u,1u}){
+        Disk disk(s,8ull<<20);auto h=disk.host();
+        OK(driver.v->format(&h,variant,"Mirror",0));mirror_repair(driver,disk,variant);
+    }
     continuation_history(driver);
     for(u32 s:{512u,1024u,2048u,4096u}){
         bool ufs=!std::strcmp(argv[2],"ufs1");

@@ -6,7 +6,35 @@
     // NTFS mirrors at least four FILE records or a complete cluster.
     // Check its physical run against the boot record before updating it.
     u32 mirror_slots()const{return max(4,g.C/g.R);}
-    int mirrors()const{
+    struct MirrorPlan {
+        Buffer before,after;
+        u32 damaged=0;
+    } backup;
+    // Trust only a validated primary. The mirror must retain the identical
+    // FILE header, LSN, update sequence array and first sector payload.
+    // An intact but divergent record is never a torn-sector repair.
+    int stage_copy(MirrorPlan&plan,const Buffer&raw,u32 i,u8*scratch)const{
+        if(g.R<g.sector||g.R>4096)return unsupported;
+        if(!plan.damaged){
+            TRY(plan.before.alloc(h,raw.size,false));TRY(plan.after.alloc(h,raw.size,false));
+            memcpy(plan.before.p,raw.p,raw.size);memcpy(plan.after.p,raw.p,raw.size);
+        }
+        auto source=plan.after.p+i*g.R;
+        auto before=plan.before.p+i*g.R;
+        TRY(transfer(attr(rec(0),stream),u64(i)*g.R,source,g.R));
+        memcpy(scratch,source,g.R);TRY(decode_file(scratch,g.R,i));
+        if(!same(scratch,rec(i),g.R)||!same(before,source,510))return corrupt;
+        for(u32 at=512;at<g.R;at+=512){
+            if(same(before+at,source+at,510))continue;
+            // No surviving, contradictory payload is allowed. A missing
+            // sector must be uniformly erased, including its trailer.
+            const u8 fill=before[at];
+            if(fill&&fill!=255)return corrupt;
+            for(u32 j=1;j<512;j++)if(before[at+j]!=fill)return corrupt;
+        }
+        ++plan.damaged;return ok;
+    }
+    int mirrors(MirrorPlan*plan=nullptr)const{
         const auto mirror=attr(rec(1),stream);
         const u32 bytes=mirror_slots()*g.R;
         if(!mirror||!mirror.remote()||mirror.size()!=bytes||mirror.initial()!=bytes||
@@ -14,15 +42,37 @@
         TRY(mirror.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
             return hole||v||l!=g.mirror||n!=ceildiv(bytes,g.C)?corrupt:ok;
         }));
-        Buffer copy;TRY(copy.alloc(h,bytes,false));
+        Buffer copy,scratch;TRY(copy.alloc(h,bytes,false));
         TRY(read(g.mirror*g.C,copy.p,copy.size));
+        if(plan)TRY(scratch.alloc(h,g.R,false));
         for(u32 i=0;i<min(count,mirror_slots());i++){
             if(!active(i))continue;
             auto p=copy.p+i*g.R;
-            TRY(decode_file(p,g.R,i));
+            if(plan){memcpy(scratch.p,p,g.R);p=scratch.p;}
+            if(decode_file(p,g.R,i)){
+                if(!plan)return corrupt;
+                TRY(stage_copy(*plan,copy,i,p));continue;
+            }
             if(!same(p,rec(i),g.R))return corrupt;
         }
         return ok;
+    }
+    int restore_mirror(const MirrorPlan&observed,u64&number){
+        if(!backup.damaged||backup.damaged!=observed.damaged||
+           backup.before.size!=observed.before.size||backup.after.size!=observed.after.size||
+           !same(backup.before.p,observed.before.p,backup.before.size)||
+           !same(backup.after.p,observed.after.p,backup.after.size))return corrupt;
+        const u64 pos=g.mirror*g.C;
+        failed=true;
+        for(u32 j=0;j<backup.before.size;j+=g.sector){
+            auto old=backup.before.p+j,next=backup.after.p+j;
+            if(same(old,next,g.sector))continue;
+            if(cancelled(h))return busy;
+            TRY(verify(pos+j,old,g.sector));TRY(write(pos+j,next,g.sector));
+        }
+        TRY(flush());TRY(verify(pos,backup.after.p,backup.after.size));TRY(check());
+        number=backup.damaged;backup.damaged=0;backup.before.reset();backup.after.reset();
+        dirty=failed=false;return ok;
     }
     // LFS 2.0 reserves two banks of sixteen tail copies. The original
     // page address is a 32-bit field at offset 60 in a tail RCRD.
@@ -140,7 +190,8 @@
         return ok;
     }
     int audit(bool recoverable,bool mutation){
-        TRY(mirrors());
+        if(backup.damaged)TRY(verify(g.mirror*g.C,backup.before.p,backup.before.size));
+        else TRY(mirrors());
         if(mutation){
             u32 file_id;
             int hiber=lookup(5,"hiberfil.sys",file_id);
@@ -243,6 +294,12 @@
            !same(fresh.records.p,records.p,records.size)||fresh.bitmap.size!=bitmap.size||
            !same(fresh.bitmap.p,bitmap.p,bitmap.size))return corrupt;
         if(cancelled(h))return busy;
+        if(backup.damaged||fresh.backup.damaged){
+            if(g.mirror!=fresh.g.mirror||g.C!=fresh.g.C||g.R!=fresh.g.R||g.mft!=fresh.g.mft||
+               g.bytes!=fresh.g.bytes||used.size!=fresh.used.size||!same(used.p,fresh.used.p,used.size))
+                return corrupt;
+            return restore_mirror(fresh.backup,number);
+        }
         if(log_active){
             if(log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
                !same(log_plan.source.p,fresh.log_plan.source.p,log_plan.source.size))return corrupt;

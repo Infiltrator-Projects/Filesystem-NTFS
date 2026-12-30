@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "host.hpp"
+// Corrupt only the disposable backup. No primary FILE record changes.
+// A clean retry must restore exactly the original protected bytes.
+static void mirror_repair(Driver&driver,Disk&disk,u32 variant){
+    auto rw=disk.host(),ro=disk.host(true);auto c=driver.c;
+    auto get=[](const u8*p){u64 v;std::memcpy(&v,p,8);return v;};
+    u64 fixes=0;Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    const u32 sector=disk.sector;
+    const auto clean=disk.image;
+    const u64 cluster=sector*clean[13],mft=get(clean.data()+48)*cluster,mirror=get(clean.data()+56)*cluster;
+    REQUIRE(clean[64]<128||clean[64]>=240);
+    const u32 rs=clean[64]>=128?1u<<(256-clean[64]):cluster*clean[64];
+    REQUIRE(rs>=1024&&rs<=4096&&rs>=sector&&mirror+4*rs<=clean.size());
+    auto restore=[&](){std::memcpy(disk.image.data(),clean.data(),clean.size());};
+    auto damage=[&](){
+        disk.image[mirror+510]^=1;
+        std::memset(disk.image.data()+mirror+4*rs-512,255,512);
+    };
+    const auto writes=disk.io.writes;
+    damage();
+    OK(c->mount(&ro,&v,&info));
+    IfsFsExtentV2 location[128]{};u32 mapped=0;
+    OK(driver.df->map(v,"/$LogFile",0,location,128,&mapped));
+    REQUIRE(mapped&&location[0].logical_offset==0&&location[0].length>=8192);
+    REQUIRE(driver.v->check(v,0,&fixes)!=0);
+    OK(c->unmount(v));
+    auto log=disk.image.data()+location[0].physical_offset;
+    // In a blank log change the last byte of the first extent. On a
+    // Windows checkpoint break only the second restart page's fixup.
+    auto bad=!std::memcmp(log,"RSTR",4)?log+4096+510:log+location[0].length-1;
+    *bad^=1;REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);*bad^=1;
+    // Surviving different data, a stale but protected FILE, and a
+    // primary with a bad update sequence all require native inspection.
+    disk.image[mirror+91]^=2;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    disk.image[mirror+rs+90]^=1;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    damage();disk.image[mft+510]^=1;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    damage();OK(c->mount(&rw,&v,&info));REQUIRE(info.variant==variant);
+    Entry e{};e.structure_bytes=sizeof e;
+    REQUIRE(c->stat(v,"/",&e)==IFS_FS_BUSY&&c->create(v,"/locked",IFS_FS_ENTRY_FILE)==IFS_FS_BUSY);
+    disk.image[mirror+511]^=2;
+    REQUIRE(driver.v->repair(v,0,&fixes)!=0&&!fixes&&disk.io.writes==writes);
+    disk.image[mirror+511]^=2;
+    disk.image[mft+510]^=1;
+    REQUIRE(driver.v->repair(v,0,&fixes)!=0&&!fixes&&disk.io.writes==writes);
+    disk.image[mft+510]^=1;
+    OK(driver.v->repair(v,0,&fixes));REQUIRE(fixes==2&&disk.io.writes==writes+2&&clean==disk.image);
+    OK(driver.v->repair(v,0,&fixes));REQUIRE(!fixes&&disk.io.writes==writes+2);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    for(int i=1;i<=3;i++){
+        damage();OK(c->mount(&rw,&v,&info));
+        if(i==3)disk.fail_flush=disk.io.flushes+1;
+        else disk.fail_write=disk.io.writes+i;
+        REQUIRE(driver.v->repair(v,0,&fixes)==IFS_FS_IO_ERROR&&!fixes);
+        REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+        disk.fail_flush=disk.fail_write=0;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+        REQUIRE(fixes==u64(3-i)&&disk.image==clean);OK(c->unmount(v));
+        OK(c->mount(&ro,&v,&info));OK(driver.v->check(v,0,&fixes));REQUIRE(!fixes);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::printf("NTFS variant %u sector %u mirror repair, changed evidence, three cold retries byte exact PASS\n",variant,sector);
+}

@@ -316,8 +316,13 @@ struct Volume : Session {
                !logical_attr(0,bits)||!logical_attr(0,bits).remote())return unsupported;
             // A log restart requiring replay locks the lease even if the
             // independent volume dirty bit is clear.
-            if(!dirty){TRY(mirrors());TRY(check_log(8192));}
-            if(dirty){TRY(load_through(count));TRY(audit(true,true));}
+            if(!dirty){TRY(mirrors(&backup));TRY(check_log(8192));}
+            if(backup.damaged){
+                if(dirty||log_active)return corrupt;
+                TRY(load_through(count));TRY(audit(false,true));
+                if(dirty||log_active)return corrupt;
+                dirty=true;
+            }else if(dirty){TRY(load_through(count));TRY(audit(true,true));}
         }
         return ok;
     }
