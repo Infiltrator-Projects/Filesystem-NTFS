@@ -188,32 +188,28 @@
         }
         if(!bytes)return full;
         const u64 prefix=old&&old.remote()&&!old.mapped()?min(ch.offset,keep)/g.C:0;
-        Buffer storage;TRY(storage.alloc(h,2048*sizeof(Run)));auto runs=(Run*)storage.p;
-        u32 num=0;
-        auto append=[&](u64 at,u64 blocks){
-            if(!blocks)return ok;
-            if(num&&runs[num-1].at+runs[num-1].count==at)runs[num-1].count+=blocks;
-            else {if(num>=2048)return full;runs[num++]={at,blocks};}
-            return ok;
-        };
+        Spans runs;TRY(runs.init(h));
         if(prefix){
             if(old.initial()!=old.size())return unsupported;
             TRY(file_runs(old,[&](u64 v,u64 l,u64 blocks,bool hole){
                 if(hole)return unsupported;
-                return v<prefix?append(l,min(blocks,prefix-v)):ok;
+                return v<prefix?runs.append(l,min(blocks,prefix-v)):ok;
             }));
         }
         TRY(retire(old,t.retired.p,prefix));
-        const u64 need=ceildiv(bytes,g.C)-prefix;
-        if(need){
-            u64 at=take(t.map.p,need);if(!at)return full;
-            TRY(append(at,need));
-            for(u64 i=0;i<need;i++){
+        TRY(allocate_runs(t.map.p,ceildiv(bytes,g.C)-prefix,runs));
+        TRY(b.remote(stream,bytes,g.C,runs.list,runs.count,name));
+        u64 logical=0;
+        for(u32 r=0;r<runs.count;r++){
+            const auto&run=runs.list[r];
+            const u64 skip=logical<prefix?min(prefix-logical,run.count):0;
+            for(u64 k=skip;k<run.count;k++){
                 if(cancelled(h))return busy;
-                TRY(fill((prefix+i)*g.C,g.C));TRY(write((at+i)*g.C,buf.p,g.C));
+                TRY(fill((logical+k)*g.C,g.C));TRY(write((run.at+k)*g.C,buf.p,g.C));
             }
+            logical+=run.count;
         }
-        return b.remote(stream,bytes,g.C,runs,num,name);
+        return ok;
     }
     int editable_name(const char*name)const{
         if(!*name||name[0]=='$'||name[len(name)-1]==' '||name[len(name)-1]=='.')return invalid;
@@ -288,6 +284,34 @@
         if(!selected||links!=r16(p+18))return corrupt;
         return ok;
     }
+    // A Win32 and a DOS FILE_NAME in the same parent can describe one
+    // link. Verify both sides against the parent index before removing
+    // either. Multiple possible partners cannot safely be paired by case
+    // conversion, timestamp or a guessed short-name suffix.
+    int alias_partner(u32 id,u32 parent,Attr selected,Attr&partner)const{
+        const auto kind=selected.value()[65];
+        if(kind!=1&&kind!=2)return ok;
+        u32 normal=0,dos=0;
+        TRY(logical_visit(id,[&](Attr a){
+            if(a.type()!=filename||r64(a.value())!=reference(rec(parent)))return ok;
+            if(a.value()[65]==1)++normal;
+            if(a.value()[65]==2)++dos;
+            if(a.value()[65]==3-kind)partner=a;
+            return ok;
+        }));
+        if(!dos&&kind==1)return ok;
+        if(normal!=1||dos!=1||!partner)return unsupported;
+        u32 matched=0;
+        TRY(entries(parent,[&](u32 child,const u8*fn){
+            if(child!=id||(fn[65]!=1&&fn[65]!=2))return ok;
+            const auto item=fn[65]==kind?selected:partner;
+            const u32 tag=1u<<fn[65];
+            if((matched&tag)||r64(fn)!=reference(rec(parent))||
+               fn[64]!=item.value()[64]||!same(fn+66,item.value()+66,2*fn[64]))return corrupt;
+            matched|=tag;return ok;
+        }));
+        return matched==6?ok:corrupt;
+    }
     int refresh_names(EditSet&t,u32 id,u8*record){
         return visit(record,g.R,[&](Attr a){
             if(a.type()!=filename)return ok;
@@ -315,7 +339,7 @@
         TRY(resolve(ch.path,parent,name));TRY(editable_name(name));
         TRY(prepare_writer());
         int status=lookup(parent,name,i);
-        bool inherit_efs=false;
+        bool inherit_efs=false,inherit_compression=false;
         if(ch.op==Edit::create){
             TRY(check_destination(parent,name));
             if(!status)return exists;
@@ -325,6 +349,11 @@
             if(!parent_info||parent_info.remote()||parent_info.size()<36)return corrupt;
             const u32 parent_flags=r32(parent_info.value()+32);
             inherit_efs=parent_flags&encrypted;
+            inherit_compression=!ch.to&&(parent_flags&0x800);
+            if(inherit_compression){
+                auto index=logical_attr(parent,rootkey,"$I30");
+                if(g.C>4096||!index||index.remote()||r16(index.p+12)!=1)return unsupported;
+            }
             if(inherit_efs){
                 if(ch.to||(parent_flags&0xe00))return unsupported;
                 if(h.structure_bytes<IFS_FS_HOST_V2_CREDENTIAL_BYTES||!h.credential)return denied;
@@ -369,11 +398,12 @@
         const u32 links=creating?1:r16(rec(i)+18);
         if(link&&(directory||links>=1024))return denied;
         if(!creating&&links>1024)return corrupt;
-        if(!creating&&directory&&links!=1)return unsupported;
-        Attr selected;
+        Attr selected,partner;
         if(!creating)TRY(select_name(i,parent,name,selected));
-        if((ch.op==Edit::rename||ch.op==Edit::unlink)&&
-           (selected.value()[65]==1||selected.value()[65]==2))return unsupported;
+        if(ch.op==Edit::rename||ch.op==Edit::unlink)
+            TRY(alias_partner(i,parent,selected,partner));
+        const u32 pair=partner?1:0;
+        if(!creating&&directory&&links!=1+pair)return unsupported;
         u32 dest_parent=parent;
         if(ch.op==Edit::rename||link){
             TRY(resolve(ch.to,dest_parent,name,directory?i:0));TRY(editable_name(name));
@@ -392,7 +422,7 @@
         }
         auto p=rec(i);
         if(!creating&&(listed(i)||(link&&r32(p+24)+align(90+2*len(name),8)>g.R)))
-            return change_names(ch,i,selected,parent,dest_parent,name);
+            return change_names(ch,i,selected,partner,parent,dest_parent,name);
         const u16 sequence=r16(p+16)?r16(p+16):1;
         const u64 when=stamp(h);
         if(ch.op==Edit::write){
@@ -403,7 +433,7 @@
                 return overwrite(i,a,ch,when);
         }
         EditSet t;TRY(t.prepare(*this,2+links+u32(creating)));TRY(t.add(*this,i));
-        if(ch.op==Edit::unlink&&links==1){
+        if(ch.op==Edit::unlink&&links==1+pair){
             if(auto rp=attr(p,reparse)){
                 u8 tag[4];TRY(transfer(rp,0,tag,4));
                 TRY(reparse_key(t,reference(p),r32(tag),true));
@@ -414,7 +444,7 @@
             mark(t.mft_bits.p,i,false);
             return commit(t);
         }
-        const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink);
+        const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink)-pair;
         Builder b(t.record(0),g.R,i,sequence,creating?(directory?3:1):r16(p+22),remaining);
         u32 child_sid=257;
         if(creating){
@@ -426,23 +456,28 @@
                 TRY(efs_key(i,true,temporary,&envelope,reference(b.r)));
             }
             TRY(inherit_security(t,parent,directory,child_sid));
-            const u32 flags=(ch.to?0x420u:0x20u)|(inherit_efs?encrypted:0u);
+            const u32 flags=(ch.to?0x420u:0x20u)|(inherit_efs?encrypted:0u)|(inherit_compression?0x800u:0u);
             TRY(attributes(b,when,flags,child_sid));
             // One long name with no paired DOS alias uses namespace 0.
             // Keep the same namespace in FILE_NAME and the parent index.
             TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,0));
             if(directory){
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
-                if(inherit_efs)w16(attr(b.r,rootkey,"$I30").p+12,encrypted);
+                if(inherit_efs||inherit_compression)
+                    w16(attr(b.r,rootkey,"$I30").p+12,inherit_efs?encrypted:1);
             }else if(inherit_efs){
                 TRY(b.remote(stream,0,g.C,nullptr,0));
                 w16(attr(b.r,stream).p+12,encrypted);
-            }else TRY(b.local(stream,nullptr,0));
+            }else{
+                TRY(b.local(stream,nullptr,0));
+                if(inherit_compression)w16(attr(b.r,stream).p+12,1);
+            }
             if(inherit_efs)TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
             if(ch.to)TRY(new_link(t,b,ch.to,directory));
             mark(t.mft_bits.p,i,true);
         }else if(ch.op==Edit::rename||link||ch.op==Edit::unlink){
             TRY(visit(p,g.R,[&](Attr a){
+                if(a.p==partner.p)return ok;
                 if(a.p!=selected.p)return b.copy(a);
                 if(ch.op==Edit::unlink)return ok;
                 if(link)TRY(b.copy(a));

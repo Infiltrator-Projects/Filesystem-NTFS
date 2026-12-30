@@ -2,6 +2,7 @@
 #pragma once
 #include "records.hpp"
 #include "efs_cipher.hpp"
+#include "efs_legacy.hpp"
 namespace fs {
 struct Volume : Session {
     using Session::Session;

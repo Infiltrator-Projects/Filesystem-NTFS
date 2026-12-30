@@ -50,5 +50,28 @@ static void exercise_encoding(Driver&drv,void*v,bool retain){
         for(u32 j=0;j<used;j++)if(ext[j].flags&IFS_FS_EXTENT_HOLE)holes+=ext[j].length;
         REQUIRE((flags&0x200)?holes>=262144:holes==0);
     }
-    if(!retain){OK(c->remove(v,path));OK(c->remove(v,thin));}
+    // A directory controls the creation policy of future children.
+    // Neither changing the policy nor a rename converts existing data.
+    auto flags=[&](const char*file){
+        Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,file,&e));return e.attributes;
+    };
+    const char*parent="/packed-dir",*nested="/packed-dir/nested";
+    const char*prior="/packed-dir/first",*child="/packed-dir/nested/second";
+    OK(c->create(v,parent,IFS_FS_ENTRY_DIRECTORY));OK(c->create(v,prior,IFS_FS_ENTRY_FILE));
+    m.attributes=flags(parent)|0x800;OK(meta->set(v,parent,&m));
+    REQUIRE(!(flags(prior)&0x800));
+    OK(c->create(v,nested,IFS_FS_ENTRY_DIRECTORY));REQUIRE(flags(nested)&0x800);
+    m.attributes=flags(parent)&~0x800u;OK(meta->set(v,parent,&m));
+    REQUIRE(!(flags(parent)&0x800)&&(flags(nested)&0x800));
+    OK(c->create(v,child,IFS_FS_ENTRY_FILE));REQUIRE(flags(child)&0x800);
+    OK(c->write(v,child,0,expected.data(),expected.size()));
+    OK(c->read(v,child,0,out.data(),out.size()));REQUIRE(out==expected);
+    OK(streams->write(v,child,"side",0,"child",5,&count));REQUIRE(count==5);
+    OK(c->rename(v,prior,"/packed-dir/nested/first"));
+    REQUIRE(!(flags("/packed-dir/nested/first")&0x800));
+    if(!retain){
+        OK(c->remove(v,child));OK(c->remove(v,"/packed-dir/nested/first"));
+        OK(c->remove(v,nested));OK(c->remove(v,parent));
+        OK(c->remove(v,path));OK(c->remove(v,thin));
+    }
 }

@@ -24,8 +24,43 @@
         }
         return ok;
     }
-    // Require two matching protected LFS 1.1 restart areas. For an
-    // active NTFS client gather a read-only recovery plan first.
+    // LFS 2.0 reserves two banks of sixteen tail copies. The original
+    // page address is a 32-bit field at offset 60 in a tail RCRD.
+    // Accept only a complete clean client restart in this layout.
+    int clean_log2(Attr log,const u8*r){
+        constexpr u32 first=34*4096;
+        if(log.size()<first+4096||r16(r+14)!=2||r32(r+16)>=64)return unsupported;
+        const u64 lsn=r64(r),mask=UINT64_MAX>>r32(r+16);
+        const u64 offset=(lsn&mask)*8;
+        const u32 at=offset%4096,length=r32(r+32);
+        if(offset<first||offset>=log.size()||at<64||at>4096-48||
+           length<64||length>4096-at-48)return unsupported;
+        const u64 base=offset-at;
+        Buffer page,record;TRY(page.alloc(h,4096,false));
+        for(u32 k=0;k<=32;k++){
+            if(cancelled(h))return busy;
+            const u64 pos=k?(k+1)*4096:base;
+            TRY(transfer(log,pos,page.p,4096));
+            auto p=page.p;
+            if(!same(p,"RCRD",4)){
+                if(r32(p)&&r32(p)!=UINT32_MAX)return corrupt;
+                continue;
+            }
+            TRY(restore(p,4096,"RCRD"));
+            if(r16(p+4)!=40||r64(p+32)>lsn||r64(p+8)>lsn)return unsupported;
+            if(r64(p+32)!=lsn)continue;
+            if((k&&r32(p+60)!=base)||!(r32(p+16)&1)||r64(p+8)!=lsn||
+               r16(p+24)!=at+48+align(length,8))return corrupt;
+            const auto q=p+at;
+            if(r64(q)!=lsn||r32(q+24)!=length||r16(q+28)!=r16(r+84)||
+               r16(q+30)||r32(q+32)!=2||r16(q+40))return corrupt;
+            if(!record.p){
+                TRY(record.alloc(h,48+length,false));memcpy(record.p,q,48+length);
+            }else if(!same(record.p,q,48+length))return corrupt;
+        }
+        return record.p?ok:unsupported;
+    }
+    // For an active LFS 1.1 client gather a read-only recovery plan first.
     int checkpoint_log(Attr log){
         if(log.size()<65536||log.size()%4096)return unsupported;
         Buffer pages;TRY(pages.alloc(h,8192,false));TRY(transfer(log,0,pages.p,8192));
@@ -33,7 +68,8 @@
             u8*p=pages.p+i*4096;
             TRY(restore(p,4096,"RSTR"));
             if(r16(p+4)!=30||r64(p+8)||r32(p+16)!=4096||r32(p+20)!=4096||
-               r16(p+24)!=48||r16(p+26)!=1||r16(p+28)!=1)return unsupported;
+               r16(p+24)!=48||!same(p+26,pages.p+26,4))return unsupported;
+            if(!((r16(p+28)==1&&r16(p+26)==1)||(r16(p+28)==2&&!r16(p+26))))return unsupported;
             const u8*r=p+48;
             if(!r64(r)||r16(r+8)!=1||r16(r+10)!=0xffff||r16(r+12)!=0||
                (r16(r+14)!=2&&r16(r+14)!=0)||r32(r+16)!=3u+__builtin_clzll(log.size())||
@@ -45,8 +81,11 @@
                r32(client+28)!=8||!same(client+32,"N\0T\0F\0S\0",8))return unsupported;
         }
         auto r=pages.p+48;
-        if(!same(r,r+4096,224))return unsupported;
-        if(r16(r+14)==2)return ok;
+        if(r16(pages.p+28)==2)return same(r,r+4096,224)?clean_log2(log,r):unsupported;
+        if(r16(r+14)==2)return same(r,r+4096,224)?ok:unsupported;
+        // Only the specific mixed restart pair proved by prepare_log
+        // can be resumed. Never elect a winner by LSN alone.
+        if(r16(r+4096+14)!=2&&!same(r,r+4096,224))return unsupported;
         if(r16(attr(rec(3),volinfo).value()+10)&1)return unsupported;
         TRY(prepare_log(log,r));log_active=true;dirty=true;return ok;
     }
@@ -194,7 +233,7 @@
            !same(fresh.bitmap.p,bitmap.p,bitmap.size))return corrupt;
         if(cancelled(h))return busy;
         if(log_active){
-            if(log_plan.source.size!=fresh.log_plan.source.size||
+            if(log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
                !same(log_plan.source.p,fresh.log_plan.source.p,log_plan.source.size))return corrupt;
             return replay_log(number);
         }

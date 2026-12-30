@@ -46,6 +46,23 @@
             list[count++]={at,n};return ok;
         }
     };
+    // Prefer one contiguous extent. If no gap is large enough, fill
+    // the request from separate runs on the private allocation map.
+    // The caller validates that the mapping pairs fit before publishing.
+    int allocate_runs(u8*map,u64 blocks,Spans&spans)const{
+        if(!blocks)return ok;
+        if(auto at=take(map,blocks))return spans.append(at,blocks);
+        for(u64 pos=1;pos<g.clusters&&blocks;){
+            if(cancelled(h))return busy;
+            while(pos<g.clusters&&bit(map,pos))++pos;
+            const auto at=pos;
+            while(pos<g.clusters&&pos-at<blocks&&!bit(map,pos)){
+                mark(map,pos,true);++pos;
+            }
+            TRY(spans.append(at,pos-at));blocks-=pos-at;
+        }
+        return blocks?full:ok;
+    }
     // Conversion is a full read of the logical stream. Only complete
     // zero clusters become holes, including a zero-padded final cluster.
     int make_sparse(EditSet&t,Builder&b,Attr old,const char*name){

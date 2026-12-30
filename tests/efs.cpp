@@ -27,7 +27,7 @@ static void init(){
     put(cred+28,20);put(cred+32,20);
     REQUIRE(RAND_bytes(cred+48,20)==1&&RAND_bytes(df+112,256)==1);
 }
-static void independent(const Disk&d,const std::vector<u8>&input,u32 off){
+static size_t independent(const Disk&d,const std::vector<u8>&input,u32 off){
     u64 iv[2]={0x5816657be9161312ULL+off,0x1989adbe44918961ULL+off};
     auto ctx=EVP_CIPHER_CTX_new();REQUIRE(ctx);
     u8 block[512]{},result[528];int length=0,last=0;
@@ -37,8 +37,135 @@ static void independent(const Disk&d,const std::vector<u8>&input,u32 off){
     REQUIRE(EVP_EncryptUpdate(ctx,result,&length,block,sizeof block)==1);
     REQUIRE(EVP_EncryptFinal_ex(ctx,result+length,&last)==1&&length+last==512);
     EVP_CIPHER_CTX_free(ctx);
-    REQUIRE(std::search(d.image.begin(),d.image.end(),result,result+512)!=d.image.end());
+    const auto where=std::search(d.image.begin(),d.image.end(),result,result+512);
+    REQUIRE(where!=d.image.end());
     REQUIRE(std::search(d.image.begin(),d.image.end(),credential,credential+32)==d.image.end());
+    return where-d.image.begin();
+}
+// Independent legacy import oracle. Build sectors only for the
+// disposable fixture, using a fresh key and synthetic envelope.
+static u8 response[48+448];
+static int historic_key(void*,const char*format,const char*id,u32 purpose,void*out,u32 cap,u32*size){
+    REQUIRE(!std::strcmp(format,"ntfs")&&!std::strcmp(id,scope));
+    REQUIRE(purpose==IFS_FS_CREDENTIAL_AUTH&&cap>=sizeof response);
+    std::memcpy(out,response,sizeof response);*size=sizeof response;return 0;
+}
+static void historic_sector(u8*dst,const u8*src,u32 off,bool desx){
+    const u64 iv=0x169119629891ad13ULL+off;
+    auto ctx=EVP_CIPHER_CTX_new();REQUIRE(ctx);
+    const u8*key=response+16;
+    if(!desx){
+        REQUIRE(EVP_EncryptInit_ex(ctx,EVP_des_ede3_cbc(),nullptr,key,(const u8*)&iv)==1);
+        REQUIRE(EVP_CIPHER_CTX_set_padding(ctx,0)==1);
+        int n=0,tail=0;
+        REQUIRE(EVP_EncryptUpdate(ctx,dst,&n,src,512)==1&&n==512);
+        REQUIRE(EVP_EncryptFinal_ex(ctx,dst+n,&tail)==1&&!tail);
+    }else{
+        auto digest=[&](const char*salt,u8*md){
+            u8 input[28];std::memcpy(input,key,16);std::memcpy(input+16,salt,12);
+            unsigned n=0;
+            REQUIRE(EVP_Digest(input,sizeof input,md,&n,EVP_md5(),nullptr)==1&&n==16);
+        };
+        u8 a[16],b[16],des[24]{};
+        digest("Dan Simon  ",a);digest("Scott Field",b);
+        for(u32 i=0;i<24;i++)des[i]=a[8*((i%8)/4)+i%4]^a[8*((i%8)/4)+i%4+4];
+        // EDE with the same test key in all three positions implements
+        // one DES permutation using OpenSSL's built-in provider.
+        REQUIRE(EVP_DecryptInit_ex(ctx,EVP_des_ede3_ecb(),nullptr,des,nullptr)==1);
+        REQUIRE(EVP_CIPHER_CTX_set_padding(ctx,0)==1);
+        const u8*chain=(const u8*)&iv;
+        for(u32 i=0;i<512;i+=8){
+            u8 in[8];int n=0;
+            for(u32 j=0;j<8;j++)in[j]=src[i+j]^chain[j]^b[8+j];
+            REQUIRE(EVP_DecryptUpdate(ctx,dst+i,&n,in,8)==1&&n==8);
+            for(u32 j=0;j<8;j++)dst[i+j]^=b[j];
+            chain=dst+i;
+        }
+        int tail=0;REQUIRE(EVP_DecryptFinal_ex(ctx,dst+512,&tail)==1&&!tail);
+    }
+    EVP_CIPHER_CTX_free(ctx);
+}
+static void legacy_read(Driver&drv,u32 sector){
+    Disk disk(sector,16ull<<20);auto h=disk.host();init();h.credential=keys;
+    auto c=drv.c;
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_METADATA);
+    void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+    OK(drv.v->format(&h,1,"IMPORT",0));OK(c->mount(&h,&v,&info));
+    const auto file="/legacy";OK(c->create(v,file,IFS_FS_ENTRY_FILE));
+    std::vector<u8> data(1536),read(1536);
+    REQUIRE(RAND_bytes(data.data(),1487)==1);
+    OK(c->write(v,file,0,data.data(),1487));
+    IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
+    OK(m->get(v,file,&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
+    OK(m->set(v,file,&meta));OK(c->unmount(v));
+    size_t at[3];
+    for(u32 j=0;j<3;j++)at[j]=independent(disk,data,512*j);
+    h.credential=historic_key;
+    for(bool desx:{false,true}){
+        std::memset(response,0,sizeof response);
+        put(response,desx?16:24);put(response+8,desx?0x6604:0x6603);
+        REQUIRE(RAND_bytes(response+16,desx?16:24)==1);
+        std::memcpy(response+48,credential+32,448);
+        for(u32 j=0;j<3;j++)historic_sector(disk.image.data()+at[j],data.data()+j*512,j*512,desx);
+        auto writes=disk.io.writes;
+        OK(c->mount(&h,&v,&info));
+        for(u32 index:{0u,8u,47u,159u}){
+            response[index]^=1;
+            REQUIRE(c->read(v,file,0,read.data(),1)==IFS_FS_ACCESS);
+            response[index]^=1;
+        }
+        OK(c->read(v,file,0,read.data(),1487));
+        REQUIRE(!std::memcmp(read.data(),data.data(),1487));
+        OK(c->read(v,file,507,read.data(),980));
+        REQUIRE(!std::memcmp(read.data(),data.data()+507,980));
+        REQUIRE(c->write(v,file,0,"x",1)==IFS_FS_ACCESS);
+        REQUIRE(c->truncate(v,file,40)==IFS_FS_ACCESS);
+        OK(c->unmount(v));REQUIRE(writes==disk.io.writes&&!disk.allocated);
+        std::printf("Authorised %s EFS import and write refusal on %u-byte sectors PASS\n",desx?"DES-X":"3DES",sector);
+    }
+}
+static void fragmented(Driver&drv,u32 sector){
+    // Leave alternating occupied and free ranges on a small real
+    // formatted volume. Neither the plain file nor its replacement
+    // fits in any individual free range.
+    Disk d(sector,16ull<<20);
+    auto rw=d.host(),ro=d.host(true);rw.credential=keys;ro.credential=keys;init();
+    auto c=drv.c;
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_METADATA);
+    void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+    OK(drv.v->format(&rw,1,"SPANS",0));OK(c->mount(&rw,&v,&info));
+    const u32 unit=info.block_bytes;
+    const char*path="/spanned";OK(c->create(v,path,IFS_FS_ENTRY_FILE));
+    for(char k='a';k<='p';k++){
+        char name[]="/a";name[1]=k;
+        OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->truncate(v,name,unit*36));
+    }
+    OK(c->create(v,"/bulk",IFS_FS_ENTRY_FILE));
+    OK(drv.v->query(v,&info));REQUIRE(info.free_bytes>unit*12);
+    OK(c->truncate(v,"/bulk",info.free_bytes-unit*10));
+    for(char k='a';k<='p';k+=2){
+        char name[]="/a";name[1]=k;OK(c->remove(v,name));
+    }
+    std::vector<u8> value(unit*88+17),read(value.size());
+    for(u32 k=0;k<value.size();k++)value[k]=u8(k*5+k/91);
+    OK(c->write(v,path,0,value.data(),value.size()));
+    IfsFsExtentV2 extent[128]{};u32 n=0;
+    OK(drv.df->map(v,path,0,extent,128,&n));REQUIRE(n>=3);
+    IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
+    OK(m->get(v,path,&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
+    OK(m->set(v,path,&meta));
+    independent(d,value,unit*45);independent(d,value,unit*88);
+    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    OK(c->read(v,path,0,read.data(),read.size()));REQUIRE(value==read);
+    OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+    const auto off=36*unit-2;
+    OK(c->write(v,path,off,"crossing",8));std::memcpy(value.data()+off,"crossing",8);
+    meta.attributes&=~0x4000u;OK(m->set(v,path,&meta));
+    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    OK(c->read(v,path,0,read.data(),read.size()));REQUIRE(value==read);
+    u64 errors=1;OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(c->unmount(v));REQUIRE(!d.allocated);
+    std::printf("Fragmented NTFS DATA and EFS conversion with %u-byte sectors PASS\n",sector);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==2);Driver drv(argv[1],"ntfs");
@@ -46,6 +173,8 @@ int main(int argc,char**argv){
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_METADATA);
     auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_STREAMS);
     for(u32 sector:{512,4096}){
+        legacy_read(drv,sector);
+        fragmented(drv,sector);
         Disk d(sector);auto rw=d.host(),bare=d.host(),ro=d.host(true);rw.credential=keys;ro.credential=keys;
         void*v=nullptr;Info info{};info.structure_bytes=sizeof info;init();
         OK(drv.v->format(&rw,1,"FILES",0));OK(c->mount(&rw,&v,&info));

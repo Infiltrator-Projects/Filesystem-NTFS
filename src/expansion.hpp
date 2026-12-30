@@ -176,10 +176,10 @@
             TRY(commit(t));return rebind();
         }
     }
-    int change_names(const Change&ch,u32 id,Attr selected,u32 parent,u32 dest,const char*name){
+    int change_names(const Change&ch,u32 id,Attr selected,Attr partner,u32 parent,u32 dest,const char*name){
         const u64 ref=reference(rec(id));const u16 links=r16(rec(id)+18);
         const bool add=ch.op==Edit::hardlink,remove=ch.op==Edit::unlink;
-        const u16 remaining=links+add-remove;
+        const u16 remaining=links+add-remove-u32(bool(partner));
         EditSet t;u32 members=0;
         TRY(physical_visit(id,[&](Attr){++members;return ok;}));
         TRY(t.prepare(*this,2*members+5));
@@ -198,6 +198,7 @@
             u32 n=0;auto order=(Attr*)storage.p;
             const auto when=stamp(h);
             TRY(physical_visit(id,[&](Attr a){
+                if(a.p==partner.p)return ok;
                 if(a.p!=selected.p||add)order[n++]=a;
                 if(a.p!=selected.p||remove)return ok;
                 u8 raw[576];memcpy(raw,a.value(),66);u32 units;

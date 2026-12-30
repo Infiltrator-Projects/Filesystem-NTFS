@@ -6,6 +6,85 @@
 #include "security.hpp"
 #include "deep.hpp"
 #include "replay.hpp"
+// Build a controlled FILE_NAME namespace pair inside a dedicated
+// directory on the returned Windows volume. Start from ordinary hard
+// links and change the name types in both FILE and resident $I30.
+static void paired_names(Driver&d,Disk&disk){
+    auto c=d.c;auto h=disk.host();
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+    const auto normal="/paired/Normal document.txt",dos="/paired/NORMAL~1.TXT";
+    OK(c->mount(&h,&v,&info));
+    OK(c->create(v,"/paired",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,normal,IFS_FS_ENTRY_FILE));OK(c->write(v,normal,0,"kept",4));
+    OK(m->hardlink(v,normal,dos));OK(m->hardlink(v,normal,"/unrelated"));
+    IfsFsExtentV2 table[128]{},one[8]{};u32 extents=0,used=0;
+    OK(d.df->map(v,"/$MFT",0,table,128,&extents));
+    OK(d.df->map(v,normal,0,one,8,&used));
+    REQUIRE(used==1&&disk.image[64]==246);OK(c->unmount(v));
+    auto get=[](const u8*p,u32 n=4){u64 x=0;std::memcpy(&x,p,n);return x;};
+    auto file=disk.image.data()+one->physical_offset/1024*1024;
+    auto fix=[&](u8*r,bool protect){
+        REQUIRE(!std::memcmp(r,"FILE",4)&&get(r+6,2)==3);
+        auto usa=r+get(r+4,2);
+        for(int j=1;j<=2;j++){
+            u8*slot=r+j*512-2;
+            if(protect){std::memcpy(usa+j*2,slot,2);std::memcpy(slot,usa,2);}
+            else{REQUIRE(!std::memcmp(slot,usa,2));std::memcpy(slot,usa+j*2,2);}
+        }
+    };
+    u64 parent=0;
+    auto change=[&](u8*fn){
+        for(u32 j=0;j<2;j++){
+            auto name=(j?dos:normal)+8;
+            if(fn[64]!=std::strlen(name))continue;
+            for(u32 i=0;i<fn[64];i++)REQUIRE(get(fn+66+2*i,2)==u8(name[i]));
+            REQUIRE(!parent||parent==get(fn,6));parent=get(fn,6);
+            fn[65]=j+1;return 1u<<j;
+        }
+        return 0u;
+    };
+    auto modify=[&](u8*r,bool index){
+        fix(r,false);u32 mask=0;
+        for(u32 p=get(r+20,2);p<1016&&get(r+p)!=UINT32_MAX;){
+            auto a=r+p;auto len=get(a+4);REQUIRE(len>=24&&len<=1024-p);
+            if(!index&&get(a)==0x30)mask|=change(a+get(a+20,2));
+            if(index&&get(a)==0x90){
+                auto root=a+get(a+20,2)+16;REQUIRE(!root[12]);
+                for(u32 k=get(root);k+16<=get(root+4);){
+                    auto entry=root+k;if(get(entry+12,2)&2)break;
+                    mask|=change(entry+16);REQUIRE(get(entry+8,2)>=16);k+=get(entry+8,2);
+                }
+            }
+            p+=len;
+        }
+        REQUIRE(mask==3);fix(r,true);
+    };
+    modify(file,false);
+    u8*folder=nullptr;
+    for(u32 k=0;k<extents;k++){
+        auto&e=table[k];
+        if(parent*1024>=e.logical_offset&&(parent+1)*1024<=e.logical_offset+e.length)
+            folder=disk.image.data()+e.physical_offset+(parent*1024-e.logical_offset);
+    }
+    REQUIRE(folder);modify(folder,true);
+    const auto base=disk.image;
+    for(int test=0;test<4;test++){
+        std::memcpy(disk.image.data(),base.data(),base.size());
+        OK(c->mount(&h,&v,&info));char out[4];
+        OK(c->read(v,dos,0,out,4));REQUIRE(!std::memcmp(out,"kept",4));
+        if(test<2)OK(c->remove(v,test?dos:normal));
+        else OK(c->rename(v,test==2?normal:dos,"/paired/result"));
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        Entry e{};e.structure_bytes=sizeof e;
+        REQUIRE(c->stat(v,normal,&e)==IFS_FS_NOT_FOUND&&c->stat(v,dos,&e)==IFS_FS_NOT_FOUND);
+        if(test>=2)OK(c->write(v,"/paired/result",0,"done",4));
+        OK(c->read(v,"/unrelated",0,out,4));REQUIRE(!std::memcmp(out,test>=2?"done":"kept",4));
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("NTFS Win32 and DOS name pair, removal and rename through both aliases, retained hard link PASS");
+}
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
@@ -135,6 +214,16 @@ int main(int argc,char**argv){
                 OK(c->write(v,"/lab/third",0,"provider",8));
                 OK(c->remove(v,"/alias"));
                 exercise_encoding(driver,v,true);
+                Entry policy{};policy.structure_bytes=sizeof policy;
+                int check=c->stat(v,"/windows-packed",&policy);
+                if(!check){
+                    REQUIRE(policy.attributes&0x800);
+                    OK(c->create(v,"/windows-packed/provider",IFS_FS_ENTRY_FILE));
+                    OK(c->stat(v,"/windows-packed/provider",&policy));
+                    REQUIRE(policy.attributes&0x800);
+                    OK(c->write(v,"/windows-packed/provider",0,"inherited",9));
+                }else REQUIRE(check==IFS_FS_NOT_FOUND); // Older exchange images.
+                std::puts("NTFS directory compression inheritance, clear policy and rename PASS");
                 OK(c->read(v,"/lab/final",0,buf,8));REQUIRE(!std::memcmp(buf,"provider",8));
             }
             REQUIRE(sparse||!std::strcmp(argv[5],"compressed"));
@@ -168,7 +257,10 @@ int main(int argc,char**argv){
             REQUIRE(envelope==after);OK(c->unmount(v));
             std::puts("Windows EFS envelope preserved and access without credentials denied PASS");
         }
-        if(argc==6&&!std::strcmp(argv[5],"reparse"))active_log(driver,disk);
+        if(argc==6&&!std::strcmp(argv[5],"reparse")){
+            paired_names(driver,disk);
+            active_log(driver,disk);
+        }
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
     }

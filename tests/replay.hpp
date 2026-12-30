@@ -12,6 +12,10 @@ static void active_log(Driver&d,Disk&disk){
     OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->write(v,name,0,"previous",8));
     const char*peer="/parallel";
     OK(c->create(v,peer,IFS_FS_ENTRY_FILE));OK(c->write(v,peer,0,"starting",8));
+    auto streams=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_STREAMS);
+    REQUIRE(streams);
+    std::vector<u8> bulk(5003,'x');u32 written=0;
+    OK(streams->write(v,peer,"bulk",0,bulk.data(),bulk.size(),&written));REQUIRE(written==bulk.size());
     IfsFsExtentV2 log[128]{},mft[128]{},record[8]{},other[8]{};
     u32 logs=0,extents=0,files=0,peers=0;
     OK(d.df->map(v,peer,0,other,8,&peers));REQUIRE(peers==1);
@@ -50,6 +54,40 @@ static void active_log(Driver&d,Disk&disk){
     auto page=locate(base);
     REQUIRE(get(page+24,2)==328&&get(page+168)==checkpoint);
     const auto prior=disk.image;
+    // A controlled 2.0 layout, using the Windows checkpoint payload.
+    // Exercise the second bank, a disagreement and a newer tail.
+    for(int trial=0;trial<5;trial++){
+        std::memcpy(disk.image.data(),prior.data(),prior.size());
+        const u64 block=34*4096;
+        const u64 seq=(checkpoint|mask)+1+(block+64)/8;
+        const u64 tip=seq+13;
+        auto target=locate(block);
+        std::memcpy(target,prior.data()+(page-disk.image.data()),4096);
+        fix(target,false);put(target+8,tip);put(target+32,tip);
+        put(target+64,seq);put(target+168,tip);put(target+224,seq);put(target+320,seq);
+        fix(target,true);
+        for(u32 j=2;j<34;j++)std::memset(locate(4096*j),0xff,4096);
+        for(u32 j:{2u,33u}){
+            auto tail=locate(4096*j);std::memcpy(tail,target,4096);
+            fix(tail,false);put(tail+60,block,4);
+            if(j==33&&trial==0)put(tail+32,tip+1);
+            if(j==33&&trial==1)tail[288]^=1;
+            if(j==33&&trial==2)put(tail+60,block-4096,4);
+            fix(tail,true);
+        }
+        for(u32 j=0;j<2;j++){
+            auto p=locate(j*4096);fix(p,false);
+            put(p+26,0,2);put(p+28,2,2);put(p+48,tip);
+            put(p+112,seq);put(p+120,tip);
+            if(trial==3&&j)put(p+26,1,2);
+            fix(p,true);
+        }
+        const auto writes=disk.io.writes;
+        if(trial<4)REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);
+        else{OK(c->mount(&rw,&v,&info));OK(c->unmount(v));}
+        REQUIRE(writes==disk.io.writes&&!disk.allocated);
+    }
+    std::puts("Controlled clean LFS 2.0 checkpoint and both tail banks PASS");
     for(int trial=0;trial<9;trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());fix(page,false);
         const u64 begin=checkpoint+20,update=begin+16,last=update+13;
@@ -290,4 +328,160 @@ static void active_log(Driver&d,Disk&disk){
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::puts("Interleaved LFS 1.1 transaction slots, isolated undo, commit and stale chains PASS");
+    // Use the fresh checkpoint from the preceding repair. Create a
+    // named value, shift it by appending to the main stream, then
+    // update it using its new offset. Exercise undo at different LSNs.
+    const auto checkpointed=disk.image;
+    const auto txbase=get(head+48);
+    auto records=locate((txbase&mask)*8-168);
+    const u32 next=attr+get(file+attr+4,4);
+    REQUIRE(get(file+next,4)==UINT32_MAX&&next==data+8);
+    const u32 remote=attr+get(file_b+attr+4,4);
+    REQUIRE(get(file_b+remote,4)==128&&file_b[remote+8]&&get(file_b+remote+48)==bulk.size());
+    for(int trial=0;trial<=15;trial++){
+        std::memcpy(disk.image.data(),checkpointed.data(),checkpointed.size());
+        fix(records,false);
+        u32 at=328,len=0;
+        u64 prev=0,undo=0;
+        auto frame=[&](u32 op,u32 size){
+            auto p=records+at;
+            REQUIRE(at+48+size<=4096);
+            std::memset(p,0,48+size);
+            put(p,txbase+(at-168)/8);put(p+8,prev);prev=get(p);
+            put(p+24,size,4);put(p+28,get(head+132,2),2);put(p+32,1,4);put(p+36,24,4);
+            auto q=p+48;put(q,op,2);put(q+4,40,2);put(q+12,24,2);put(q+32,UINT64_MAX);
+            at+=48+size;len=size;return q;
+        };
+        auto opened=frame(28,80);put(opened+6,40,2);put(opened+8,80,2);
+        put(opened+40,UINT32_MAX,4);put(opened+48,128,4);
+        put(opened+56,get(disk.image.data()+mft[0].physical_offset+16,2)<<48);
+        auto edit=[&](u32 op,u32 off,u32 start,const void*to,u32 n,const void*from,u32 m){
+            const u32 back=40+((n+7)&~7u);
+            auto q=frame(op,back+((m+7)&~7u));
+            put(q-32,undo);undo=prev;
+            put(q+2,op==7?7:11-op,2);put(q+6,n,2);put(q+8,back,2);put(q+10,m,2);
+            put(q+14,1,2);put(q+16,off,2);put(q+18,start,2);put(q+20,(relative%4096)/512,2);
+            put(q+22,2,2);put(q+24,relative/4096);put(q+32,slot/4096);
+            if(n)std::memcpy(q+40,to,n);
+            if(m)std::memcpy(q+back,from,m);
+            return q;
+        };
+        u8 named[40]{};
+        put(named,128,4);put(named+4,40,4);named[9]=4;named[10]=24;
+        put(named+14,get(file+40,2),2);put(named+16,4,4);named[20]=32;
+        for(u32 j=0;j<4;j++)named[24+2*j]="more"[j];
+        std::memcpy(named+32,"head",4);
+        auto add=edit(5,next,0,named,40,nullptr,0);
+        const u64 added=prev;
+        auto append=edit(7,attr,data-attr+8,"-and-expanded",13,nullptr,0);
+        const auto extended=prev;
+        auto rename_value=edit(7,next+16,32,"stream",6,"head",4);
+        if(trial==0)add[40]=16; // Reject non-stream creation.
+        if(trial==1)put(add+40+14,get(file+attr+14,2),2); // Duplicate instance.
+        if(trial==2)put(append+18,data-attr+7,2); // Missing suffix.
+        if(trial==3)put(rename_value+16,next,2); // Stale offset.
+        if(trial==4)rename_value[48]^=1; // Wrong prior bytes.
+        if(trial==5)put(append+18,1,2); // Attribute header.
+        if(trial==6||trial==7||trial==8){
+            // Model a flushed prefix, without a commit.
+            fix(file,false);
+            const u32 shift=trial==6?0:16;
+            std::memmove(file+next+40+shift,file+next,8);
+            std::memcpy(file+next+shift,named,40);
+            put(file+40,get(named+14,2)+1,2);put(file+24,next+shift+48,4);
+            if(shift){
+                std::memcpy(file+next,"-and-expanded",13);
+                std::memset(file+next+13,0,3);
+                put(file+attr+4,data-attr+24,4);put(file+attr+16,21,4);
+            }
+            if(trial==8){
+                put(file+next+shift+16,6,4);std::memcpy(file+next+shift+32,"stream",6);
+            }
+            put(file+8,trial==6?added:trial==7?extended:prev);fix(file,true);
+        }else{
+            if(trial==9||trial==10){
+                put(named+16,6,4);std::memcpy(named+32,"stream",6);
+                edit(6,next+16,0,nullptr,0,named,40);
+                if(trial==9)edit(7,attr,data-attr,nullptr,0,"verified-and-expanded",21);
+                else edit(7,attr,data-attr+3,"y",1,"ified-and-expanded",18);
+            }
+            if(trial==11){
+                auto q=edit(7,attr,data-attr+21,nullptr,0,nullptr,0);
+                put(q+6,1024,2);put(q-8,2,2); // No space in the FILE.
+            }
+            if(trial==9||trial>=12){
+                u8 from[24],to[24];
+                put(from,get(file_b+remote+40));put(from+8,bulk.size());put(from+16,bulk.size());
+                put(to,get(from));put(to+8,trial==9?2048:bulk.size());put(to+16,trial==9?2048:6087);
+                if(trial==12)put(from+16,5002);
+                if(trial==13)put(to+16,get(from)+1);
+                if(trial==14)put(to+8,5500);
+                auto sizes=edit(11,remote,0,to,24,from,24);
+                put(sizes+2,11,2);put(sizes+20,(rel_b%4096)/512,2);
+                put(sizes+24,rel_b/4096);put(sizes+32,slot_b/4096);
+            }
+            auto done=frame(27,40);put(done+2,1,2);put(done+8,40,2);
+        }
+        put(records+8,prev);put(records+32,prev);put(records+24,at,2);fix(records,true);
+        for(u32 j=0;j<2;j++){
+            auto cp=locate(j*4096);fix(cp,false);
+            put(cp+48,prev);put(cp+62,0,2);put(cp+80,len,4);fix(cp,true);
+        }
+        auto writes=disk.io.writes;
+        if(trial<=5||(trial>=11&&trial<15)){
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
+            continue;
+        }
+        if(trial==15){
+            const auto active=disk.image;
+            for(u32 barrier=1;barrier<=6;barrier++){
+                std::memcpy(disk.image.data(),active.data(),active.size());
+                OK(c->mount(&rw,&v,&info));
+                disk.fail_flush=disk.io.flushes+barrier;
+                u64 done=0;REQUIRE(d.v->repair(v,0,&done)!=0);
+                REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_flush=0;
+                writes=disk.io.writes;
+                if(barrier==4){
+                    // A different newer tail must never be mistaken
+                    // for a checkpoint written by this recovery.
+                    auto tail=locate(8192);tail[400]^=1;
+                    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes);
+                    tail[400]^=1;
+                }
+                if(barrier==5){
+                    head[4096+48+40]^=1;
+                    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes);
+                    head[4096+48+40]^=1;
+                }
+                OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
+                OK(d.v->repair(v,0,&done));REQUIRE(done==(barrier!=6?2u:0u));
+                if(barrier>=2)REQUIRE(disk.io.writes-writes==6-barrier);
+                OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+                char readback[22]{};OK(c->read(v,name,0,readback,21));
+                REQUIRE(!std::strcmp(readback,"verified-and-expanded"));
+                OK(c->unmount(v));REQUIRE(!disk.allocated);
+            }
+            std::memcpy(disk.image.data(),active.data(),active.size());writes=disk.io.writes;
+            std::puts("LFS cold restart after each of six flush failures and foreign checkpoint rejection PASS");
+        }
+        OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
+        u64 repaired=0;OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==(trial==9||trial==15?2u:1u));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        const char*expected=trial<=8?"verified":trial==9?"":trial==10?"very":"verified-and-expanded";
+        Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,name,&e));
+        REQUIRE(e.size_bytes==std::strlen(expected));
+        char actual[32]{};if(e.size_bytes)OK(c->read(v,name,0,actual,e.size_bytes));
+        REQUIRE(!std::strcmp(actual,expected));
+        u32 got=0;int status=streams->read(v,name,"more",0,actual,sizeof actual,&got);
+        if(trial==15)REQUIRE(!status&&got==6&&!std::memcmp(actual,"stream",6));
+        else REQUIRE(status==IFS_FS_NOT_FOUND);
+        std::vector<u8> check(8192,0xcc);
+        OK(streams->read(v,peer,"bulk",0,check.data(),check.size(),&got));
+        REQUIRE(got==(trial==9?2048:trial==15?6087:bulk.size()));
+        for(u32 k=0;k<got;k++)REQUIRE(check[k]==(k<bulk.size()?'x':0));
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));writes=disk.io.writes;
+        OK(d.v->repair(v,0,&repaired));REQUIRE(!repaired&&writes==disk.io.writes);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("LFS resident create, shift, delete, grow, truncate, undo and nonresident EOF with zero extension PASS");
 }

@@ -93,15 +93,18 @@
     }
     int stage_bytes(EditSet&t,Builder&b,u32 type,const char*name,const u8*p,u32 bytes){
         const auto n=ceildiv(bytes,g.C);
-        const u64 at=take(t.map.p,n);if(!at)return full;
-        TRY(b.extent(type,bytes,g.C,at,name));
+        Spans spans;TRY(spans.init(h));
+        TRY(allocate_runs(t.map.p,n,spans));
+        TRY(b.remote(type,bytes,g.C,spans.list,spans.count,name));
         Buffer block;TRY(block.alloc(h,g.C));
-        for(u32 k=0;k<n;k++){
+        u32 k=0;
+        for(u32 r=0;r<spans.count;r++)for(u64 j=0;j<spans.list[r].count;j++,k++){
+            u64 at=spans.list[r].at+j;
             if(cancelled(h))return busy;
             const u32 len=min(g.C,bytes-k*g.C);
             memcpy(block.p,p+k*g.C,len);
             if(len<g.C)memset(block.p+len,0,g.C-len);
-            TRY(write((at+k)*g.C,block.p,g.C));TRY(verify((at+k)*g.C,block.p,g.C));
+            TRY(write(at*g.C,block.p,g.C));TRY(verify(at*g.C,block.p,g.C));
         }
         return ok;
     }

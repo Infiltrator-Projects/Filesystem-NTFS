@@ -3,10 +3,19 @@
     // Check all updates and ownership before issuing any write.
     struct ReplayPlan {
         Buffer source,images;
-        u32 count=0,next_page=0;
+        u32 count=0,next_page=0,resume=0;
         u64 first=0;
     } log_plan;
     bool log_active=false;
+    static void finish_page(u8*p,u64 first){
+        memset(p+328,0,4096-328);
+        w64(p+8,first+13);w64(p+32,first+13);w16(p+20,1);w16(p+22,1);w16(p+24,328);
+        w64(p+64,first);w64(p+168,first+13);w64(p+224,first);w64(p+320,first);
+    }
+    static void finish_restart(u8*r,u64 first){
+        w64(r,first+13);w16(r+14,2);w32(r+32,112);
+        w64(r+64,first);w64(r+72,first+13);
+    }
     int prepare_log(Attr log,const u8*restart){
         auto&plan=log_plan;
         const u64 current=r64(restart),client=r64(restart+72);
@@ -80,6 +89,22 @@
            r16(p+112)||r64(p+168)!=client||r32(p+192)!=112||r32(p+200)!=2||
            r64(p+216)!=1||r64(p+224)!=start||r64(p+320)!=start)return unsupported;
         for(u32 j=232;j<280;j+=8)if(r64(p+j))return unsupported;
+        // An earlier repair may have stopped between durable writes.
+        // Derive the exact replacement page and tail copies from the
+        // verified source, including both update sequence generations.
+        const auto first=pages[total].first;
+        if(first>UINT64_MAX-13)return unsupported;
+        const bool split_restart=!same(restart,restart+4096,224);
+        if(split_restart){
+            u8 expected[224];memcpy(expected,restart,224);finish_restart(expected,first);
+            if(!same(expected,restart+4096,224))return unsupported;
+        }
+        Buffer replacement;TRY(replacement.alloc(h,8192,false));
+        auto expected=replacement.p,tail_copy=expected+4096;
+        memcpy(expected,p,4096);finish_page(expected,first);protect(expected);
+        memcpy(tail_copy,expected,4096);TRY(restore(tail_copy,4096,"RCRD"));
+        w64(tail_copy+8,pages[total].physical);protect(tail_copy);
+        plan.resume=0;
         // A tail page can be newer than either restart area. Do not
         // replay a stale transaction or overlook a later page write.
         Buffer scan;TRY(scan.alloc(h,4096,false));
@@ -91,6 +116,12 @@
             TRY(transfer(log,i,scan.p,4096));auto q=scan.p;
             if(!same(q,"RCRD",4)){
                 if(r32(q)&&r32(q)!=UINT32_MAX)return unsupported;
+                continue;
+            }
+            if(r64(q+32)==first+13){
+                const u32 part=i==pages[total].physical?1:i==8192?2:i==12288?4:0;
+                if(!part||!same(q,part==1?expected:tail_copy,4096))return corrupt;
+                plan.resume|=part;
                 continue;
             }
             // Windows can leave a duplicate of the original checkpoint
@@ -113,6 +144,9 @@
                    !same(q+64,original+64,end-64))return corrupt;
             }
         }
+        if((plan.resume!=0&&plan.resume!=1&&plan.resume!=3&&plan.resume!=7)||
+           (split_restart&&plan.resume!=7))return corrupt;
+        if(split_restart)plan.resume|=8;
         // Slots are offsets into the native transaction table. A slot
         // can be reused after ForgetTransaction. Keep the old history
         // until all FILE records have been validated.
@@ -121,7 +155,12 @@
             u32 slot,target;
             bool committed,forgotten;
         };
-        struct Update {u32 id,offset,n;const u8*after,*before;u64 lsn;Transaction*tx;};
+        struct Update {
+            u32 id,kind,offset,within,newlen,oldlen;
+            const u8*after,*before;
+            u64 lsn;
+            Transaction*tx;
+        };
         constexpr u32 capacity=512;
         Buffer history,transactions;
         TRY(history.alloc(h,capacity*sizeof(Update)));
@@ -185,18 +224,24 @@
             const u32 operation=r16(op);
             const bool zr=r16(frame+40)&2,zu=r16(frame+40)&4;
             if(redo%8||back%8||redo>length||back>length||
-               (!zr&&(redo<40||newlen>length-redo))||(!zu&&oldlen>length-back))return corrupt;
+               (!zr&&newlen&&(redo<40||newlen>length-redo))||(!zu&&oldlen>length-back))return corrupt;
             if(operation==28){
                 if(zr||tx->previous||newlen!=40||oldlen||r16(op+2)||r16(op+14)||r64(frame+16))return unsupported;
                 auto opened=op+redo;
                 if(r32(opened)!=UINT32_MAX||r32(opened+8)!=stream||r64(opened+16)!=reference(rec(0))||
                    r32(opened+12)||r64(opened+32))return unsupported;
                 tx->target=r16(op+12);if(tx->target<24||(tx->target-24)%40)return corrupt;
-            }else if(operation==7){
-                if(!tx->target||tx->committed||n>=capacity||r16(op+2)!=7||r16(op+12)!=tx->target||
-                   r16(op+14)!=1||!newlen||oldlen!=newlen||(!zu&&back<40)||
-                   (!zr&&!zu&&back<redo+newlen)||
+            }else if(operation==5||operation==6||operation==7||operation==11){
+                if(!tx->target||tx->committed||n>=capacity||r16(op+12)!=tx->target||
+                   r16(op+14)!=1||(!newlen&&!oldlen)||newlen>g.R||oldlen>g.R||
+                   (!zu&&oldlen&&back<40)||(!zr&&!zu&&oldlen&&newlen&&back<redo+newlen)||
                    r64(frame+16)!=tx->undo||g.R>g.C)return unsupported;
+                if(operation==7){
+                    if(r16(op+2)!=7)return unsupported;
+                }else if(operation==11){
+                    if(zr||zu||r16(op+18)||r16(op+2)!=11||newlen!=24||oldlen!=24)return unsupported;
+                }else if(zr||zu||r16(op+18)||r16(op+2)!=11-operation||
+                         (operation==5?oldlen:newlen))return unsupported;
                 const u64 vcn=r64(op+24),within=u64(r16(op+20))*512;
                 if(vcn>=g.clusters||within%g.R||within+g.R>g.C)return corrupt;
                 const u64 pos=vcn*g.C+within,id=pos/g.R;
@@ -209,23 +254,13 @@
                 if(lcn/g.C!=r64(op+32))return corrupt;
                 auto info=attr(rec(base_id),standard);
                 if(!info||info.remote()||info.size()<36||r32(info.value()+32)&0x4400)return unsupported;
-                Attr a{};TRY(visit(rec(id),g.R,[&](Attr x){
-                    if(u32(x.p-rec(id))==r16(op+16))a=x;
-                    return ok;
-                }));
-                if(!a||a.remote()||r16(a.p+12))return unsupported;
-                const u32 begin=r16(op+18),value=r16(a.p+20);
-                // STANDARD_INFORMATION contains four FILETIMEs before
-                // the file attributes. Never treat user flags or ACL
-                // references as timestamp data.
-                if(a.type()!=stream&&(a.type()!=standard||a.p!=info.p||
-                   begin+newlen>value+32))return unsupported;
-                if(begin<value||begin+newlen>value+a.size())return corrupt;
-                const u32 offset=r16(op+16)+begin;
-                // LFS may omit a zero-valued buffer while retaining its
-                // length. Its contents still participate in history checks.
+                // Earlier size changes can shift the target. Resolve the
+                // attribute against the image at this LSN, never by an
+                // offset into the current on-disk record.
+                if(operation!=7&&(ref||listed(id)||r32(info.value()+32)&0xa00))return unsupported;
                 if((zr||zu)&&!zero.p)TRY(zero.alloc(h,g.R));
-                changes[n++]={u32(id),offset,newlen,zr?zero.p:op+redo,zu?zero.p:op+back,lsn,tx};
+                changes[n++]={u32(id),operation,r16(op+16),r16(op+18),newlen,oldlen,
+                              zr?zero.p:op+redo,zu?zero.p:op+back,lsn,tx};
                 tx->undo=lsn;
             }else if(operation==26||operation==27){
                 if(!tx->undo||newlen||oldlen||r16(op+14)||r64(frame+16)||
@@ -239,6 +274,91 @@
         if(!n)return unsupported;
         for(u32 j=0;j<used_slots;j++)if(!slots[j].undo)return unsupported;
         TRY(plan.images.alloc(h,u64(n)*(g.R+4)));plan.count=0;
+        // Each operation is reversible on a scratch FILE image. Check
+        // the full input span before changing lengths or moving a tail.
+        auto apply=[&](u8*r,const Update&op,bool forward)->int{
+            const u32 from=forward?op.oldlen:op.newlen,to=forward?op.newlen:op.oldlen;
+            const u8*before=forward?op.before:op.after,*after=forward?op.after:op.before;
+            const u32 off=op.offset,used=r32(r+24);
+            Attr a{};
+            u32 end=r16(r+20);
+            TRY(visit(r,g.R,[&](Attr item){
+                if(u32(item.p-r)==off)a=item;
+                end=(item.p-r)+r32(item.p+4);
+                return ok;
+            }));
+            if(op.kind==11){
+                // LOG_NEW_ATTRIBUTE_SIZES orders the fields as allocation,
+                // valid data, EOF. The nonresident header stores EOF first.
+                // Do not expose previously uninitialised disk contents.
+                if(!a||!a.remote()||a.type()!=stream||r16(a.p+12)||r64(a.p+16)||
+                   r64(op.after)!=r64(op.before)||r64(op.after+8)>r64(op.before+8))return unsupported;
+                const u64 allocation=r64(a.p+40);
+                if(allocation!=r64(before)||allocation%g.C||allocation/g.C!=r64(a.p+24)+1||
+                   r64(before+8)!=a.initial()||r64(before+16)!=a.size()||a.size()>allocation||
+                   r64(after+8)>r64(after+16)||r64(after+16)>allocation)return corrupt;
+                TRY(a.runs(g.clusters,[](u64,u64,u64,bool hole){return hole?corrupt:ok;}));
+                w64(a.p+48,r64(after+16));w64(a.p+56,r64(after+8));
+                return ok;
+            }
+            if(op.kind!=7){
+                // CreateAttribute/DeleteAttribute for an unindexed,
+                // resident named DATA stream in one base FILE. No
+                // allocation, list entries or hard links may change.
+                const auto raw=from?before:after;
+                const u32 bytes=from?from:to;
+                if(bytes<32||bytes%8||(!a&&off!=end)||r32(raw)!=stream||
+                   r32(raw+4)!=bytes||raw[8]||!raw[9]||r16(raw+10)!=24||
+                   r16(raw+12)||r16(raw+22)||r16(raw+14)==65535)return unsupported;
+                const u32 value=r16(raw+20);
+                if(value!=align(24+raw[9]*2,8)||value>bytes||
+                   r32(raw+16)>bytes-value||align(value+r32(raw+16),8)!=bytes)return corrupt;
+                char name[768];TRY(decode(raw+24,raw[9],name,sizeof name));
+                StreamKey key;TRY(stream_key(name,key));
+                if(key.units!=raw[9]||!same(raw+24,key.name,key.units*2))return corrupt;
+                if(from){
+                    if(!a||r32(a.p+4)!=bytes||!same(a.p,raw,bytes))return corrupt;
+                    memmove(r+off,r+off+bytes,used-off-bytes);
+                    memset(r+used-bytes,0,bytes);
+                }else{
+                    if(bytes>g.R-used)return corrupt;
+                    TRY(visit(r,g.R,[&](Attr other){
+                        if(r16(other.p+14)==r16(raw+14))return corrupt;
+                        const int order=other.type()==stream?compare_stream(other,key):
+                                        other.type()<stream?-1:1;
+                        if(!order||(other.p<r+off)!=(order<0))return corrupt;
+                        return ok;
+                    }));
+                    memmove(r+off+bytes,r+off,used-off);
+                    memcpy(r+off,raw,bytes);
+                    // Attribute instance numbers are monotonic on undo.
+                    if(r16(r+40)<=r16(raw+14))w16(r+40,r16(raw+14)+1);
+                }
+                w32(r+24,used-from+to);
+                return visit(r,g.R,[](Attr){return ok;});
+            }
+            if(!a||a.remote()||r16(a.p+12))return unsupported;
+            const u32 begin=op.within,value=r16(a.p+20);
+            if(a.type()!=stream){
+                if(a.type()!=standard||r64(r+32)||from!=to||begin+to>value+32)return unsupported;
+            }
+            if(begin<value||begin+from>value+a.size()||
+               !same(a.p+begin,before,from))return corrupt;
+            if(from!=to){
+                // Unequal lengths describe the complete suffix, including
+                // append and truncate. Preserve subsequent attributes,
+                // their instance IDs and the FILE end marker.
+                const u32 was=r32(a.p+4),now=align(begin+to,8);
+                if(begin+from!=value+a.size()||was!=align(begin+from,8)||
+                   now>g.R-used+was)return corrupt;
+                memmove(a.p+now,a.p+was,used-off-was);
+                if(now<was)memset(r+used-(was-now),0,was-now);
+                memset(a.p+begin+to,0,now-begin-to);
+                w32(r+24,used-was+now);w32(a.p+4,now);w32(a.p+16,begin+to-value);
+            }
+            if(to)memcpy(a.p+begin,after,to);
+            return ok;
+        };
         // Anchor each FILE at its own on-disk LSN. Walk the applied
         // prefix backwards, checking each after-image, to reconstruct
         // the original. Then verify every before-image in time order.
@@ -257,8 +377,7 @@
                 const auto&op=changes[k];
                 if(op.id!=id||op.lsn>seen)continue;
                 if(op.lsn==seen)anchored=true;
-                if(!same(dst+op.offset,op.after,op.n))return corrupt;
-                memcpy(dst+op.offset,op.before,op.n);
+                TRY(apply(dst,op,false));
             }
             if(!anchored)return unsupported;
             // A committed update after an outstanding one on the same
@@ -269,17 +388,18 @@
             for(u32 k=j;k<n;k++){
                 const auto&op=changes[k];
                 if(op.id!=id)continue;
-                if(!same(dst+op.offset,op.before,op.n))return corrupt;
-                memcpy(dst+op.offset,op.after,op.n);
+                TRY(apply(dst,op,true));
                 if(!op.tx->committed)pending=true;
                 else if(pending)return unsupported;
                 else final_lsn=op.lsn;
             }
             for(u32 k=n;k-->j;){
                 const auto&op=changes[k];
-                if(op.id==id&&!op.tx->committed)memcpy(dst+op.offset,op.before,op.n);
+                if(op.id==id&&!op.tx->committed)TRY(apply(dst,op,false));
             }
+            TRY(visit(dst,g.R,[](Attr){return ok;}));
             w64(dst+8,final_lsn);
+            if(plan.resume&&!same(dst,rec(id),g.R))return corrupt;
         }
         plan.next_page=pages[total].physical;plan.first=pages[total].first;
         if((plan.first&mask)*8!=plan.next_page+64u)return corrupt;
@@ -294,20 +414,17 @@
         auto p=next.p;memcpy(p,plan.source.p+8192,4096);TRY(restore(p,4096,"RCRD"));
         // Reuse the OS's empty checkpoint template, with a fresh LSN,
         // after the transaction. Preserve the previous page until durable.
-        memset(p+328,0,4096-328);
-        const u64 checkpoint=plan.first+13;
-        w64(p+8,checkpoint);w64(p+32,checkpoint);w16(p+20,1);w16(p+22,1);w16(p+24,328);
-        w64(p+64,plan.first);w64(p+168,checkpoint);w64(p+224,plan.first);w64(p+320,plan.first);
+        finish_page(p,plan.first);
         for(u32 j=0;j<2;j++){
             auto head=heads.p+4096*j;TRY(restore(head,4096,"RSTR"));
-            auto r=head+48;
-            w64(r,checkpoint);w16(r+14,2);w32(r+32,112);
-            w64(r+64,plan.first);w64(r+72,checkpoint);protect(head);
+            finish_restart(head+48,plan.first);protect(head);
         }
         if(cancelled(h))return busy;
         failed=true;
-        for(u32 j=0;j<plan.count;j++){
-            auto item=plan.images.p+(g.R+4)*j;TRY(save(r32(item),item+4));
+        if(!plan.resume){
+            for(u32 j=0;j<plan.count;j++){
+                auto item=plan.images.p+(g.R+4)*j;TRY(save(r32(item),item+4));
+            }
         }
         TRY(flush());
         auto write_page=[&](u32 at,u8*page){
@@ -316,10 +433,13 @@
             TRY(transfer(log,at,verify.p,4096));
             return same(verify.p,page,4096)?ok:io;
         };
-        protect(p);TRY(write_page(plan.next_page,p));
+        protect(p);
+        if(!(plan.resume&1))TRY(write_page(plan.next_page,p));
         TRY(restore(p,4096,"RCRD"));w64(p+8,plan.next_page);protect(p);
-        TRY(write_page(8192,p));TRY(write_page(12288,p));
-        TRY(write_page(4096,heads.p+4096));TRY(write_page(0,heads.p));
+        if(!(plan.resume&2))TRY(write_page(8192,p));
+        if(!(plan.resume&4))TRY(write_page(12288,p));
+        if(!(plan.resume&8))TRY(write_page(4096,heads.p+4096));
+        TRY(write_page(0,heads.p));
         TRY(checkpoint_log(log));TRY(check());
         number=plan.count;dirty=failed=log_active=false;plan.images.reset();plan.source.reset();
         return ok;

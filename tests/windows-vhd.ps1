@@ -112,11 +112,41 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($grown) -cne 'grown') { throw 'Expanded MFT write failed' }
             Write-Output 'Windows read and wrote the original and newly allocated MFT segments'
         } elseif ($VerifyReturn) {
-            if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified') {
+            if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
+                [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"
             }
             if ([IO.File]::ReadAllText("$drive\parallel") -cne 'finished') { throw 'Second transaction mismatch' }
+            $resized = [IO.File]::ReadAllBytes("$drive\parallel:bulk")
+            if ($resized.Length -ne 6087 -or $resized[5002] -ne 120 -or
+                ($resized[5003..6086] | Where-Object { $_ -ne 0 })) {
+                throw 'Invalid NTFS valid-data boundary after recovery'
+            }
             Write-Output "Windows verified both interleaved transactions on $kind"
+            if ([IO.File]::ReadAllText("$drive\paired\result") -cne 'done' -or
+                [IO.File]::ReadAllText("$drive\unrelated") -cne 'done' -or
+                [IO.File]::Exists("$drive\paired\NORMAL~1.TXT") -or
+                [IO.File]::Exists("$drive\paired\Normal document.txt")) {
+                throw 'Win32 and DOS link pair was not renamed as one file'
+            }
+            $nested = "$drive\packed-dir\nested"
+            foreach ($child in "$nested\second","$drive\windows-packed\provider",$nested) {
+                if (!([IO.File]::GetAttributes($child) -band [IO.FileAttributes]::Compressed)) {
+                    throw "Missing compression on $child"
+                }
+            }
+            if (([IO.File]::GetAttributes("$nested\first") -band [IO.FileAttributes]::Compressed) -or
+                ([IO.File]::GetAttributes("$drive\packed-dir") -band [IO.FileAttributes]::Compressed) -or
+                [IO.File]::ReadAllText("$nested\second") -cne ('abcd1234' * 24576) -or
+                [IO.File]::ReadAllText("$nested\second:side") -cne 'child' -or
+                [IO.File]::ReadAllText("$drive\windows-packed\provider") -cne 'inherited') {
+                throw 'Incorrect directory compression inheritance'
+            }
+            [IO.File]::WriteAllText("$nested\windows",'Windows')
+            if (!([IO.File]::GetAttributes("$nested\windows") -band [IO.FileAttributes]::Compressed)) {
+                throw 'Windows did not inherit compression'
+            }
+            Write-Output 'Windows verified both directory compression policies and inherited contents'
             $series = "$drive\series"
             if ([IO.File]::ReadAllText($series) -cne 'done' -or
                 [IO.File]::ReadAllText("$drive\adjacent") -cne 'fresh') { throw 'Listed file edit failed' }
@@ -303,6 +333,12 @@ foreach ($kind in $kinds) {
                 $file.Flush($true)
             } finally { $file.Dispose() }
             [IO.File]::WriteAllText($packed,$pattern)
+            $winPacked = "$drive\windows-packed"
+            [void][IO.Directory]::CreateDirectory($winPacked)
+            compact.exe /C /F /Q $winPacked
+            if ($LASTEXITCODE -ne 0 -or !([IO.File]::GetAttributes($winPacked) -band [IO.FileAttributes]::Compressed)) {
+                throw 'Windows could not set the directory compression policy'
+            }
             compact.exe /C /F /Q $packed
             if ($LASTEXITCODE -ne 0 -or !([IO.File]::GetAttributes($packed) -band [IO.FileAttributes]::Compressed)) {
                 throw 'Windows could not create the compressed fixture'

@@ -152,7 +152,12 @@
         // not-content-indexed. All other native bits are preserved.
         if(!policy&&(delta&~0x2a27u))return unsupported;
         if((n.attrs&1)&&(delta!=1||m.mask!=IFS_FS_METADATA_ATTRIBUTES))return denied;
-        if((delta&0xa00)&&n.type!=file)return unsupported;
+        const bool compression_policy=n.type==dir&&(delta&0x800);
+        if(compression_policy){
+            if((delta&0x200)||(flags&0x4200))return unsupported;
+            auto idx=logical_attr(n.id,rootkey,"$I30");
+            if(!idx||idx.remote()||r16(idx.p+12)!=bool(n.attrs&0x800))return unsupported;
+        }else if((delta&0xa00)&&n.type!=file)return unsupported;
         if((flags&0xa00)==0xa00)return invalid;
         if((delta&flags&0x800)&&g.C>4096)return unsupported;
         if(!delta&&m.mask==IFS_FS_METADATA_ATTRIBUTES)return ok;
@@ -171,7 +176,7 @@
         const Change preserve{Edit::write,nullptr,nullptr,0,nullptr,0};
         TRY(visit(p,g.R,[&](Attr a){
             if(policy&&a.type()==utility&&a.named("$EFS"))return retire(a,t.retired.p);
-            if(a.type()!=stream||!(delta&0xa00))return b.copy(a);
+            if(compression_policy||a.type()!=stream||!(delta&0xa00))return b.copy(a);
             const bool primary=!a.p[9];
             int encoding=(flags&0x800)?1:((flags&0x200)&&primary)?0x8000:0;
             if(!primary&&a.sparse()&&(flags&0x200))encoding=0x8000;
@@ -186,7 +191,8 @@
             if(flags&encrypted)TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
         }
         auto si=attr(b.r,standard).value();
-        w32(si+32,flags);if(policy)w64(si+16,stamp(h));
+        if(compression_policy)w16(attr(b.r,rootkey,"$I30").p+12,bool(flags&0x800));
+        w32(si+32,flags);if(policy||compression_policy)w64(si+16,stamp(h));
         for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(si+8*i,epoch+*values[i]/100);
         Attr main=attr(b.r,stream);
         if(n.type==file&&!main)return corrupt;
@@ -197,7 +203,7 @@
             auto fn=a.value();++names;
             for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(fn+8+8*i,r64(si+8*i));
             w32(fn+56,(r32(fn+56)&~delta)|(flags&delta));
-            if(delta&0xa00){
+            if(n.type==file&&(delta&0xa00)){
                 w64(fn+40,main.remote()?r64(main.p+(main.mapped()?64:40)):align(main.size(),8));
                 w64(fn+48,main.size());
             }
