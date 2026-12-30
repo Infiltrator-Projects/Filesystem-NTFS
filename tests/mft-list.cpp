@@ -17,7 +17,7 @@ static void fix(u8*r,bool protect){
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);
     Driver d(argv[1],"ntfs");auto c=d.c;
-    for(u32 sector:{512u,4096u}){
+    for(bool crowded:{false,true})for(u32 sector:{512u,4096u}){
         Disk disk(sector,128ull<<20);auto h=disk.host(),ro=disk.host(true);
         OK(d.v->format(&h,1,"MFT",0));
         auto image=disk.image.data();
@@ -74,6 +74,16 @@ int main(int argc,char**argv){
         };
         entry(0,stdinfo,0,base);entry(1,name,0,base);entry(2,data,0,base);
         entry(3,second,split,ref);entry(4,second+72,0,ref);
+        if(crowded){
+            // Exhaust the FILE with a legal high mapping-pair offset.
+            // Only one more short run fits. The second growth must
+            // use a new extension inside the existing mapped prefix.
+            const u32 bytes=rs-head-80;
+            std::memmove(second+bytes,second+72,80);
+            std::memset(second+72,0,bytes-72);
+            std::memcpy(second+bytes-8,second+64,8);std::memset(second+64,0,8);
+            put(second+32,bytes-8,2);put(second+4,bytes,4);put(ext+24,rs,4);
+        }
         fix(m,true);fix(ext,true);std::memcpy(mirror,m,rs);
         void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
         // A circular reference, stale sequence, invalid VCN, wrong base
@@ -107,22 +117,28 @@ int main(int argc,char**argv){
         }
         // Inspect copies so fixup sequence numbers on disk never change.
         std::vector<u8> first_record(m,m+rs),last_record(ext,ext+rs);
-        data=first_record.data()+(data-m);
+        data=first_record.data()+(data-m)+(crowded?32:0);
         second=last_record.data()+(second-ext);
         fix(first_record.data(),false);fix(last_record.data(),false);
         REQUIRE(get(data+48)>=192*rs&&get(data+56)==get(data+48)&&get(data+24)==split-1);
-        REQUIRE(get(second+16)==split&&get(second+24)+1==get(data+40)/cluster);
+        REQUIRE(get(second+16)==split);
+        if(crowded){
+            std::vector<u8> added(m+13*rs,m+14*rs);fix(added.data(),false);
+            auto extra=added.data()+get(added.data()+20,2);
+            REQUIRE(get(added.data()+32)==base&&get(extra,4)==128);
+            REQUIRE(get(second+24)+1==get(extra+16)&&get(extra+24)+1==get(data+40)/cluster);
+        }else REQUIRE(get(second+24)+1==get(data+40)/cluster);
         auto bitmap_part=second+get(second+4,4);
         REQUIRE(get(bitmap_part,4)==176&&get(bitmap_part+14,2)==1&&get(bitmap_part+48)>=24);
         char value[9];OK(c->read(v,path,0,value,9));REQUIRE(!std::memcmp(value,"segmented",9));
         OK(c->unmount(v));
         if(argc==3){
-            char filename[1024];std::snprintf(filename,sizeof filename,"%s/mft-%u.img",argv[2],sector);
+            char filename[1024];std::snprintf(filename,sizeof filename,"%s/mft-%s%u.img",argv[2],crowded?"full-":"",sector);
             FILE*f=std::fopen(filename,"wbx");REQUIRE(f);
             REQUIRE(std::fwrite(image,1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
         }
         OK(c->mount(&h,&v,&info));OK(c->remove(v,path));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
-        std::printf("Listed MFT growth, external record bitmap, continuation writes and invalid references %u PASS\n",sector);
+        std::printf("Listed MFT growth, external record bitmap, continuation writes and invalid references %u crowded=%d PASS\n",sector,int(crowded));
     }
 }

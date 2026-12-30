@@ -50,7 +50,7 @@ static void active_log(Driver&d,Disk&disk){
     auto page=locate(base);
     REQUIRE(get(page+24,2)==328&&get(page+168)==checkpoint);
     const auto prior=disk.image;
-    for(int trial=0;trial<5;trial++){
+    for(int trial=0;trial<9;trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());fix(page,false);
         const u64 begin=checkpoint+20,update=begin+16,last=update+13;
         auto frame=[&](u32 off,u64 seq,u64 prev,u32 size,u32 op){
@@ -67,7 +67,17 @@ static void active_log(Driver&d,Disk&disk){
         put(val+16,attr,2);put(val+18,data-attr,2);put(val+20,(relative%4096)/512,2);
         put(val+22,2,2);put(val+24,relative/4096);put(val+32,slot/4096);
         std::memcpy(val+40,"verifiedprevious",16);
-        const bool undo=trial==3;
+        const bool undo=trial==3||trial==6;
+        auto si=get(file+20,2);
+        auto times=si+get(file+si+20,2);
+        if(trial==5){
+            put(val-8,2,2);put(val+8,40,2);std::memcpy(val+40,"previous",8);
+        }else if(trial==6)put(val-8,4,2);
+        else if(trial>=7){
+            REQUIRE(get(file+si,4)==16);
+            put(val+16,si,2);put(val+18,times-si+(trial==8?32:0),2);
+            put(val+40,get(file+times)+10000000);put(val+48,get(file+times+(trial==8?32:0)));
+        }
         if(!undo){
             auto finish=frame(560,last,update,40,27);
             put(finish+2,1,2);put(finish+8,40,2);
@@ -84,23 +94,28 @@ static void active_log(Driver&d,Disk&disk){
             put(copy+48,tip);put(copy+62,0,2);put(copy+80,undo?56:40,4);fix(copy,true);
         }
         auto writes=disk.io.writes;
-        if(trial<3){REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);continue;}
+        if(trial<3||trial==8){REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);continue;}
         OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
         REQUIRE(c->truncate(v,name,4)==IFS_FS_BUSY&&writes==disk.io.writes);
         u64 repaired=0;OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==1);
         writes=disk.io.writes;OK(d.df->recover(v,0,&repaired));REQUIRE(!repaired&&disk.io.writes==writes);
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));char actual[8];
-        OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"previous":"verified",8));
+        OK(c->read(v,name,0,actual,8));
+        if(trial==5||trial==6)REQUIRE(!get((const u8*)actual));
+        else if(trial==7){
+            REQUIRE(get(file+times)==get(prior.data()+slot+times)+10000000);
+            REQUIRE(!std::memcmp(actual,"previous",8));
+        }else REQUIRE(!std::memcmp(actual,undo?"previous":"verified",8));
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::puts("LFS 1.1 Windows checkpoint, packed transaction undo, redo, torn log and remount PASS");
+    std::puts("LFS 1.1 Windows checkpoint, timestamps, zero buffers, undo, redo, torn log and remount PASS");
     // Two transactions change the same bytes. Issue the second page
     // both adjacent to the first and across the circular log boundary.
     // Observe the original FILE, its intermediate and its final image.
-    for(u32 trial=0;trial<9;trial++){
+    for(u32 trial=0;trial<17;trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());
         const auto size=get(head+72);
-        const bool wrap=trial>=4,undo=trial==3||trial==5;
+        const bool split=trial>=9,wrap=trial>=4&&trial!=13,undo=trial==3||trial==5||trial==14;
         const u64 block=wrap?size-4096:16384,next=wrap?16384:block+4096;
         auto a=locate(block),b=locate(next);
         auto original=prior.data()+(page-disk.image.data());
@@ -133,18 +148,50 @@ static void active_log(Driver&d,Disk&disk){
         };
         transaction(a+328,first+33,"external","previous",true);
         transaction(b+64,second,"verified","external",!undo);
-        const u64 tip=second+(undo?16:29);
+        u64 tip=second+(undo?16:29),applied=second+16;
         put(a+8,first+62);put(a+32,first+62);put(a+24,648,2);
         put(b+8,tip);put(b+32,tip);put(b+24,undo?296:384,2);
         put(a+20,2,2);put(a+22,1,2);put(b+20,2,2);put(b+22,2,2);
+        if(split){
+            // Fill one page with valid transactions, leaving the
+            // final update's before and after bytes on the next page.
+            std::memset(a+328,0,4096-328);std::memset(b+64,0,4096-64);
+            u32 at=328;
+            for(int j=0;j<10;j++){
+                const u64 seq=first+(at-64)/8;
+                transaction(a+at,seq,"external",j?"external":"previous",true);
+                if(j<4){
+                    auto done=a+at+232;
+                    std::memcpy(done+88,done,88);put(done+48,26,2);
+                    put(done+88,seq+40);put(done+96,seq+29);
+                    at+=88;
+                }
+                at+=320;
+            }
+            REQUIRE(at==3880);
+            u8 last[320]{};u64 open=first+(at-64)/8;
+            transaction(last,open,"verified","external",!undo);
+            put(last+128+40,1,2);applied=open+16;
+            std::memcpy(a+at,last,216);std::memcpy(b+64,last+216,16);
+            if(!undo){
+                std::memcpy(b+80,last+232,88);put(b+80,second+2);
+            }
+            tip=undo?applied:second+2;
+            put(a+8,applied);put(a+32,open);put(a+24,4008,2);
+            put(b+8,tip);put(b+32,tip);put(b+24,undo?80:168,2);
+            if(trial==9)put(a+4008+40,0,2);
+            if(trial==10)put(b+24,72,2);
+            if(trial==11)b[72]^=1;
+        }
         if(trial==0)b[192+48+48]^=1; // Broken chain of before-images.
         if(trial==1)put(b+22,1,2); // Missing second page in the group.
         if(trial==2)put(b+192+8,first+49); // Cross-transaction pointer.
         fix(a,true);fix(b,true);
         if(trial==4)a[510]^=1;
-        if(undo||trial==6||trial==7){
+        if(trial==12)b[510]^=1;
+        if(undo||trial==6||trial==7||trial==15){
             fix(file,false);std::memcpy(file+data,trial==6?"external":"verified",8);
-            put(file+8,trial==6?first+49:second+16);fix(file,true);
+            put(file+8,trial==6?first+49:applied);fix(file,true);
         }
         for(u32 j=0;j<2;j++){
             auto copy=locate(j*4096);fix(copy,false);auto r=copy+48;
@@ -152,7 +199,7 @@ static void active_log(Driver&d,Disk&disk){
             fix(copy,true);
         }
         auto writes=disk.io.writes;
-        if(trial<3||trial==4){
+        if(trial<3||trial==4||(split&&trial<=12)){
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
             continue;
         }
@@ -169,7 +216,7 @@ static void active_log(Driver&d,Disk&disk){
         char actual[8];OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"external":"verified",8));
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::puts("LFS 1.1 two pages, circular wrap, overlapping transactions, partial commit and changed media PASS");
+    std::puts("LFS 1.1 split records, circular wrap, overlapping transactions, partial commit and changed media PASS");
     // Two table slots are active at once. A missing commit in one
     // slot must not roll back a different slot's completed update.
     const auto slot_b=other[0].physical_offset/1024*1024;

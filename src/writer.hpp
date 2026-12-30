@@ -538,6 +538,62 @@
         w64(base.p+48,bytes);w64(base.p+56,bytes);
         return ok;
     }
+    // When an existing mapping-pair field is full, an already listed
+    // MFT may use a reserved, empty FILE in the old mapped prefix. Put
+    // the continuation key immediately after the existing DATA keys.
+    int append_mft_segment(Volume&next,u64 bytes,u8*map,u32&tail)const{
+        auto list=attr(next.rec(0),attrlist);
+        if(!listed(0)||!list||list.remote()||list.size()%8||r32(next.rec(0)+24)>g.R-32)return full;
+        auto table=attr(rec(0),stream);
+        const u64 old=r64(table.p+40)/g.C,required=ceildiv(bytes,g.C);
+        if(required<=old)return full;
+        u32 insert=0;
+        for(u32 pos=0;pos<list.size();){
+            auto key=list.value()+pos;
+            if(list.size()-pos<32||r16(key+4)<32||r16(key+4)>list.size()-pos)return corrupt;
+            pos+=r16(key+4);
+            if(r32(key)==stream&&!key[6])insert=pos;
+        }
+        if(!insert)return corrupt;
+        for(tail=12;tail<16;tail++){
+            auto r=rec(tail);
+            if(!active(tail)||r64(r+32)||r16(r+18)||r16(r+22)!=1||!r16(r+16))continue;
+            bool empty=true;
+            TRY(visit(r,g.R,[&](Attr a){
+                if(a.remote()||a.p[9]||(a.type()!=standard&&a.type()!=security&&
+                   (a.type()!=stream||a.size())))empty=false;
+                return ok;
+            }));
+            if(empty)break;
+        }
+        if(tail==16)return full;
+        // Discard the uncommitted allocation attempt. No sectors have
+        // been written, so the original bitmap remains authoritative.
+        memcpy(map,bitmap.p,bitmap.size);
+        Run runs[128];u32 n=0;
+        for(u64 needed=required-old;needed;){
+            if(cancelled(h))return busy;
+            u64 count=needed,at=0;
+            while(count&&!at){at=take(map,count);if(!at)count/=2;}
+            if(!at||n==128)return full;
+            runs[n++]={at,count};needed-=count;
+        }
+        Builder extra(next.rec(tail),g.R,tail,r16(rec(tail)+16),1,0);
+        w64(extra.r+32,reference(rec(0)));
+        TRY(extra.remote(stream,0,g.C,runs,n));
+        auto part=attr(extra.r,stream);
+        w64(part.p+16,old);w64(part.p+24,required-1);w64(part.p+40,0);
+        auto r=next.rec(0),key=list.value()+insert;
+        const u32 size=r32(r+24);
+        if(key<r||key>r+size)return corrupt;
+        memmove(key+32,key,r+size-key);memset(key,0,32);
+        w32(key,stream);w16(key+4,32);key[7]=26;
+        w64(key+8,old);w64(key+16,reference(extra.r));w16(key+24,r16(part.p+14));
+        w32(list.p+4,r32(list.p+4)+32);w32(list.p+16,list.size()+32);w32(r+24,size+32);
+        auto updated=attr(r,stream);
+        w64(updated.p+40,required*g.C);w64(updated.p+48,bytes);w64(updated.p+56,bytes);
+        return ok;
+    }
     int grow_mft(){
         auto table=logical_attr(0,stream),slots=logical_attr(0,bits);
         const u64 ceiling=256*MiB/g.R;
@@ -554,7 +610,9 @@
             Builder empty(next.rec(j),g.R,j,1,0,0);protect(empty.r);
         }
         u32 tail=0,mask_tail=0;
-        TRY(extend_mft_value(next,table,bytes,map.p,tail));
+        const int rc=extend_mft_value(next,table,bytes,map.p,tail);
+        if(rc==full)TRY(append_mft_segment(next,bytes,map.p,tail));
+        else if(rc)return rc;
         TRY(extend_mft_value(next,slots,mask,map.p,mask_tail));
         TRY(next.bind_lists());
         auto data=next.logical_attr(0,stream),mb=next.logical_attr(0,bits);

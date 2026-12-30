@@ -12,7 +12,7 @@ $bytes = 128MB
 $failed = $false
 $kinds = @('native','provider')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('mft-512','efs') }
+if (!$VerifyReturn) { $kinds += @('mft-512','mft-full-512','efs') }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
@@ -84,7 +84,7 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($converted) -cne ($expected+'-Windows')) { throw 'Windows EFS append failed' }
             if ([IO.File]::ReadAllText("$drive\efs-native") -cne 'Windows EFS disposable fixture') { throw 'Fixture changed' }
             Write-Output 'Windows EFS verified a fresh certificate-wrapped provider file and native append'
-        } elseif ($kind -eq 'mft-512') {
+        } elseif ($kind -in 'mft-512','mft-full-512') {
             $testPath = "$drive\split-table"
             if ([IO.File]::ReadAllText($testPath) -cne 'segmented') { throw 'Listed MFT read failed' }
             [IO.File]::WriteAllText($testPath,'windows')
@@ -291,7 +291,7 @@ foreach ($kind in $kinds) {
             $failed = $true
         } else { Write-Output "Windows checked $kind" }
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
-    if ($VerifyReturn -or $kind -in 'mft-512','efs') { continue }
+    if ($VerifyReturn -or $kind -in 'mft-512','mft-full-512','efs') { continue }
     $src = [IO.File]::OpenRead($image)
     try {
         $src.Position = 1MB
