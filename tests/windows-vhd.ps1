@@ -69,6 +69,7 @@ foreach ($kind in $kinds) {
         & ./tests/windows-efs.ps1 -Work $work
     }
     Write-Output "Creating disposable $kind VHD"
+    $start = if ($kind -match '^(large|reference)-') { 2MB } else { 1MB }
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
     @("create vdisk file=`"$image`" maximum=132 type=fixed",'exit') | Set-Content -LiteralPath $script -Encoding ascii
@@ -79,7 +80,7 @@ foreach ($kind in $kinds) {
         $mbr = [byte[]]::new(512)
         [BitConverter]::GetBytes([int](Get-Random -Minimum 1 -Maximum 2147483647)).CopyTo($mbr,440)
         $mbr[450] = 7
-        [BitConverter]::GetBytes([int]2048).CopyTo($mbr,454)
+        [BitConverter]::GetBytes([int]($start/512)).CopyTo($mbr,454)
         [BitConverter]::GetBytes([int]($bytes/512)).CopyTo($mbr,458)
         $mbr[510] = 85
         $mbr[511] = 170
@@ -89,7 +90,7 @@ foreach ($kind in $kinds) {
             if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
             if ((Get-Item -LiteralPath $inputFile).Length -ne $bytes) { throw 'Bad size' }
-            $file.Position = 1MB
+            $file.Position = $start
             $src = [IO.File]::OpenRead($inputFile)
             try { $src.CopyTo($file) } finally { $src.Dispose() }
         }
@@ -103,7 +104,7 @@ foreach ($kind in $kinds) {
             throw 'VHD identity mismatch'
         }
         $part = @($disk[0] | Get-Partition)
-        if ($part.Count -ne 1 -or $part[0].Offset -ne 1MB -or $part[0].Size -ne $bytes -or $part[0].IsBoot -or $part[0].IsSystem) {
+        if ($part.Count -ne 1 -or $part[0].Offset -ne $start -or $part[0].Size -ne $bytes -or $part[0].IsBoot -or $part[0].IsSystem) {
             throw 'Unexpected VHD layout'
         }
         $part = $part[0]
@@ -119,7 +120,7 @@ foreach ($kind in $kinds) {
         }
         $letter = ($disk[0] | Get-Partition).DriveLetter
         $check = Get-Partition -DriveLetter $letter
-        if ($check.DiskNumber -ne $disk[0].Number -or $check.Offset -ne 1MB) { throw 'Drive mismatch' }
+        if ($check.DiskNumber -ne $disk[0].Number -or $check.Offset -ne $start) { throw 'Drive mismatch' }
         $drive = "$letter`:"
         $path = "$drive\lab\proof.bin"
         $stream = "$path`:test"
@@ -498,7 +499,7 @@ foreach ($kind in $kinds) {
     if ($VerifyReturn -or $kind -in 'mft-512','mft-full-512','mft-external-512','efs') { continue }
     $src = [IO.File]::OpenRead($image)
     try {
-        $src.Position = 1MB
+        $src.Position = $start
         $out = [IO.File]::Open((Join-Path $PWD "media/$kind-return.img"),'CreateNew','Write','None')
         try {
             $chunk = [byte[]]::new(1MB)

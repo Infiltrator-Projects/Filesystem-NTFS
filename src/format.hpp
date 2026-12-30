@@ -34,7 +34,8 @@
         if(!allocation)while(bytes/cluster>UINT32_MAX&&cluster<(short_files?65536u:2*MiB))cluster*=2;
         if(bytes/cluster>UINT32_MAX||bytes/cluster<32)return unsupported;
         const u32 rs=max(1024,sector);const u64 n=bytes/cluster;
-        g={sector,cluster,rs,n,4,n/2,bytes};
+        const u32 boot_size=max(8192,cluster);
+        g={sector,cluster,rs,n,4,cluster>65536?1:n/2,bytes};
         count=max(64,cluster/rs); // The mirror must fit in the initial MFT.
         TRY(records.alloc(h,count*rs));TRY(used.alloc(h,count/8));
         TRY(bitmap.alloc(h,align(ceildiv(n,8),8)));
@@ -46,7 +47,7 @@
         auto own=[&](u64 lcn,u64 length){
             for(u64 i=0;i<ceildiv(length,cluster);i++)mark(bitmap.p,lcn+i,true);
         };
-        own(0,8192);own(2,used.size);own(g.mft,records.size);
+        own(0,boot_size);own(2,used.size);own(g.mft,records.size);
         u64 here=g.mft+ceildiv(records.size,cluster);
         auto reserve=[&](u64 length){
             u64 block=here;own(here,length);here+=ceildiv(length,cluster);return block;
@@ -57,8 +58,8 @@
         const u64 defs=reserve(definition_size),acl=reserve(sizeof(tables::acl_dir));
         const u64 root=reserve(4096),map=reserve(bitmap.size),sds=nt4?0:reserve(262144+sizeof(tables::sds));
         const u64 upper=reserve(uppercase.size),mirror_size=max(4*rs,cluster);
-        const u64 log=g.mirror+ceildiv(mirror_size,cluster),log_size=2*MiB;
-        if(here>g.mirror||log+ceildiv(log_size,cluster)>n)return full;
+        const u64 log=cluster>65536?n/2:g.mirror+ceildiv(mirror_size,cluster),log_size=2*MiB;
+        if(here>n/2||log+ceildiv(log_size,cluster)>n)return full;
         own(g.mirror,mirror_size);own(log,log_size);
         const u64 when=stamp(h);
         const char*system_names[]={"$MFT","$MFTMirr","$LogFile","$Volume","$AttrDef",".",
@@ -80,7 +81,7 @@
                 const char*name=i<12?system_names[i]:extensions[i-24];
                 const u64 parent=i<12?0x5000000000005ULL:0xb00000000000bULL;
                 const u64 size=i==0?records.size:i==1?mirror_size:i==2?log_size:i==4?definition_size:
-                    i==6?bitmap.size:i==7?8192:i==10?uppercase.size:0;
+                    i==6?bitmap.size:i==7?boot_size:i==10?uppercase.size:0;
                 TRY(file_name(b,parent,name,(flags&2)?0x10000006:attrs,when,size,align(size,cluster),3));
             }
             if(legacy){
@@ -105,7 +106,7 @@
                 if(nt4)TRY(b.local(stream,nullptr,0));
                 break;
             case 6:TRY(b.extent(stream,bitmap.size,cluster,map));break;
-            case 7:TRY(b.extent(stream,8192,cluster,0));break;
+            case 7:TRY(b.extent(stream,boot_size,cluster,0));break;
             case 8:
                 TRY(b.local(stream,nullptr,0));TRY(b.extent(stream,n*cluster,cluster,0,"$Bad",true));break;
             case 9:
@@ -135,7 +136,7 @@
             TRY(index_extents(b,root,blocks));memcpy(rec(id),temp.p,rs);
         }
         for(u32 i=0;i<count;i++)protect(rec(i));
-        Buffer boot,scratch;TRY(boot.alloc(h,8192));TRY(scratch.alloc(h,65536));
+        Buffer boot,scratch;TRY(boot.alloc(h,boot_size));TRY(scratch.alloc(h,65536));
         u8*p=boot.p;p[0]=0xeb;p[1]=0x52;p[2]=0x90;memcpy(p+3,"NTFS    ",8);
         w16(p+11,sector);p[13]=cluster/sector<=128?cluster/sector:u8(-__builtin_ctz(cluster/sector));p[21]=0xf8;p[36]=128;p[38]=128;
         w64(p+40,bytes/sector);w64(p+48,g.mft);w64(p+56,g.mirror);
@@ -145,7 +146,7 @@
         // No signature is published until the record table, both allocation
         // maps, index, mirror and log are complete and durable.
         TRY(write(0,scratch.p,sector));TRY(write(bytes,scratch.p,sector));TRY(flush());
-        TRY(write(sector,boot.p+sector,8192-sector));TRY(write(2*cluster,used.p,used.size));
+        TRY(write(sector,boot.p+sector,boot_size-sector));TRY(write(2*cluster,used.p,used.size));
         TRY(write(g.mft*cluster,records.p,records.size));
         TRY(write(g.mirror*cluster,records.p,mirror_size));
         TRY(write(defs*cluster,nt4?old_defs.p:tables::attrdef,definition_size));

@@ -53,7 +53,15 @@
                 if(!plan)return corrupt;
                 TRY(stage_copy(*plan,copy,i,p));continue;
             }
-            if(!same(p,rec(i),g.R))return corrupt;
+            if(!same(p,rec(i),g.R)){
+                // Windows reserves an entire cluster for the mirror.
+                // On large-cluster media, entries beyond the first
+                // system records can still be unused FILE templates.
+                // They cannot establish the contents of a live record.
+                if(g.C<=65536||i<16||r16(p+22)||r16(p+18)||r64(p+8)||
+                   r64(p+32)||r32(p+44)!=i||r16(p+4)!=48)return corrupt;
+                TRY(visit(p,g.R,[](Attr a){return a.remote()?corrupt:ok;}));
+            }
         }
         return ok;
     }
