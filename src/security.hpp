@@ -66,21 +66,24 @@
            !valid_descriptor(raw.p+20,n-20)||descriptor_hash(raw.p+20,n-20)!=r32(header))return corrupt;
         return ok;
     }
+    int shared_security(u32 key,Buffer&raw)const{
+        Catalog list("$SII",0x10,1);TRY(read_catalog(9,list));
+        Attr sds=attr(rec(9),stream,"$SDS");if(!sds)return corrupt;
+        for(u32 j=0;j<list.used;j++){
+            auto p=list.data()[j].bytes;
+            if(r32(p+16)!=key)continue;
+            if(r32(p+24)!=key)return corrupt;
+            return descriptor_at(sds,p+20,raw);
+        }
+        return corrupt;
+    }
     int security_data(u32 id,void*out,u32 cap,u32*size)const{
         Attr info=logical_attr(id,standard);
         if(!info||info.remote()||info.size()<48)return corrupt;
         const u32 key=info.size()>=72?r32(info.value()+52):0;
         Buffer raw;u32 skip=0;
         if(key){
-            Catalog list("$SII",0x10,1);TRY(read_catalog(9,list));
-            Attr sds=attr(rec(9),stream,"$SDS");if(!sds)return corrupt;
-            for(u32 j=0;j<list.used;j++){
-                auto p=list.data()[j].bytes;
-                if(r32(p+16)!=key)continue;
-                if(r32(p+24)!=key)return corrupt;
-                TRY(descriptor_at(sds,p+20,raw));skip=20;break;
-            }
-            if(!raw.p)return corrupt;
+            TRY(shared_security(key,raw));skip=20;
         }else{
             Attr a=logical_attr(id,security);if(!a)return missing;
             TRY(load(a,raw,65536));
@@ -137,7 +140,9 @@
         Catalog*both[]={&hashes,&list};
         return stage_catalogs(t,9,both,2,&updated);
     }
+#include "inherit.hpp"
     int change_security(u32 id,const u8*value,u32 bytes){
+        inherited[0]={};inherited[1]={};
         if(!valid_descriptor(value,bytes))return invalid;
         if(id<27&&id!=5)return denied;
         TRY(prepare_writer());

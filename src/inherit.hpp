@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+    // The Common V2 create call has no Windows token. Preserve the
+    // provider's default owner/group and resolve CREATOR_OWNER/GROUP
+    // against those SIDs. Never assume the parent owner is the caller.
+    struct Inheritance {u64 parent;u32 key;};
+    Inheritance inherited[2]{};
+    static u32 file_rights(u32 access){
+        u32 mask=access&0xfffffff;
+        if(access&0x80000000)mask|=0x120089;
+        if(access&0x40000000)mask|=0x120116;
+        if(access&0x20000000)mask|=0x1200a0;
+        if(access&0x10000000)mask|=0x1f01ff;
+        return mask;
+    }
+    int inherit_security(EditSet&t,u32 parent,bool folder,u32&key){
+        auto&cache=inherited[folder];
+        if(cache.parent==reference(rec(parent))){key=cache.key;return ok;}
+        Buffer sd,base,result;u32 bytes=0;
+        TRY(sd.alloc(h,65536,false));TRY(security_data(parent,sd.p,65536,&bytes));
+        TRY(shared_security(257,base));
+        auto def=base.p+20;
+        TRY(result.alloc(h,65536));auto out=result.p;out[0]=1;
+        u32 used=20;u16 control=0x8000;
+        const u8*who[2]{};
+        for(u32 i=0;i<2;i++){
+            const u32 pos=r32(def+4+4*i);if(!pos)continue;
+            who[i]=def+pos;
+            const u32 len=sid_size(who[i],base.size-20-pos);
+            memcpy(out+used,who[i],len);w32(out+4+4*i,used);used+=len;
+        }
+        bool changed=false;
+        for(u32 offset=12;offset<=16;offset+=4){
+            u32 address=r32(sd.p+offset);
+            auto source=sd.p+address;
+            const u32 begin=used;
+            u32 entries=0;
+            if(address){
+                if(used+8>65536)return full;
+                out[used]=source[0];used+=8;
+                auto ace=source+8;
+                for(u32 j=0;j<r16(source+4);j++,ace+=r16(ace+2)){
+                    u32 type=ace[0],flags=ace[1],len=r16(ace+2);
+                    const bool effective=flags&(folder?2:1);
+                    const bool pass=folder&&(flags&3)&&!(flags&4);
+                    if(!effective&&!pass)continue;
+                    if(type==4)return unsupported;
+                    u32 pos=8;
+                    if((type>=5&&type<=8)||type==11||type==12||type==15||type==16){
+                        const u32 opt=r32(ace+8);
+                        if(opt&2)return unsupported; // No directory service object type.
+                        pos=12+(opt&1)*16;
+                    }
+                    const u8*sid=ace+pos;
+                    const u32 old=sid_size(sid,len-pos);
+                    const bool creator=old==12&&same(sid+2,"\0\0\0\0\0\3",6)&&r32(sid+8)<=1;
+                    const u32 mask=r32(ace+4);
+                    const bool split=pass&&effective&&(creator||(mask>>28));
+                    auto append=[&](bool actual,bool propagate){
+                        auto to=actual&&creator?who[r32(sid+8)]:sid;
+                        if(!to)return unsupported;
+                        const u32 size=8+4*to[1],count=len-old+size;
+                        if(used+count>65536)return full;
+                        u8*e=out+used;memcpy(e,ace,pos);
+                        e[1]=(flags&0xe0)|16|(propagate?(flags&3):0)|(actual?0:8);
+                        w16(e+2,count);w32(e+4,actual?file_rights(mask):mask);
+                        memcpy(e+pos,to,size);memcpy(e+pos+size,ace+pos+old,len-pos-old);
+                        used+=count;++entries;return ok;
+                    };
+                    if(effective)TRY(append(true,pass&&!split));
+                    if(pass&&(!effective||split))TRY(append(false,true));
+                }
+            }
+            const u16 present=offset==12?16:4;
+            if(entries){
+                w32(out+offset,begin);w16(out+begin+2,used-begin);w16(out+begin+4,entries);
+                control|=present|(offset==12?0x800:0x400);changed=true;
+            }else{
+                used=begin;
+                if(!(r16(def+2)&present))continue;
+                control|=present;
+                u32 fallback=r32(def+offset);if(!fallback)continue;
+                auto acl=def+fallback;u32 size=r16(acl+2);
+                if(used+size>65536)return full;
+                w32(out+offset,used);memcpy(out+used,acl,size);used+=size;
+            }
+        }
+        if(!changed){key=257;return ok;}
+        w16(out+2,control);
+        if(!valid_descriptor(out,used))return corrupt;
+        return select_descriptor(t,out,used,key);
+    }

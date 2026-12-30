@@ -355,7 +355,7 @@
             if(a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
                 return overwrite(i,a,ch,when);
         }
-        EditSet t;TRY(t.prepare(*this,2+links));TRY(t.add(*this,i));
+        EditSet t;TRY(t.prepare(*this,2+links+u32(creating)));TRY(t.add(*this,i));
         if(ch.op==Edit::unlink&&links==1){
             if(auto rp=attr(p,reparse)){
                 u8 tag[4];TRY(transfer(rp,0,tag,4));
@@ -369,9 +369,11 @@
         }
         const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink);
         Builder b(t.record(0),g.R,i,sequence,creating?(directory?3:1):r16(p+22),remaining);
+        u32 child_sid=257;
         if(creating){
+            TRY(inherit_security(t,parent,directory,child_sid));
             const u32 flags=ch.to?0x420:0x20;
-            TRY(attributes(b,when,flags,257));
+            TRY(attributes(b,when,flags,child_sid));
             // One long name with no paired DOS alias uses namespace 0.
             // Keep the same namespace in FILE_NAME and the parent index.
             TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,0));
@@ -427,7 +429,9 @@
             }));
         }
         TRY(refresh_names(t,i,b.r));
-        return commit(t);
+        TRY(commit(t));
+        if(creating)inherited[directory]={reference(rec(parent)),child_sid};
+        return ok;
     }
     int grow_mft(){
         // Extend the native MFT using a separate extent. The first run

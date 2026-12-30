@@ -29,6 +29,42 @@ static void access_control(Driver&driver,void*v,bool create){
         OK(m->set_acl(v,"/acl-test",sd,sizeof sd));
         OK(m->set_acl(v,"/acl-alias",sd,sizeof sd));
     }
+    // The administrator and SYSTEM rules are effective on both
+    // directories and files. Everyone's generic read is file-only.
+    if(create){
+        std::vector<u8> parent(sd,sd+sizeof sd);
+        parent[29]=parent[49]=3;parent[73]=9;
+        parent[76]=parent[77]=parent[78]=0;parent[79]=128;
+        OK(c->create(v,"/permissions",IFS_FS_ENTRY_DIRECTORY));
+        OK(m->set_acl(v,"/permissions",parent.data(),parent.size()));
+        OK(c->create(v,"/permissions/sub",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->create(v,"/permissions/sub/test",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/permissions/sub/test",0,"inherited",9));
+        // Cache invalidation and NO_PROPAGATE_INHERIT.
+        parent[73]=7;
+        OK(m->set_acl(v,"/permissions",parent.data(),parent.size()));
+        OK(c->create(v,"/permissions/once",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->create(v,"/permissions/once/test",IFS_FS_ENTRY_FILE));
+    }
+    auto check=[&](const char*path,u32 entries,u8 last,u32 rights){
+        OK(m->get_acl(v,path,actual,sizeof actual,&size));
+        REQUIRE(size>=20&&(actual[3]&0x84)==0x84&&!(actual[3]&0x10));
+        u32 start=0;std::memcpy(&start,actual+16,4);
+        REQUIRE(start<=size-8&&actual[start+4]==entries);
+        u32 at=start+8;
+        for(u32 j=0;j<entries;j++){
+            REQUIRE(at+8<=size&&actual[at]==0&&(actual[at+1]&16));
+            if(j==2){
+                u32 mask=0;std::memcpy(&mask,actual+at+4,4);
+                REQUIRE(actual[at+1]==last&&mask==rights);
+            }
+            at+=actual[at+2];
+        }
+    };
+    check("/permissions/sub",3,25,0x80000000);
+    check("/permissions/sub/test",3,16,0x120089);
+    check("/permissions/once",3,16,0x120089);
+    check("/permissions/once/test",2,0,0);
     for(auto path:{"/acl-test","/acl-alias"}){
         REQUIRE(m->get_acl(v,path,nullptr,0,&size)==IFS_FS_NO_SPACE&&size==sizeof sd);
         OK(m->get_acl(v,path,actual,sizeof actual,&size));

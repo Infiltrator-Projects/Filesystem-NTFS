@@ -89,6 +89,17 @@ foreach ($kind in 'native','provider') {
                 }
                 Write-Output "Windows verified retained EFS flag on $kind"
             }
+            $inherited = Get-Acl -LiteralPath "$drive\permissions\sub\test"
+            $rights = $inherited.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+            $once = Get-Acl -LiteralPath "$drive\permissions\once\test"
+            $stopped = $once.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+            if ($inherited.AreAccessRulesProtected -or
+                !$rights.Where({$_.IsInherited -and $_.IdentityReference.Value -eq 'S-1-1-0' -and [int]$_.FileSystemRights -eq 0x120089}) -or
+                $stopped.Where({$_.IdentityReference.Value -eq 'S-1-1-0'}) -or
+                [IO.File]::ReadAllText("$drive\permissions\sub\test") -cne 'inherited') {
+                throw "Inherited permissions mismatch on $kind"
+            }
+            Write-Output "Windows verified file-only inheritance, generic read and no-propagate on $kind"
             $descriptor = Get-Acl -LiteralPath "$drive\acl-alias"
             $permissions = $descriptor.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
             if (!$descriptor.AreAccessRulesProtected -or
