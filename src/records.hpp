@@ -65,7 +65,7 @@ inline int decode(const u8*p,u32 units,char*dst,u32 cap){
     dst[n]=0;return ok;
 }
 enum Kind:u32 { standard=0x10,attrlist=0x20,filename=0x30,security=0x50,
-        volname=0x60,volinfo=0x70,stream=0x80,rootkey=0x90,indexdata=0xa0,bits=0xb0 };
+        volname=0x60,volinfo=0x70,stream=0x80,rootkey=0x90,indexdata=0xa0,bits=0xb0,reparse=0xc0 };
 struct Attr {
     u8*p=nullptr;
     explicit operator bool()const{return p!=nullptr;}

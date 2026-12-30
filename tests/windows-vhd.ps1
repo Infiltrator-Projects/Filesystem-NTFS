@@ -79,6 +79,11 @@ foreach ($kind in 'native','provider') {
                 }
             }
             Write-Output "Windows verified 32 named streams on $kind"
+            if ([IO.File]::ReadAllText("$drive\relative") -cne 'updated!' -or
+                !([IO.File]::GetAttributes("$drive\junction") -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Windows link round trip failed'
+            }
+            Write-Output "Windows verified relative symlink and retained junction on $kind"
             $tree = "$drive\tree"
             $files = [IO.Directory]::GetFiles($tree)
             if ($files.Length -ne 536) { throw 'Wrong directory count' }
@@ -157,6 +162,13 @@ foreach ($kind in 'native','provider') {
                 [IO.File]::WriteAllText($series + (':side{0:D2}' -f $j),('native-{0:D2}' -f $j))
             }
             [IO.File]::WriteAllText($path,'windows!')
+            cmd.exe /d /c mklink "$drive\relative" "lab\proof.bin"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot create the relative symlink' }
+            New-Item -ItemType Junction -Path "$drive\junction" -Target "$drive\lab" | Out-Null
+            if ([IO.File]::ReadAllText("$drive\relative") -cne 'windows!' -or
+                [IO.File]::ReadAllText("$drive\junction\proof.bin") -cne 'windows!') {
+                throw 'Windows did not resolve the test links'
+            }
             [IO.File]::WriteAllText($stream,'reply')
             [IO.File]::WriteAllBytes($sparse,$ascii.GetBytes('head'))
             fsutil.exe sparse setflag $sparse

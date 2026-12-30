@@ -5,7 +5,8 @@ so=$(realpath "$1")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/mapped-fixture.c -lntfs-3g -lpthread -o "$tmp/oracle"
-for test in sparse compression;do
+gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/reparse-fixture.c -lntfs-3g -lpthread -o "$tmp/setlink"
+for test in sparse compression reparse;do
     g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule "tests/$test.cpp" -ldl -o "$tmp/$test"
 done
 cd "$tmp"
@@ -23,6 +24,11 @@ sample[-4:]=b'last'
 Path("sparse.expected").write_bytes(sample)
 PY
 touch empty
+truncate -s64M link.img
+mkntfs -F -Q -s 512 -c 4096 link.img
+ntfscp -f link.img empty /fixture
+./setlink link.img
+./reparse "$so" link.img
 for cluster in 512 1024 2048 4096 8192 16384 32768 65536;do
     for kind in sparse compressed;do
         if [[ $kind == compressed && $cluster -gt 4096 ]];then continue;fi

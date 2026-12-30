@@ -70,7 +70,22 @@ int main(int argc,char**argv){
         OK(c->write(v,path,0,"updated!",8));
         OK(a->write(v,path,"test",0,"again",5,&count));REQUIRE(count==5);
         if(argc==6){
-            const bool listed=!std::strcmp(argv[5],"lists");
+            const bool reparse=!std::strcmp(argv[5],"reparse");
+            const bool listed=reparse||!std::strcmp(argv[5],"lists");
+            if(reparse){
+                REQUIRE(m->readlink);
+                const auto writes=disk.io.writes;
+                char target[128];u32 size=0;
+                OK(m->readlink(v,"/relative",target,sizeof target,&size));
+                REQUIRE(size==13&&!std::strcmp(target,R"(lab\proof.bin)"));
+                OK(m->readlink(v,"/junction",target,sizeof target,&size));
+                REQUIRE(size==10&&!std::memcmp(target,R"(\??\)",4)&&
+                    target[4]>='A'&&target[4]<='Z'&&!std::strcmp(target+5,R"(:\lab)"));
+                REQUIRE(c->create(v,"/junction/invalid",IFS_FS_ENTRY_FILE)!=0);
+                REQUIRE(c->remove(v,"/relative")!=0&&c->rename(v,"/junction","/bad")!=0);
+                REQUIRE(disk.io.writes==writes);
+                std::puts("Read Windows relative symlink and junction, blocked writes through link stubs PASS");
+            }
             const bool links=listed||!std::strcmp(argv[5],"links");
             if(listed){
                 listed_streams(driver,v,true,false);

@@ -77,7 +77,7 @@
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement){
         if(parent!=5&&parent<27)return denied;
-        if(listed(parent))return unsupported;
+        if(listed(parent)||attr(rec(parent),reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
         TRY(keys.buf.alloc(h,min(4096,u64(count)+2)*sizeof(Key),false));

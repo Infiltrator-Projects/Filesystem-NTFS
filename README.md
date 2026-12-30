@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.51
+## C++20 Common V2 provider 1.0.52
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -25,7 +25,7 @@ The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified p
 | CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
 | VOLUME | Query, get or set label, sync, check, limited repair, scrub, trim and format |
 | STREAMS | List, read, write and remove named DATA attributes |
-| METADATA | Four native timestamps at 100 ns precision, hard links, file flags and storage conversion |
+| METADATA | Four native timestamps at 100 ns precision, hard links, symbolic link and junction targets, file flags and storage conversion |
 | ALLOCATION | Partition-relative ranges, including partial pages |
 | DEFRAG | Map, plan, execute, verify, release and recover |
 | FORMAT_PROFILE | Default geometry, layout and format variant |
@@ -40,6 +40,8 @@ The registry issues opaque session and plan tokens. A non-blocking gate prevents
 The reader checks boot geometry, file and index update sequences, attribute limits, duplicate singleton attributes, UTF-16 names and runlists. A resident value can span a protected 512-byte boundary. The mapping operation locates the corresponding bytes in the update sequence array. Sparse reads return zeroes. Mounted records are bounded by 256 MiB and the volume bitmap by 512 MiB.
 
 Formatting accepts 512, 1024, 2048 and 4096-byte logical sectors, a label of up to 128 UTF-16 code units and host entropy for the serial number. The profile retains the previous 8 MiB to 256 TiB format bounds. Large geometries are unqualified. The writer requires NTFS 3.1 with power-of-two clusters from 512 bytes to 64 KiB, at least as large as the logical sector, at most 16,777,216 clusters, records no larger than 4 KiB, matching critical mirrors and either a blank native log or a supported clean LFS 1.1 checkpoint. It supports files, nested directories, empty directory removal and moves of files and directories and multiple hard links to regular files. Links share DATA, named streams and one FILE reference. Removing or renaming a name preserves the others. A file releases its clusters only at the last unlink. Hard links must fit the base record. Renaming or deleting paired legacy DOS names is unsupported. Moves refuse existing destinations and directory cycles. Each component may contain up to 255 UTF-16 units. Named streams use the separate STREAMS group, with case comparisons from the volume's uppercase table. A name and its mapping pairs must fit in the base FILE record. The default unnamed stream remains accessible through CORE. Metadata updates preserve unselected fields and reject timestamps that are not multiples of 100 ns. The driver can create, read, edit and decompress LZNT1 files, including named DATA streams. The supported compression geometry is 16 clusters of up to 4 KiB per unit. Rewriting stages the complete stream and needs enough free clusters and base record space. For existing nonresident sparse files the driver preserves holes and stages only modified clusters and partial tails. A write that spans a hole allocates space for the written bytes. Truncation releases the discarded ranges and extending a sparse stream leaves the gap unallocated. Encrypted data and reparse-point edits are outside the writable profile.
+
+METADATA readlink returns the UTF-8 encoding of the native substitute name for a Windows symbolic link or mount point. It preserves relative names, backslashes and NT path prefixes. The driver does not follow the target. It rejects traversal through directory links and leaves other reparse tags uninterpreted. Windows creates a relative file link and a junction on both volumes. Both driver builds check their native targets before editing nearby files. NTFS-3G provides an independent Unicode test with a distinct display name.
 
 Use METADATA with the attributes mask to change the native read-only, hidden, system, archive and not-content-indexed bits. Clear a read-only flag separately before writing. The compressed bit (0x800) converts the main data and named streams. The sparse bit (0x200) makes the main stream sparse and skips whole zero clusters. Clearing either storage flag materialises ordinary data. A new file can be marked before writing. The driver preserves the shared file identity across hard links and refreshes each parent index. It rejects simultaneous compression and sparse requests, directory storage conversions and changes to unsupported bits. Existing sparse named streams retain their mapping on normal writes.
 
@@ -93,7 +95,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.51-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.52-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

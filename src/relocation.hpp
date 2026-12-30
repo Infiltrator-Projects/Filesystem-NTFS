@@ -255,7 +255,7 @@
         Buffer preview;TRY(preview.alloc(h,g.R));
         for(u32 i=27;i<count;i++)if(selected(i)){
             if(cancelled(h))return busy;
-            if(attr(rec(i),0xc0))return unsupported;
+            if(attr(rec(i),reparse))return unsupported;
             u32 ordinal=0,start=pending;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 Move m{i,ordinal++};

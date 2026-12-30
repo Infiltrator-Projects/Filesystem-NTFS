@@ -308,12 +308,19 @@ static int set_times(void*handle,const char*path,const Meta*m){
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
 }
+static int readlink(void*handle,const char*path,char*out,u32 cap,u32*size){
+    if(!size)return invalid;
+    *size=0;
+    if(!out||!cap)return invalid;
+    ACTIVE;Node n;TRY(v.find(path,n));
+    return v.link_target(n,out,cap,size);
+}
 static int hardlink(void*h,const char*existing,const char*target){
     return target?edit(h,{Edit::hardlink,existing,target}):invalid;
 }
 constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
-    IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK},
-    get_times,set_times,nullptr,nullptr,hardlink};
+    IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK|IFS_FS_META_READLINK},
+    get_times,set_times,nullptr,readlink,hardlink};
 constexpr IfsFsStreamsOpsV2 streams{{2,sizeof(streams),5,0,IFS_FS_STREAM_ALL},list_stream,read_stream,write_stream,remove_stream};
 constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
                                  &metadata.header,&streams.header};

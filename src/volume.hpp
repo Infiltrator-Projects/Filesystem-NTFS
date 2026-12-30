@@ -91,7 +91,7 @@ struct Volume : Session {
             // Several FILE_NAME aliases are legal. System attributes and the
             // unnamed data stream may only appear once in this record.
             if(a.named("")&&(a.type()==standard||a.type()==stream||a.type()==volinfo||
-                a.type()==volname||a.type()==bits)){
+                a.type()==volname||a.type()==bits||a.type()==reparse)){
                 u32 mask=1u<<(a.type()/16);
                 if(seen&mask)return corrupt;
                 seen|=mask;
@@ -256,6 +256,9 @@ struct Volume : Session {
             TRY(component(path,name));if(!*path)return ok;
             u32 i;TRY(lookup(parent,name,i));if(i==avoid)return invalid;
             if(!(r16(rec(i)+22)&2))return invalid;
+            // A junction or a directory symlink has its own FILE record.
+            // Never descend into its stub or redirect a write elsewhere.
+            if(logical_attr(i,reparse))return unsupported;
             parent=i;
         }
         return invalid;
@@ -265,7 +268,34 @@ struct Volume : Session {
         char name[768];u32 parent,i;TRY(resolve(path,parent,name));TRY(lookup(parent,name,i));
         return node(i,name,n);
     }
+    // Return the native substitute name. Preserve NT prefixes, separators
+    // and relative paths. A print name is optional and can differ from it.
+    int link_target(const Node&n,char*out,u32 cap,u32*size)const{
+        if(n.type!=IFS_FS_ENTRY_LINK)return invalid;
+        Attr a=logical_attr(n.id,reparse);
+        if(!a||a.size()<8||a.size()>16384||a.initial()!=a.size())return corrupt;
+        if(r16(a.p+12))return unsupported;
+        Buffer raw;TRY(load(a,raw,16384));
+        const u8*data=raw.p;
+        const u32 tag=r32(data),length=r16(data+4);
+        const bool symbolic=tag==0xa000000c;
+        if(!symbolic&&tag!=0xa0000003)return unsupported;
+        if(length+8!=raw.size||(!symbolic&&!(r16(rec(n.id)+22)&2)))return corrupt;
+        const u32 header=symbolic?12:8;
+        if(length<header)return corrupt;
+        if(symbolic&&(r32(data+16)&~1u))return unsupported;
+        const u32 space=length-header;
+        const u32 off=r16(data+8),bytes=r16(data+10);
+        const u32 pos=r16(data+12),display=r16(data+14);
+        if(!bytes||((off|bytes|pos|display|space)&1)||off+bytes>space||pos+display>space)return corrupt;
+        Buffer target;TRY(target.alloc(h,3*max(bytes,display)/2+1,false));
+        const auto names=data+8+header;
+        if(display)TRY(decode(names+pos,display/2,(char*)target.p,target.size));
+        TRY(decode(names+off,bytes/2,(char*)target.p,target.size));
+        return text(out,cap,size,(char*)target.p);
+    }
     int list(const Node&parent,u32 index,Node&n)const{
+        if(parent.type!=dir)return invalid;
         u32 k=0;int status=entries(parent.id,[&](u32 i,const u8*fn){
             if(i<16||fn[65]==2||k++!=index)return ok;
             char name[768];TRY(decode(fn+66,fn[64],name,sizeof(name)));
