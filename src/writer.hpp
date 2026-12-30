@@ -18,7 +18,8 @@
         memcpy(bitmap.p,map,bitmap.size);return ok;
     }
     struct EditSet {
-        Buffer map,retired,changes,mft_bits;
+        Buffer map,retired,changes,mft_bits,parents;
+        bool repacked_parent=false;
         u32 n=0,stride=0;
         // Keep all parental indexes of the same file in one transaction.
         // A single allocation keeps earlier record pointers stable.
@@ -28,16 +29,30 @@
             memcpy(mft_bits.p,v.used.p,v.used.size);
             stride=v.g.R+8;return changes.alloc(v.h,u64(capacity)*stride);
         }
-        u32 id(u32 j)const{return r32(changes.p+j*stride);}
-        u8*record(u32 j)const{return changes.p+j*stride+8;}
+        // Keep caller-held pointers to the child's records stable
+        // while adding a parent with an external attribute list.
+        int reserve_parent(const Volume&v,u32 count){
+            u64 want=u64(n+count)*stride;
+            if(want<=changes.size+parents.size)return ok;
+            Buffer more;TRY(more.alloc(v.h,want-changes.size));
+            if(parents.size)memcpy(more.p,parents.p,parents.size);
+            parents.reset();parents.owner=&v.h;parents.p=more.p;parents.size=more.size;
+            more.p=nullptr;return ok;
+        }
+        u8*slot(u32 j)const{
+            const u64 offset=u64(j)*stride;
+            return offset<changes.size?changes.p+offset:parents.p+(offset-changes.size);
+        }
+        u32 id(u32 j)const{return r32(slot(j));}
+        u8*record(u32 j)const{return slot(j)+8;}
         bool has(u32 i)const{
             for(u32 j=0;j<n;j++)if(id(j)==i)return true;
             return false;
         }
         int add(Volume&v,u32 i){
             if(i>=v.count||has(i))return corrupt;
-            if((n+1)*stride>changes.size)return full;
-            w32(changes.p+n++*stride,i);return ok;
+            if(u64(n+1)*stride>changes.size+parents.size)return full;
+            w32(slot(n++),i);return ok;
         }
     };
     u64 take(u8*map,u64 count,u64 gap=0)const{
@@ -82,11 +97,11 @@
         }
         for(size_t i=0;i<t.map.size;i++)t.map.p[i]&=~t.retired.p[i];
         TRY(store_map(t.map.p));TRY(flush());TRY(set_dirty(false));
-        failed=false;recount();return ok;
+        failed=false;recount();return t.repacked_parent?rebind():ok;
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement){
         if(parent!=5&&parent<27)return denied;
-        if(listed(parent)||attr(rec(parent),reparse))return unsupported;
+        if(logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
         TRY(keys.buf.alloc(h,min(4096,u64(count)+2)*sizeof(Key),false));
@@ -112,6 +127,12 @@
             }
         }
         auto old=rec(parent);
+        bool split=listed(parent);
+        if(!split&&parent>=27)TRY(visit(old,g.R,[&](Attr a){
+            if(a.type()==stream)split=true;
+            return ok;
+        }));
+        if(split)return parent_list(t,parent,keys);
         TRY(t.add(*this,parent));
         Builder b(t.record(t.n-1),g.R,parent,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
@@ -273,7 +294,19 @@
             return parent_edit(t,index,id,record);
         });
     }
+    bool parent_needs_slots=false;
     int change(const Change&ch){
+        for(;;){
+            parent_needs_slots=false;
+            int rc=change_once(ch);
+            if(rc!=full||!parent_needs_slots||failed)return rc;
+            // Discard the unswitched plan before MFT growth invalidates
+            // its record pointers. Then resolve both parents afresh.
+            if(cancelled(h))return busy;
+            TRY(grow_mft());
+        }
+    }
+    int change_once(const Change&ch){
         u32 parent,i;char name[768];
         TRY(resolve(ch.path,parent,name));TRY(editable_name(name));
         TRY(prepare_writer());

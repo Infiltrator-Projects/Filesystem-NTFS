@@ -62,6 +62,12 @@ int main(int argc,char**argv){
         OK(c->unmount(v));OK(c->mount(&bare,&v,&info));auto before=d.io.writes;
         REQUIRE(c->read(v,path,0,read.data(),1)==IFS_FS_ACCESS);
         REQUIRE(c->write(v,path,0,"x",1)==IFS_FS_ACCESS&&before==d.io.writes);
+        // Defragment opaque clusters without requesting a plaintext
+        // credential. Subsequent reads still require the original key.
+        void*plan=nullptr;u64 moved=0;
+        OK(drv.df->plan(v,path,10,&plan));OK(drv.df->execute(v,plan,&moved));
+        REQUIRE(moved>=value.size());OK(drv.df->verify(v,plan));drv.df->release_plan(v,plan);
+        REQUIRE(c->read(v,path,0,read.data(),1)==IFS_FS_ACCESS);before=d.io.writes;
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));mismatch=true;
         REQUIRE(c->truncate(v,path,12)==IFS_FS_ACCESS&&before==d.io.writes);mismatch=false;
         OK(c->read(v,path,0,read.data(),read.size()));REQUIRE(read==value);

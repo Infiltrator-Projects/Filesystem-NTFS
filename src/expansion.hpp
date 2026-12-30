@@ -40,7 +40,7 @@
             u32 slot;
             if(reuse<count)slot=reuse++;
             else{
-                while(free<count&&bit(t.mft_bits.p,free))++free;
+                while(free<count&&(bit(t.mft_bits.p,free)||t.has(free)))++free;
                 if(free==count){grow=true;return full;}
                 slot=free++;TRY(load_through(slot+1));mark(t.mft_bits.p,slot,true);
             }
@@ -74,6 +74,41 @@
             TRY(verify(at*g.C,data.p,data.size));
         }
         return ok;
+    }
+    // Replace only the directory's $I30 triplet. Preserve every
+    // alternate data stream, EA and utility attribute in list order.
+    int parent_list(EditSet&t,u32 id,Keys&keys){
+        if(id<27||t.has(id))return unsupported;
+        u32 count=0;
+        TRY(physical_visit(id,[&](Attr){++count;return ok;}));
+        TRY(t.reserve_parent(*this,count+5));
+        Buffer index_record,pages,ordered;
+        TRY(index_record.alloc(h,g.R));TRY(ordered.alloc(h,u64(count+3)*sizeof(Attr)));
+        Builder b(index_record.p,g.R,0,1);
+        u32 blocks=0;
+        TRY(index(b,keys,pages,blocks,keys.used>3));
+        if(blocks){
+            const u32 at=take(t.map.p,pages.size/g.C);if(!at)return full;
+            TRY(index_extents(b,at,blocks));
+            TRY(write(u64(at)*g.C,pages.p,pages.size));TRY(verify(u64(at)*g.C,pages.p,pages.size));
+        }
+        auto items=(Attr*)ordered.p;u32 used=0;
+        auto section=[&](bool before){
+            return physical_visit(id,[&](Attr a){
+                if(a.type()>=rootkey&&a.type()<=bits){
+                    if(!a.named("$I30"))return unsupported;
+                    if(before&&!low(a))TRY(retire(a,t.retired.p));
+                }else if((a.type()<rootkey)==before)items[used++]=a;
+                return ok;
+            });
+        };
+        TRY(section(true));
+        TRY(visit(b.r,g.R,[&](Attr a){items[used++]=a;return ok;}));
+        TRY(section(false));
+        bool grow=false;
+        int rc=repack_file(t,id,items,used,r16(rec(id)+18),grow);
+        if(rc){parent_needs_slots=grow;return rc;}
+        t.repacked_parent=true;return ok;
     }
     // A single item may have multiple physical VCN segments. Preserve
     // unrelated segments verbatim. Replacement runlists start at VCN 0.

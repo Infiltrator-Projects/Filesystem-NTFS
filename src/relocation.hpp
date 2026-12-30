@@ -104,11 +104,10 @@
         Buffer owned,eligible;TRY(owned.alloc(h,bitmap.size));
         if(recoverable)TRY(eligible.alloc(h,bitmap.size));
         for(u32 i=0;i<count;i++)if(active(i)){
-            if(recoverable&&(listed(i)||r64(rec(i)+32)))return unsupported;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 if(!a.remote())return ok;
                 if(r16(a.p+12)&encrypted){
-                    if(r16(a.p+12)!=encrypted||a.type()!=stream||recoverable)return unsupported;
+                    if(r16(a.p+12)!=encrypted||a.type()!=stream)return unsupported;
                     const auto ref=r64(rec(i)+32);
                     const u32 base=ref?u32(ref):i;
                     auto si=attr(rec(base),standard);
@@ -116,7 +115,7 @@
                        !logical_attr(base,utility,"$EFS"))return corrupt;
                 }
                 if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
-                const bool can_move=i>=27&&(!r16(a.p+12)||a.mapped())&&
+                const bool can_move=i>=27&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
                 return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
@@ -207,6 +206,7 @@
     // The ordinal within the FILE record survives a resident/nonresident
     // conversion. Native attribute instance numbers need not be consecutive.
     struct Move {u32 i,ordinal,at,n,gap;};
+#include "move_extents.hpp"
     Attr payload_for(const Move&m)const{
         auto r=rec(m.i),p=r+r16(r+20);
         for(u32 j=0;j<m.ordinal;j++){
@@ -237,6 +237,19 @@
         const auto list=(const Move*)jobs.p;
         const u32 first=cursor,i=list[first].i;
         auto r=rec(i);
+        if(listed(i)||r64(r+32)||logical_attr(i,utility,"$EFS")){
+            // The attribute list refers to exact instance IDs, VCNs
+            // and extension FILE sequences. Only mapping pairs change.
+            memcpy(out,r,g.R);u32 ordinal=0;
+            TRY(visit(r,g.R,[&](Attr a){
+                const auto pos=ordinal++;
+                if(cursor>=pending||list[cursor].i!=i||list[cursor].ordinal!=pos)return ok;
+                TRY(remap_extent(a,list[cursor++],out+(a.p-r)));
+                return ok;
+            }));
+            if(cursor==first||(cursor<pending&&list[cursor].i==i))return corrupt;
+            return ok;
+        }
         Builder b(out,g.R,i,r16(r+16),r16(r+22),r16(r+18));
         u32 ordinal=0;
         TRY(visit(r,g.R,[&](Attr a){
@@ -262,24 +275,59 @@
         if(g.clusters>16777216)return unsupported;
         if(readonly(h))TRY(audit(false,false));
         else TRY(prepare_writer());
-        auto selected=[&](u32 i){return active(i)&&(target.id==5||target.id==i);};
+        auto file_id=[&](u32 i){const u64 ref=r64(rec(i)+32);return ref?u32(ref):i;};
+        auto selected=[&](u32 i){
+            return active(i)&&file_id(i)>=27&&(target.id==5||target.id==file_id(i));
+        };
         auto movable=[](Attr a){return a.type()==stream||(a.type()==indexdata&&a.named("$I30"));};
         u32 slots=0;
         for(u32 i=27;i<count;i++)if(selected(i)){
-            if(listed(i)||r64(rec(i)+32))return unsupported;
-            TRY(visit(rec(i),g.R,[&](Attr a){if(movable(a)&&a.size())++slots;return ok;}));
+            TRY(visit(rec(i),g.R,[&](Attr a){if(movable(a)&&(a.size()||a.remote()))++slots;return ok;}));
         }
         if(!slots)return ok;
         TRY(jobs.alloc(h,u64(slots)*sizeof(Move)));TRY(placement.alloc(h,bitmap.size,false));
         memcpy(placement.p,bitmap.p,bitmap.size);
-        Buffer preview;TRY(preview.alloc(h,g.R));
+        Buffer preview,extents;TRY(preview.alloc(h,g.R));
+        if(segments.p){
+            TRY(extents.alloc(h,segments.size/4*sizeof(Move)));
+            for(u32 id=27;id<count;id++)if(selected(id)&&listed(id))
+                TRY(place_extents(id,policy,(Move*)extents.p));
+        }
         for(u32 i=27;i<count;i++)if(selected(i)){
             if(cancelled(h))return busy;
-            if(attr(rec(i),reparse))return unsupported;
+            const auto base=file_id(i);
+            if(logical_attr(base,reparse)){
+                if(target.id!=5)return unsupported;
+                continue;
+            }
+            const auto group=range(base);
             u32 ordinal=0,start=pending;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 Move m{i,ordinal++};
-                if(!movable(a)||!a.size())return ok;
+                if(!movable(a))return ok;
+                if(group.count){
+                    if(!a.remote())return ok;
+                    for(u32 k=group.at;k<group.at+group.count;k++)if(member(k).p==a.p){
+                        const auto&part=((Move*)extents.p)[k];
+                        if(part.n)((Move*)jobs.p)[pending++]={i,m.ordinal,part.at,part.n,part.gap};
+                        return ok;
+                    }
+                    return corrupt;
+                }
+                if(!a.size())return ok;
+                if(r16(a.p+12)==encrypted){
+                    if(!a.remote()||!logical_attr(base,utility,"$EFS"))return unsupported;
+                    bool broken=false;u64 next=0;
+                    TRY(a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+                        if(hole)return corrupt;
+                        if(next&&l!=next)broken=true;
+                        m.n+=n;next=l+n;return ok;
+                    }));
+                    if(!m.n||(!policy&&!broken))return ok;
+                    if(policy)m.gap=ceildiv(m.n,10);
+                    m.at=take(placement.p,m.n,m.gap);if(!m.at)return full;
+                    ((Move*)jobs.p)[pending++]=m;return ok;
+                }
                 const bool compressed=r16(a.p+12)==1;
                 if((r16(a.p+12)&&!a.mapped())||a.initial()!=a.size())return unsupported;
                 const bool index=a.type()==indexdata;
@@ -370,7 +418,7 @@
                 physical+=n;return ok;
             }));
             if(physical!=m.n)return corrupt;
-            bytes+=a.size();
+            if(!low(a))bytes+=a.size();
         }
         TRY(flush());if(cancelled(h))return busy;
         // The dirty mirror and reservation constitute one durable stage.

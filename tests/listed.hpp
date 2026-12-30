@@ -47,10 +47,39 @@ static void listed_streams(Driver&d,void*v,bool edit,bool edited){
     OK(a->read(v,"/another-name","more47",8192,data,4,&got));
     REQUIRE(got==4&&!std::memcmp(data,"last",4));
     OK(d.c->remove(v,"/another-name"));
+    void*plan=nullptr;u64 moved=0;
+    OK(d.df->plan(v,"/adjacent",10,&plan));OK(d.df->execute(v,plan,&moved));
+    REQUIRE(moved>=8196);OK(d.df->verify(v,plan));d.df->release_plan(v,plan);
+    OK(a->read(v,"/adjacent","more47",8192,data,4,&got));
+    REQUIRE(got==4&&!std::memcmp(data,"last",4));
+    OK(d.df->plan(v,"/adjacent",0,&plan));OK(d.df->execute(v,plan,&moved));
+    REQUIRE(!moved);OK(d.df->verify(v,plan));d.df->release_plan(v,plan);
+    std::puts("Attribute list defrag, named extension and stable remap PASS");
     OK(d.c->create(v,"/throwaway",IFS_FS_ENTRY_FILE));
     for(int j=0;j<32;++j){
         std::snprintf(name,sizeof name,"data%02d",j);
         OK(a->write(v,"/throwaway",name,0,name,6,&got));
     }
     OK(d.c->remove(v,"/throwaway"));
+    for(auto folder:{"/parent-a","/parent-b"}){
+        OK(d.c->create(v,folder,IFS_FS_ENTRY_DIRECTORY));
+        for(int j=0;j<72;++j){
+            std::snprintf(name,sizeof name,"child%02d",j);
+            OK(a->write(v,folder,name,0,name,7,&got));
+        }
+    }
+    for(int j=0;j<45;j++){
+        std::snprintf(name,sizeof name,"/parent-a/data%02d",j);
+        OK(d.c->create(v,name,IFS_FS_ENTRY_FILE));
+    }
+    OK(d.c->write(v,"/parent-a/data03",0,"inside",6));
+    OK(d.c->rename(v,"/parent-a/data03","/parent-b/result"));
+    OK(m->hardlink(v,"/parent-b/result","/parent-a/second"));
+    OK(d.c->remove(v,"/parent-a/data38"));
+    OK(d.c->read(v,"/parent-a/second",0,data,6));REQUIRE(!std::memcmp(data,"inside",6));
+    for(auto folder:{"/parent-a","/parent-b"})for(int j=0;j<72;++j){
+        std::snprintf(name,sizeof name,"child%02d",j);
+        OK(a->read(v,folder,name,0,data,7,&got));REQUIRE(got==7&&!std::memcmp(data,name,7));
+    }
+    std::puts("Listed parents, directory streams, cross-parent move and hardlink PASS");
 }

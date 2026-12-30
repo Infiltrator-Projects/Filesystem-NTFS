@@ -89,6 +89,21 @@ foreach ($kind in 'native','provider') {
                 }
                 Write-Output "Windows verified retained EFS flag on $kind"
             }
+            if ([IO.File]::ReadAllText("$drive\parent-b\result") -cne 'inside' -or
+                [IO.File]::ReadAllText("$drive\parent-a\second") -cne 'inside' -or
+                [IO.File]::Exists("$drive\parent-a\data38")) {
+                throw "Listed directory move or hard link failed on $kind"
+            }
+            foreach ($dir in 'parent-a','parent-b') {
+                foreach ($id in 0..71) {
+                    $key = 'child{0:D2}' -f $id
+                    $stored = Get-Content -LiteralPath "$drive\$dir" -Stream $key -Raw
+                    if ($stored -cne $key) { throw "Lost stream $key on $dir in $kind" }
+                }
+                [IO.File]::WriteAllText("$drive\$dir\windows-test",'ok')
+                [IO.File]::Delete("$drive\$dir\windows-test")
+            }
+            Write-Output "Windows verified both listed directory indexes and 144 streams on $kind"
             $inherited = Get-Acl -LiteralPath "$drive\permissions\sub\test"
             $rights = $inherited.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
             $once = Get-Acl -LiteralPath "$drive\permissions\once\test"
