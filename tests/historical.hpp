@@ -87,7 +87,7 @@ static inline void historical_read(Driver&driver,u32 sector,bool exchange=false,
         REQUIRE(info.variant==version);
         if(formatted){
             Entry e{};e.structure_bytes=sizeof e;
-            OK(c->stat(v,"/$AttrDef",&e));REQUIRE(e.size_bytes==(nt4?36864:2560));
+            OK(c->stat(v,"/$AttrDef",&e));REQUIRE(e.size_bytes==(nt4?36000:2560));
             std::vector<u8> table(e.size_bytes);
             OK(c->read(v,"/$AttrDef",0,table.data(),table.size()));
             REQUIRE(old_field(table.data()+152,8)==(nt4?48:72));

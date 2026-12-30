@@ -97,7 +97,7 @@
         const u32 bytes=mirror_slots()*g.R;
         if(!mirror||!mirror.remote()||mirror.size()!=bytes||mirror.initial()!=bytes||
            r16(mirror.p+12))return corrupt;
-        TRY(mirror.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
+        TRY(mirror.runs(g.clusters,nt4,[&](u64 v,u64 l,u64 n,bool hole){
             return hole||v||l!=g.mirror||n!=ceildiv(bytes,g.C)?corrupt:ok;
         }));
         Buffer copy,scratch;TRY(copy.alloc(h,bytes,false));
@@ -185,6 +185,40 @@
         }
         return record.p?ok:unsupported;
     }
+    // Early RSTR layouts keep the single client at offset 40 (1.0)
+    // or 48 (1.1). The 64-byte client offset and clean bit became
+    // conventional later. A free-list entry, no in-use client, matching
+    // copies and an empty native checkpoint are independent evidence.
+    int early_restart(Attr log,const u8*pages){
+        const bool first=!r16(pages+26);
+        if(r16(pages+28)!=1||r16(pages+26)>1||(!short_files&&!mixed_files))return unsupported;
+        const u32 offset=first?40:48;
+        for(u32 i=0;i<2;i++){
+            auto r=pages+i*4096+48;
+            if(!r64(r)||r16(r+8)!=1||r32(r+16)!=3u+__builtin_clzll(log.size())||
+               r16(r+20)!=offset+160||r16(r+22)!=offset||r64(r+24)!=log.size()||
+               r16(r+36)!=48||r16(r+38)!=(first?48:64))return corrupt;
+            auto client=r+offset;
+            if(r64(client)>r64(r)||r64(client+8)!=r64(r)||r16(client+16)!=0xffff||
+               r16(client+18)!=0xffff||r32(client+28)!=8||!same(client+32,"N\0T\0F\0S\0",8))return corrupt;
+            if(r16(r+10)||r16(r+12)!=0xffff||r16(r+14)>1)return unsupported;
+        }
+        auto r=pages+48;
+        if(!same(r,r+4096,160+offset))return unsupported;
+        const auto lsn=r64(r);const auto shift=r32(r+16);
+        const u64 pos=(lsn&(UINT64_MAX>>shift))*8;
+        const u32 at=pos%4096,size=r32(r+32);
+        if(pos<4*4096||pos>=log.size()||at<r16(r+38)||size<64||size>4096-48||
+           at>4096-48-size)return corrupt;
+        Buffer page;TRY(page.alloc(h,4096,false));TRY(transfer(log,pos-at,page.p,4096));
+        TRY(restore(page.p,4096,"RCRD"));
+        const auto row=page.p+at;
+        if(r64(page.p+8)!=lsn||r64(row)!=lsn||r64(row+8)||r64(row+16)||
+           r32(row+24)!=size||r16(row+30)||r32(row+32)!=2||r32(row+36)||
+           r16(row+40)||r64(row+56)>lsn)return corrupt;
+        for(u32 n=16;n<64;n+=8)if(r64(row+48+n))return unsupported;
+        return ok;
+    }
     // For an active LFS client gather a read-only recovery plan first.
     int checkpoint_log(Attr log){
         if(log.size()<65536||log.size()%4096)return unsupported;
@@ -194,6 +228,10 @@
             TRY(restore(p,4096,"RSTR"));
             if(r16(p+4)!=30||r64(p+8)||r32(p+16)!=4096||r32(p+20)!=4096||
                r16(p+24)!=48||!same(p+26,pages.p+26,4))return unsupported;
+        }
+        if(r16(pages.p+48+22)<64)return early_restart(log,pages.p);
+        for(u32 i=0;i<2;i++){
+            const auto p=pages.p+i*4096;
             if(!((r16(p+28)==1&&r16(p+26)==1)||(r16(p+28)==2&&!r16(p+26))))return unsupported;
             const u8*r=p+48;
             if(!r64(r)||r16(r+8)!=1||r16(r+10)!=0xffff||r16(r+12)!=0||
@@ -288,10 +326,11 @@
                     if(!si||si.remote()||si.size()<36||!(r32(si.value()+32)&encrypted)||
                        !logical_attr(base,utility,"$EFS"))return corrupt;
                 }
-                if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
+                if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1)&&
+                   !directory_continuation(a))return unsupported;
                 const bool can_move=user_record(i)&&(!r64(rec(i)+32)||user_record(u32(r64(rec(i)+32))))&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
-                return a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+                return a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
                     for(u64 j=0;j<n;j++){
                         if(!bit(bitmap.p,l+j)||bit(owned.p,l+j))return corrupt;
@@ -417,7 +456,7 @@
     // is changed and interleaved raw, compressed and empty units survive.
     int relocate_packed(Builder&b,Attr a,const Move&m,const char*name)const{
         Spans spans;TRY(spans.init(h));u32 next=m.at;
-        TRY(a.runs(g.clusters,[&](u64,u64,u64 length,bool hole){
+        TRY(a.runs(g.clusters,nt4,[&](u64,u64,u64 length,bool hole){
             TRY(spans.append(hole?0:next,length));
             if(!hole)next+=length;
             return ok;
@@ -513,7 +552,7 @@
                 if(r16(a.p+12)==encrypted){
                     if(!a.remote()||!logical_attr(base,utility,"$EFS"))return unsupported;
                     bool broken=false;u64 next=0;
-                    TRY(a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+                    TRY(a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
                         if(hole)return corrupt;
                         if(next&&l!=next)broken=true;
                         m.n+=n;next=l+n;return ok;
@@ -538,7 +577,7 @@
                        (compressed&&virtual_size!=align(a.size(),16*g.C)))return unsupported;
                     u32 next=0,live=0;
                     bool gap=false,fragmented=false;
-                    TRY(a.runs(g.clusters,[&](u64 v,u64 l,u64 n,bool hole){
+                    TRY(a.runs(g.clusters,nt4,[&](u64 v,u64 l,u64 n,bool hole){
                         if(hole){gap=true;return ok;}
                         if(compressed&&gap&&v%16)return corrupt;
                         if(next&&l!=next)fragmented=true;
@@ -551,7 +590,7 @@
                 }else if(a.remote()){
                     if(r64(a.p+40)!=align(a.size(),g.C))return unsupported;
                     u32 runs=0;
-                    TRY(a.runs(g.clusters,[&](u64,u64,u64,bool hole){++runs;return hole?unsupported:ok;}));
+                    TRY(a.runs(g.clusters,nt4,[&](u64,u64,u64,bool hole){++runs;return hole?unsupported:ok;}));
                     if(!m.gap&&runs<2)return ok;
                 }else{
                     if(index||a.size()>g.C)return unsupported;
@@ -592,7 +631,7 @@
                 bytes+=a.size();continue;
             }
             u32 physical=0;
-            TRY(a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+            TRY(a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
                 if(hole)return a.mapped()?ok:unsupported;
                 if(physical+n>m.n)return corrupt;
                 for(u64 k=0;k<n;){
@@ -630,7 +669,7 @@
         for(u32 j=0;j<pending;j++){
             auto&m=((Move*)jobs.p)[j];auto a=payload_for(m);if(!a||!a.remote())return corrupt;
             u32 physical=0;
-            TRY(a.runs(g.clusters,[&](u64,u64 l,u64 n,bool hole){
+            TRY(a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
                 if(hole)return a.mapped()?ok:corrupt;
                 if(l!=m.at+physical||physical+n>m.n)return corrupt;
                 physical+=n;return ok;

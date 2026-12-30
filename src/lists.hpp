@@ -13,6 +13,14 @@
         return a.type()==b.type()&&a.p[9]==b.p[9]&&(!a.p[9]||
             same(a.p+r16(a.p+10),b.p+r16(b.p+10),2*a.p[9]));
     }
+    // Server 2003 can retain the compressed-directory inheritance
+    // flag on a continuation of a plain $I30 allocation. Such a page
+    // has no compression unit or holes. Do not relax stream matching.
+    bool directory_continuation(Attr a)const{
+        return !nt4&&a.type()==indexdata&&a.named("$I30")&&low(a)&&
+               r16(a.p+12)==1&&!r16(a.p+34)&&
+               !a.runs(g.clusters,nt4,[](u64,u64,u64,bool hole){return hole?corrupt:ok;});
+    }
     template<class Fn>int logical_visit(u32 id,Fn fn)const{
         auto span=range(id);
         if(!span.count)return visit(rec(id),g.R,fn);
@@ -35,7 +43,7 @@
         if(!a.remote()||low(a))return corrupt;
         // Most values occupy one record. This path also handles temporary
         // records used during format and MFT bootstrap.
-        if(r64(a.p+40)<=(r64(a.p+24)+1)*g.C)return a.runs(g.clusters,fn);
+        if(r64(a.p+40)<=(r64(a.p+24)+1)*g.C)return a.runs(g.clusters,nt4,fn);
         if(!segments.p||uintptr_t(a.p)-uintptr_t(records.p)>=records.size)return corrupt;
         const auto id=owner(a);
         auto ref=r64(rec(id)+32);
@@ -45,7 +53,7 @@
         if(j==span.count)return corrupt;
         do{
             auto part=member(span.at+j++);
-            TRY(part.runs(g.clusters,fn));
+            TRY(part.runs(g.clusters,nt4,fn));
         }while(j<span.count&&low(member(span.at+j)));
         return ok;
     }
@@ -110,7 +118,9 @@
                 if(prev&&prev.type()>a.type())return corrupt;
                 if(low(a)){
                     if(!prev||!prev.remote()||!same_key(prev,a)||
-                       r64(prev.p+24)+1!=low(a)||r16(prev.p+12)!=r16(a.p+12))return corrupt;
+                       r64(prev.p+24)+1!=low(a))return corrupt;
+                    if(r16(first.p+12)!=r16(a.p+12)&&
+                       (r16(first.p+12)||!directory_continuation(a)))return corrupt;
                 }else{
                     if(!complete())return corrupt;
                     if(prev&&prev.type()==a.type()&&a.type()!=filename){

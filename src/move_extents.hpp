@@ -15,7 +15,7 @@
             for(u32 i=begin;i<at;i++){
                 auto part=member(i);
                 if(!part.remote()||!same_key(part,a))return corrupt;
-                TRY(part.runs(g.clusters,[&](u64,u64 l,u64 length,bool hole){
+                TRY(part.runs(g.clusters,nt4,[&](u64,u64 l,u64 length,bool hole){
                     if(hole)return a.mapped()?ok:corrupt;
                     if(next&&next!=l)fragmented=true;
                     plan[i].n+=length;total+=length;next=l+length;last=i;return ok;
@@ -41,7 +41,7 @@
     int remap_extent(Attr a,const Move&m,u8*out)const{
         if(!a.remote())return corrupt;
         Spans spans;TRY(spans.init(h));u32 next=m.at;
-        TRY(a.runs(g.clusters,[&](u64,u64,u64 n,bool hole){
+        TRY(a.runs(g.clusters,nt4,[&](u64,u64,u64 n,bool hole){
             if(hole&&!a.mapped())return corrupt;
             TRY(spans.append(hole?0:next,n));
             if(!hole)next+=n;
@@ -66,5 +66,5 @@
             put(out+offset,run.count,length);offset+=length;
             if(delta){put(out+offset,run.at-prior,delta);offset+=delta;prior=run.at;}
         }
-        return Attr{out}.runs(g.clusters,[](u64,u64,u64,bool){return ok;});
+        return Attr{out}.runs(g.clusters,nt4,[](u64,u64,u64,bool){return ok;});
     }

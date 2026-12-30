@@ -9,8 +9,12 @@ struct Volume : Session {
     static constexpr char id[]="ntfs";
     // The existing format selector 1 remains NTFS 3.1. Explicit
     // historical selectors are provider choices, never disk markers.
-    static constexpr u32 ntfs12=12,ntfs30=30,ntfs31=1;
-    static bool format_version(u32 v){return v==ntfs12||v==ntfs30||v==ntfs31;}
+    static constexpr u32 ntfs10=10,ntfs11=11,ntfs12=12,ntfs30=30,ntfs31=1;
+    u32 original_revision=ntfs12;
+    bool middle_boot=false;
+    u32 directory_page=4096;
+    static bool early(u32 version){return version>=ntfs10&&version<=ntfs12;}
+    static bool format_version(u32 v){return v==ntfs11||v==ntfs12||v==ntfs30||v==ntfs31;}
     static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
         IFS_FS_LAYOUT_BLOCKED_GROWTH,8*MiB,64*MiB,u64(1)<<53,0};
     static bool fits(u64 bytes,u32 sector){
@@ -44,7 +48,7 @@ struct Volume : Session {
         return parent!=slot&&active(parent)&&reference(rec(parent))==key&&(r16(rec(parent)+22)&2);
     }
     Builder build_record(u8*p,u32 slot,u16 sequence,u16 flags=1,u16 links=1)const{
-        return Builder(p,g.R,slot,sequence,flags,links,short_record(slot));
+        return Builder(p,g.R,slot,sequence,flags,links,short_record(slot),nt4);
     }
     Buffer records,used,bitmap;
     mutable Buffer uppercase;
@@ -101,7 +105,7 @@ struct Volume : Session {
                     if(a.value()[9]>9)return corrupt;
                     return ok;
                 });
-                if(!rc&&(version==ntfs12||version==ntfs30))detected=version;
+                if(!rc&&(early(version)||version==ntfs30))detected=version;
             }
         }
         variant=detected;return ok;
@@ -173,7 +177,7 @@ struct Volume : Session {
                 if(r64(a.p+24)>=g.clusters)return corrupt;
                 if((!segmented||a.type()==attrlist)&&
                    (r64(a.p+16)||a.size()>(r64(a.p+24)+1)*g.C))return corrupt;
-                return a.runs(g.clusters,[](u64,u64,u64,bool){return ok;});
+                return a.runs(g.clusters,nt4,[](u64,u64,u64,bool){return ok;});
             }
             return ok;
         });
@@ -222,7 +226,7 @@ struct Volume : Session {
             }
             auto&dst=type==stream?records:used;
             auto&offset=type==stream?mapped:mask;
-            TRY(part.runs(g.clusters,[&](u64 v,u64 block,u64 n,bool hole){
+            TRY(part.runs(g.clusters,nt4,[&](u64 v,u64 block,u64 n,bool hole){
                 if(hole||v*g.C!=offset||(type==stream&&!offset&&block!=g.mft))return corrupt;
                 if(offset<dst.size){
                     const u64 size=min(dst.size-offset,n*g.C);
@@ -256,7 +260,17 @@ struct Volume : Session {
             TRY(transfer(table,0,records.p,u64(loaded)*g.R));
         }
         for(u32 i=0;i<loaded;++i){
-            if(active(i)){TRY(open_record(rec(i),i,maintenance));}
+            if(active(i)){
+                TRY(open_record(rec(i),i,maintenance));
+                // The first possible compressed or $Bad run follows
+                // $Volume. Never accept old signed holes on 3.x.
+                if(i==3){
+                    auto v=attr(rec(i),volinfo);
+                    if(!v||v.remote()||v.size()<12)return corrupt;
+                    nt4=v.value()[8]==1&&v.value()[9]<=2;
+                    if(nt4)original_revision=10+v.value()[9];
+                }
+            }
             else if(i<11)return corrupt;
         }
         if(!same(rec(0),first.p,g.R))return corrupt;
@@ -268,13 +282,19 @@ struct Volume : Session {
             TRY(decode(l.value(),l.size()/2,label,sizeof(label)));
         }
         const auto major=v.value()[8],minor=v.value()[9];
-        nt4=major==1&&minor==2;
+        if(nt4!=(major==1&&minor<=2))return corrupt;
         if(!nt4&&(major!=3||minor>1))return unsupported;
         // Record 11 became $Extend with NTFS 3.0. NT 4.0 uses
         // per-file descriptors and the old, shorter FILE headers.
         if(!nt4&&!active(11))return corrupt;
         if(nt4&&(r16(rec(0)+4)!=42||r16(rec(3)+4)!=42))return unsupported;
         short_files=nt4||minor==0;
+        if(nt4){
+            auto root=logical_attr(5,rootkey,"$I30");
+            if(!root||root.remote()||root.size()<32)return corrupt;
+            if(r32(root.value()+8)==2048)directory_page=2048;
+            middle_boot=g.bytes==h.volume_bytes&&g.C==512&&g.sector==512&&g.mirror==g.clusters/2+1;
+        }
         // Earlier volumes have no $Extend children. Protect them on
         // partially converted volumes that still have the new catalogue.
         first_user=nt4&&!attr(rec(9),stream,"$SDS")?16:27;
@@ -317,7 +337,7 @@ struct Volume : Session {
         TRY(load(allocation,bitmap,512*MiB));
         Attr up=attr(rec(10),stream);
         if(!up||up.size()!=131072||up.initial()!=up.size())return unsupported;
-        info={sizeof(Info),nt4?ntfs12:short_files?ntfs30:ntfs31,255,g.C,g.bytes,0};recount();
+        info={sizeof(Info),nt4?original_revision:short_files?ntfs30:ntfs31,255,g.C,g.bytes,0};recount();
         // A clean volume bit can coexist with a pending LFS undo. Never
         // expose the uncommitted FILE image to Boot or another reader.
         if(readonly(h))TRY(check_log(8192));

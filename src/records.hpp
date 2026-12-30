@@ -93,7 +93,7 @@ struct Attr {
         for(u32 i=0;i<n;i++)if(r16(p+r16(p+10)+2*i)!=u8(s[i]))return false;
         return true;
     }
-    template<class Visit>int runs(u64 clusters,Visit visit)const{
+    template<class Visit>int runs(u64 clusters,bool old_pairs,Visit visit)const{
         if(!remote())return unsupported;
         u32 at=r16(p+32),limit=r32(p+4);
         u64 vcn=r64(p+16),lcn=0;
@@ -103,15 +103,29 @@ struct Attr {
             if(!width||width>8||delta>8||width+delta>limit-at)return corrupt;
             u64 n=get(p+at,width);at+=width;
             if(!n||n>clusters-vcn)return corrupt;
+            // NTFS 1.x encodes a hole as a delta to the signed LCN
+            // -1. The following delta is relative to that sentinel. A
+            // modern zero-width delta leaves the previous LCN unchanged.
+            bool hole=!delta;
             if(delta){
                 u64 step=get(p+at,delta);
                 if(delta<8&&(p[at+delta-1]&128))step|=UINT64_MAX<<(8*delta);
                 at+=delta;
-                if(step>>63){if(0-step>lcn)return corrupt;lcn-=0-step;}
-                else {if(step>=clusters-lcn)return corrupt;lcn+=step;}
-                if(n>clusters-lcn)return corrupt;
+                if(lcn==UINT64_MAX){
+                    if(!old_pairs||step>>63)return corrupt;
+                    lcn=step-1;
+                }else if(step>>63){
+                    if(0-step>lcn+u64(old_pairs))return corrupt;
+                    lcn+=step;
+                }else{
+                    if(step>=clusters-lcn)return corrupt;
+                    lcn+=step;
+                }
+                hole=lcn==UINT64_MAX;
+                if(hole&&(!old_pairs||type()!=stream||(!mapped()&&!named("$Bad"))))return corrupt;
+                if(!hole&&(lcn>=clusters||n>clusters-lcn))return corrupt;
             }
-            TRY(visit(vcn,lcn,n,!delta));
+            TRY(visit(vcn,hole?0:lcn,n,hole));
             vcn+=n;
         }
         if(at==limit||vcn!=r64(p+24)+1)return corrupt;
@@ -150,8 +164,8 @@ inline Attr attr(u8*r,u32 kind,const char*name=""){
 }
 struct Run {u64 at,count;};
 struct Builder {
-    u8*r;u32 cap,next=0;
-    Builder(u8*p,u32 n,u32 index,u16 seq,u16 flags=1,u16 links=1,bool earlier=false):r(p),cap(n){
+    u8*r;u32 cap,next=0;bool old_pairs=false;
+    Builder(u8*p,u32 n,u32 index,u16 seq,u16 flags=1,u16 links=1,bool earlier=false,bool old=false):r(p),cap(n),old_pairs(old){
         const u16 start=earlier?42:48;
         memset(p,0,n);memcpy(p,"FILE",4);w16(p+4,start);w16(p+6,n/512+1);
         w16(p+16,seq);w16(p+18,links);w16(p+20,align(start+2*(n/512+1),8));w16(p+22,flags);
@@ -191,12 +205,14 @@ struct Builder {
             if(!run.count||n>sizeof(pairs)-18)return full;
             u32 w=1,k=0;
             while(w<8&&(run.count>>(8*w-1)))++w;
-            auto diff=run.at-prev;
-            if(!sparse&&(!encoding||run.at)){
-                stored+=run.count;
+            const bool hole=sparse||(encoding&&!run.at);
+            const u64 target=hole?UINT64_MAX:run.at;
+            const u64 diff=target-prev;
+            if(!hole||old_pairs){
+                if(!hole)stored+=run.count;
                 k=1;
                 while(k<8&&int64_t(diff)>>(8*k-1)!=(int64_t(diff)<0?-1:0))++k;
-                prev=run.at;
+                prev=target;
             }
             pairs[n++]=w|(k<<4);put(pairs+n,run.count,w);n+=w;
             put(pairs+n,diff,k);n+=k;blocks+=run.count;

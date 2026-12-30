@@ -137,7 +137,7 @@
             }
             return ok;
         };
-        TRY(old.runs(g.clusters,range));
+        TRY(old.runs(g.clusters,nt4,range));
         const u64 prev=r64(old.p+24)+1;
         if(total>prev)TRY(range(prev,0,total-prev,true));
         return b.remote(stream,bytes,g.C,spans.list,spans.count,name,false,0x8000,r16(old.p+34));

@@ -39,9 +39,9 @@
     static void key_header(u8*p,u32 start,u32 n,u32 capacity,bool branches){
         w32(p,start);w32(p+4,n);w32(p+8,capacity);p[12]=branches;
     }
-    u8 index_units()const{return 4096/(g.C<=4096?g.C:512);}
+    u8 index_units()const{return directory_page/(g.C<=directory_page?g.C:512);}
     void root_header(u8*p,u32 bytes,bool branches,u32 type,u32 rule)const{
-        w32(p,type);w32(p+4,rule);w32(p+8,4096);
+        w32(p,type);w32(p+4,rule);w32(p+8,directory_page);
         p[12]=index_units();
         key_header(p+16,16,bytes-16,bytes-16,branches);
     }
@@ -78,7 +78,7 @@
         do{
             const u32 first=cursor;
             u32 at=64;
-            while(cursor<keys.used&&at+k[cursor].slot()+16<=4096)at+=k[cursor++].slot();
+            while(cursor<keys.used&&at+k[cursor].slot()+16<=directory_page)at+=k[cursor++].slot();
             if(cursor+1==keys.used)--cursor;
             TRY(append(first,cursor,cursor));
             if(cursor==keys.used)break;
@@ -95,7 +95,7 @@
                     const u32 boundary=layout[cursor].boundary;
                     if(boundary>=keys.used)return corrupt;
                     const u32 bytes=k[boundary].slot()+8;
-                    if(at+bytes+24>4096)break;
+                    if(at+bytes+24>directory_page)break;
                     at+=bytes;++cursor;
                 }
                 ++cursor; // Right child of the final separator.
@@ -104,13 +104,13 @@
                 TRY(append(first,cursor,layout[cursor-1].boundary));
             }
         }
-        const u64 scale=4096/(g.C<=4096?g.C:512);
-        TRY(pages.alloc(h,align(u64(blocks)*4096,g.C)));
+        const u64 scale=index_units();
+        TRY(pages.alloc(h,align(u64(blocks)*directory_page,g.C)));
         for(u32 j=0;j<blocks;j++){
             if(cancelled(h))return busy;
             const auto&node=layout[j];
-            auto p=pages.p+4096*j;
-            memcpy(p,"INDX",4);w16(p+4,40);w16(p+6,9);w64(p+16,j*scale);
+            auto p=pages.p+directory_page*j;
+            memcpy(p,"INDX",4);w16(p+4,40);w16(p+6,directory_page/512+1);w64(p+16,j*scale);
             u32 at=64;
             if(j<leaves){
                 for(u32 v=node.first;v<node.past;v++){k[v].emit(p+at);at+=k[v].slot();}
@@ -124,7 +124,7 @@
                 }
                 terminator(p+at,true,(node.past-1)*scale);at+=24;
             }
-            key_header(p+24,40,at-24,4096-24,j>=leaves);
+            key_header(p+24,40,at-24,directory_page-24,j>=leaves);
             protect(p);
         }
         root_header(root,56,true,type,rule);terminator(root+32,true,(blocks-1)*scale);
@@ -135,7 +135,7 @@
     }
     int index_extents(Builder&b,u64 at,u32 blocks,const char*name="$I30"){
         if(!blocks)return ok;
-        TRY(b.extent(indexdata,blocks*4096,g.C,at,name));
+        TRY(b.extent(indexdata,blocks*directory_page,g.C,at,name));
         return index_bitmap(b,blocks,name);
     }
     static int index_bitmap(Builder&b,u32 blocks,const char*name){

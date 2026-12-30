@@ -1,6 +1,11 @@
-    static int format(const Host&host,const char*label,u32 variant,u32 allocation){
+#include "historical_case.hpp"
+#include "historical_acl.hpp"
+    static int format(const Host&host,const char*label,u32 variant,u32 allocation,bool nt351=false){
         Volume v(host);u8 name[256];u32 units=0;
-        v.nt4=variant==ntfs12;v.short_files=variant!=ntfs31;
+        v.original_revision=variant;
+        v.middle_boot=variant==ntfs11||nt351;
+        if(v.middle_boot)v.directory_page=2048;
+        v.nt4=early(variant);v.short_files=variant!=ntfs31;
         v.first_user=v.nt4?16:27;
         TRY(encode(label,name,128,units));
         u64 serial=0;TRY(ifs_fs_host_random_bytes_v2(&host,&serial,sizeof(serial)));
@@ -12,7 +17,7 @@
     int nt4_definitions(Buffer&defs)const{
         constexpr u32 row=160;
         static_assert(sizeof(tables::attrdef)==16*row);
-        TRY(defs.alloc(h,36*1024));
+        TRY(defs.alloc(h,36000));
         memcpy(defs.p,tables::attrdef,14*row);
         w64(defs.p+152,48);
         auto replace=[&](u32 type,const char*name,u64 lo,u64 hi){
@@ -29,13 +34,18 @@
         // Generate a data volume from native NTFS attributes. No prebuilt
         // MFT, foreign volume image, helper program or embedded ELF.
         const u32 sector=h.logical_sector_bytes;
-        const u64 bytes=h.volume_bytes-sector;
-        u32 cluster=allocation?allocation:4096;
-        if(!allocation)while(bytes/cluster>UINT32_MAX&&cluster<(short_files?65536u:2*MiB))cluster*=2;
+        const u64 bytes=h.volume_bytes-(middle_boot?0:sector);
+        u32 cluster=middle_boot?512:allocation?allocation:4096;
+        if(!allocation&&!middle_boot)while(bytes/cluster>UINT32_MAX&&cluster<(short_files?65536u:2*MiB))cluster*=2;
         if(bytes/cluster>UINT32_MAX||bytes/cluster<32)return unsupported;
         const u32 rs=max(1024,sector);const u64 n=bytes/cluster;
         const u32 boot_size=max(8192,cluster);
-        g={sector,cluster,rs,n,4,cluster>65536?1:n/2,bytes};
+        // NT 3.x accounts for the backup in the last run of $Boot.
+        // The mirror begins one cluster beyond that sector.
+        const u64 boot_bytes=boot_size+(middle_boot?sector:0);
+        const u64 backup_at=middle_boot?(n/2)*cluster:bytes;
+        const u64 mft_bits=middle_boot?16:2;
+        g={sector,cluster,rs,n,middle_boot?17u:4u,cluster>65536?1:n/2+u64(middle_boot),bytes};
         count=max(64,cluster/rs); // The mirror must fit in the initial MFT.
         TRY(records.alloc(h,count*rs));TRY(used.alloc(h,count/8));
         TRY(bitmap.alloc(h,align(ceildiv(n,8),8)));
@@ -43,11 +53,13 @@
         for(u32 i=0;i<65536;i++)w16(uppercase.p+2*i,i);
         for(auto&r:tables::upper)
             for(u32 i=r[0];i<=r[1];i++)w16(uppercase.p+2*i,r[2]+i-r[0]);
+        if(short_files)historical_case(uppercase.p);
         for(u64 i=n;i<bitmap.size*8;i++)mark(bitmap.p,i,true);
         auto own=[&](u64 lcn,u64 length){
             for(u64 i=0;i<ceildiv(length,cluster);i++)mark(bitmap.p,lcn+i,true);
         };
-        own(0,boot_size);own(2,used.size);own(g.mft,records.size);
+        own(0,boot_size);own(mft_bits,used.size);own(g.mft,records.size);
+        if(middle_boot)own(n/2,sector);
         u64 here=g.mft+ceildiv(records.size,cluster);
         auto reserve=[&](u64 length){
             u64 block=here;own(here,length);here+=ceildiv(length,cluster);return block;
@@ -55,8 +67,16 @@
         Buffer old_defs;
         if(nt4)TRY(nt4_definitions(old_defs));
         const u32 definition_size=nt4?old_defs.size:sizeof(tables::attrdef);
-        const u64 defs=reserve(definition_size),acl=reserve(sizeof(tables::acl_dir));
-        const u64 root=reserve(4096),map=reserve(bitmap.size),sds=nt4?0:reserve(262144+sizeof(tables::sds));
+        Buffer earlier_root,earlier_system,earlier_control;
+        if(short_files){
+            TRY(earlier_acl(earlier_system,false,false));
+            TRY(earlier_acl(earlier_control,false,true));
+            if(nt4)TRY(earlier_acl(earlier_root,true,false));
+        }
+        const auto root_acl=nt4?earlier_root.p:tables::acl_dir;
+        const auto root_size=nt4?earlier_root.size:sizeof(tables::acl_dir);
+        const u64 defs=reserve(definition_size),acl=middle_boot?0:reserve(root_size);
+        const u64 root=reserve(directory_page),map=reserve(bitmap.size),sds=nt4?0:reserve(262144+sizeof(tables::sds));
         const u64 upper=reserve(uppercase.size),mirror_size=max(4*rs,cluster);
         const u64 log=cluster>65536?n/2:g.mirror+ceildiv(mirror_size,cluster),log_size=2*MiB;
         if(here>n/2||log+ceildiv(log_size,cluster)>n)return full;
@@ -81,11 +101,16 @@
                 const char*name=i<12?system_names[i]:extensions[i-24];
                 const u64 parent=i<12?0x5000000000005ULL:0xb00000000000bULL;
                 const u64 size=i==0?records.size:i==1?mirror_size:i==2?log_size:i==4?definition_size:
-                    i==6?bitmap.size:i==7?boot_size:i==10?uppercase.size:0;
+                    i==6?bitmap.size:i==7?boot_bytes:i==10?uppercase.size:0;
                 TRY(file_name(b,parent,name,(flags&2)?0x10000006:attrs,when,size,align(size,cluster),3));
             }
             if(legacy){
-                if(i==5)TRY(b.extent(security,sizeof(tables::acl_dir),cluster,acl));
+                if(i==5&&middle_boot)TRY(b.local(security,root_acl,root_size));
+                else if(i==5)TRY(b.extent(security,root_size,cluster,acl));
+                else if(short_files){
+                    auto&access=i==3||i==9?earlier_control:earlier_system;
+                    TRY(b.local(security,access.p,access.size));
+                }
                 else if(i==4)TRY(b.local(security,tables::acl_attr,sizeof(tables::acl_attr)));
                 else TRY(b.local(security,tables::acl,sizeof(tables::acl)));
             }
@@ -99,11 +124,11 @@
             switch(i){
             case 0:
                 TRY(b.extent(stream,records.size,cluster,g.mft));
-                TRY(b.extent(bits,used.size,cluster,2));break;
+                TRY(b.extent(bits,used.size,cluster,mft_bits));break;
             case 1:TRY(b.extent(stream,mirror_size,cluster,g.mirror));break;
             case 2:TRY(b.extent(stream,log_size,cluster,log));break;
             case 3:{
-                u8 version[12]{};version[8]=nt4?1:3;version[9]=nt4?2:short_files?0:1;
+                u8 version[12]{};version[8]=nt4?1:3;version[9]=nt4?original_revision-10:short_files?0:1;
                 TRY(b.local(volname,title,units*2));TRY(b.local(volinfo,version,12));
                 TRY(b.local(stream,nullptr,0));break;
             }
@@ -113,7 +138,12 @@
                 if(nt4)TRY(b.local(stream,nullptr,0));
                 break;
             case 6:TRY(b.extent(stream,bitmap.size,cluster,map));break;
-            case 7:TRY(b.extent(stream,boot_size,cluster,0));break;
+            case 7:
+                if(middle_boot){
+                    const Run runs[]={{0,16},{n/2,1}};
+                    TRY(b.remote(stream,boot_bytes,cluster,runs,2));
+                }else TRY(b.extent(stream,boot_size,cluster,0));
+                break;
             case 8:
                 TRY(b.local(stream,nullptr,0));TRY(b.extent(stream,n*cluster,cluster,0,"$Bad",true));break;
             case 9:
@@ -147,13 +177,13 @@
         u8*p=boot.p;p[0]=0xeb;p[1]=0x52;p[2]=0x90;memcpy(p+3,"NTFS    ",8);
         w16(p+11,sector);p[13]=cluster/sector<=128?cluster/sector:u8(-__builtin_ctz(cluster/sector));p[21]=0xf8;p[36]=128;p[38]=128;
         w64(p+40,bytes/sector);w64(p+48,g.mft);w64(p+56,g.mirror);
-        p[64]=rs==cluster?1:u8(-__builtin_ctz(rs));
-        p[68]=cluster==4096?1:u8(-12);w64(p+72,serial);w16(p+510,0xaa55);
+        p[64]=middle_boot?2:rs==cluster?1:u8(-__builtin_ctz(rs));
+        p[68]=middle_boot?4:cluster==4096?1:u8(-12);w64(p+72,serial);w16(p+510,0xaa55);
         if(cancelled(h))return busy;
         // No signature is published until the record table, both allocation
         // maps, index, mirror and log are complete and durable.
-        TRY(write(0,scratch.p,sector));TRY(write(bytes,scratch.p,sector));TRY(flush());
-        TRY(write(sector,boot.p+sector,boot_size-sector));TRY(write(2*cluster,used.p,used.size));
+        TRY(write(0,scratch.p,sector));TRY(write(backup_at,scratch.p,sector));TRY(flush());
+        TRY(write(sector,boot.p+sector,boot_size-sector));TRY(write(mft_bits*cluster,used.p,used.size));
         TRY(write(g.mft*cluster,records.p,records.size));
         // The primary has already been emitted. Reuse its scratch space
         // to emit native inactive templates in the rest of the mirror.
@@ -162,8 +192,8 @@
         }
         TRY(write(g.mirror*cluster,records.p,mirror_size));
         TRY(write(defs*cluster,nt4?old_defs.p:tables::attrdef,definition_size));
-        TRY(write(acl*cluster,tables::acl_dir,sizeof(tables::acl_dir)));
-        TRY(write(root*cluster,tree.p,4096));TRY(write(map*cluster,bitmap.p,bitmap.size));
+        if(!middle_boot)TRY(write(acl*cluster,root_acl,root_size));
+        TRY(write(root*cluster,tree.p,directory_page));TRY(write(map*cluster,bitmap.p,bitmap.size));
         if(!nt4){
             for(u32 k=0;k<4;k++)TRY(write(sds*cluster+k*65536,scratch.p,65536));
             TRY(write(sds*cluster,tables::sds,sizeof(tables::sds)));
@@ -176,6 +206,6 @@
             TRY(write(log*cluster+k,scratch.p,scratch.size));
         }
         TRY(flush());
-        TRY(write(bytes,p,sector));TRY(flush());TRY(verify(bytes,p,sector));
+        TRY(write(backup_at,p,sector));TRY(flush());TRY(verify(backup_at,p,sector));
         TRY(write(0,p,sector));TRY(flush());return verify(0,p,sector);
     }

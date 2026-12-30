@@ -418,7 +418,7 @@
                 if(allocation!=r64(before)||allocation%g.C||allocation/g.C!=r64(a.p+24)+1||
                    r64(before+8)!=a.initial()||r64(before+16)!=a.size()||a.size()>allocation||
                    r64(after+8)>r64(after+16)||r64(after+16)>allocation)return corrupt;
-                TRY(a.runs(g.clusters,[](u64,u64,u64,bool hole){return hole?corrupt:ok;}));
+                TRY(a.runs(g.clusters,nt4,[](u64,u64,u64,bool hole){return hole?corrupt:ok;}));
                 w64(a.p+48,r64(after+16));w64(a.p+56,r64(after+8));
                 return ok;
             }

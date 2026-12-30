@@ -3,16 +3,29 @@
 #include "host.hpp"
 // The entire test partition lives in RAM. Both copies must start out
 // equal. The successful path must change only the damaged primary.
-static void boot_repair(Driver&d,Disk&disk,u32 version){
+static void boot_repair(Driver&d,Disk&disk,u32 version,bool middle=false){
     const auto clean=disk.image;
     auto rw=disk.host(),ro=disk.host(true);auto c=d.c;
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
     auto primary=disk.image.data();const u32 s=disk.sector;
-    auto alt=primary+disk.image.size()-s;
+    auto alt=primary+(middle?disk.image.size()/s/2*s:disk.image.size()-s);
     REQUIRE(!std::memcmp(primary,alt,s));
     u64 mft=0;std::memcpy(&mft,primary+48,8);mft*=s*primary[13];
     REQUIRE(mft+1024<disk.image.size());
     u64 repairs=0;const auto initial=disk.io.writes;
+    if(middle){
+        // A stale, plausible second BPB at the partition end must never
+        // compete with the live midpoint on loss of the primary.
+        auto last=primary+disk.image.size()-s;
+        std::memcpy(last,primary,s);
+        u64 end=disk.image.size()/s-1;
+        std::memcpy(last+40,&end,8);
+        std::memset(primary,0,s);
+        REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated);
+        REQUIRE(disk.io.writes==initial);
+        std::memcpy(primary,clean.data(),s);
+        std::memcpy(last,clean.data()+clean.size()-s,s);
+    }
     primary[13]=0;
     for(u32 fault:{13u,72u,128u,s-1}){
         alt[fault]^=1;

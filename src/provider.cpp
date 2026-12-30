@@ -25,7 +25,7 @@ static Slot*find(void*handle){
 #define LEASE LOCK;Slot*slot=find(handle);if(!slot)return invalid;Volume&v=*slot->v
 #define ACTIVE LEASE;TRY(v.available())
 static bool unsupported_target(const Host&h){
-    // Neither provider accepts a legacy code page, alternate layout options
+    // Ordinary sessions reject a legacy code page, alternate layout options
     // or a multi-device target. Short ABI prefixes have no such suffixes.
     return ifs_fs_host_legacy_codepage_v2(&h) || (h.capabilities&IFS_FS_HOST_MEMBERS) ||
         (h.structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES && h.options_bytes);
@@ -150,9 +150,13 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     LOCK;
     for(auto&s:slots)if(s.v)return busy;
     if(flags&&(variant!=Volume::ntfs31||flags<4096||flags>2*MiB||!power(flags)))return unsupported;
-    if(unsupported_target(*h)||!Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
+    const bool nt351=variant==Volume::ntfs12&&h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&
+        h->options_bytes==5&&ifs_fs_format_id_equal(h->options_format_id,Volume::id)&&same(h->options_data,"nt351",5);
+    if((unsupported_target(*h)&&!nt351)||ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS)||
+       !Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
+    if((variant==Volume::ntfs11||nt351)&&h->logical_sector_bytes!=512)return unsupported;
     if(cancelled(*h))return busy;
-    return Volume::format(*h,name?name:"",variant,flags);
+    return Volume::format(*h,name?name:"",variant,flags,nt351);
 }
 static int check(void*handle,u32 flags,u64*errors){
     if(!errors)return invalid;

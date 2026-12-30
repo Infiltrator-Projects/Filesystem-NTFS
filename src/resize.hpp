@@ -90,7 +90,7 @@
            (r16(bad.p+12)&&!bad.sparse()))return unsupported;
         Buffer storage;TRY(storage.alloc(h,(g.R+1)*sizeof(Run)));
         auto*r=(Run*)storage.p;u32 n=0;
-        TRY(bad.runs(g.clusters,[&](u64 start,u64 pos,u64 length,bool hole){
+        TRY(bad.runs(g.clusters,nt4,[&](u64 start,u64 pos,u64 length,bool hole){
             if(!hole&&(start!=pos||!pos||start+length>target))return denied;
             if(start>=target)return ok;
             r[n++]={hole?0:pos,min(length,target-start)};return ok;
@@ -154,7 +154,7 @@
         if(end==g.bytes)return ok;
         auto data=attr(rec(7),stream);
         if(!data||!data.remote()||data.initial()<g.sector||r16(data.p+12))return corrupt;
-        TRY(data.runs(g.clusters,[&](u64 vcn,u64 lcn,u64,bool hole){
+        TRY(data.runs(g.clusters,nt4,[&](u64 vcn,u64 lcn,u64,bool hole){
             return hole||(!vcn&&lcn)?corrupt:ok;
         }));
         const auto map=attr(rec(6),stream);
@@ -166,7 +166,7 @@
         // retire runs that will actually be replaced. All other owners
         // in the tail, including user data and bad clusters, block shrink.
         auto retire=[&](Attr file){
-            return file.runs(g.clusters,[&](u64,u64 pos,u64 blocks,bool hole){
+            return file.runs(g.clusters,nt4,[&](u64,u64 pos,u64 blocks,bool hole){
                 if(hole||!pos)return corrupt;
                 for(u64 j=0;j<blocks;j++)mark(remaining.p,pos+j,false);
                 return ok;
@@ -179,7 +179,7 @@
             auto&part=copy[id-1];part.data=attr(rec(id),stream);
             if(!part.data||!part.data.remote()||r16(part.data.p+12)||r64(part.data.p+16))return unsupported;
             bool relocate=false;
-            TRY(part.data.runs(g.clusters,[&](u64,u64 lcn,u64 blocks,bool hole){
+            TRY(part.data.runs(g.clusters,nt4,[&](u64,u64 lcn,u64 blocks,bool hole){
                 if(hole||!lcn)return corrupt;
                 if(lcn+blocks>target)relocate=true;
                 return ok;

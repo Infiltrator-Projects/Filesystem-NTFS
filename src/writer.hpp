@@ -158,10 +158,10 @@
     // Page VCNs describe the logical byte stream. Stage physical runs
     // in that same order, including a padded final cluster on large media.
     int stage_index(EditSet&t,Builder&b,const Buffer&pages,u32 blocks){
-        if(!blocks||blocks>max_pages||pages.size!=align(u64(blocks)*4096,g.C))return corrupt;
+        if(!blocks||blocks>max_pages||pages.size!=align(u64(blocks)*directory_page,g.C))return corrupt;
         Spans runs;TRY(runs.init(h));
         TRY(allocate_runs(t.map.p,pages.size/g.C,runs));
-        TRY(b.remote(indexdata,u64(blocks)*4096,g.C,runs.list,runs.count,"$I30"));
+        TRY(b.remote(indexdata,u64(blocks)*directory_page,g.C,runs.list,runs.count,"$I30"));
         TRY(index_bitmap(b,blocks,"$I30"));
         u64 pos=0;
         for(u32 k=0;k<runs.count;k++){
@@ -581,7 +581,7 @@
         const u64 required=ceildiv(bytes,g.C);
         if(required>limit){
             u64 previous=0,end=0;
-            TRY(last.runs(g.clusters,[&](u64,u64 at,u64 n,bool hole){
+            TRY(last.runs(g.clusters,nt4,[&](u64,u64 at,u64 n,bool hole){
                 if(hole)return corrupt;
                 previous=at;end=at+n;return ok;
             }));
@@ -724,6 +724,7 @@
         const u32 new_count=min(ceiling,align(count+64,64));
         const u64 bytes=u64(new_count)*g.R,mask=max(used.size,ceildiv(new_count,8));
         Volume next(h);next.g=g;next.count=next.loaded=new_count;
+        next.original_revision=original_revision;next.middle_boot=middle_boot;next.directory_page=directory_page;
         next.short_files=short_files;next.mixed_files=mixed_files;next.nt4=nt4;next.first_user=first_user;
         Buffer map;TRY(map.alloc(h,bitmap.size,false));memcpy(map.p,bitmap.p,map.size);
         TRY(next.records.alloc(h,bytes));TRY(next.used.alloc(h,mask));
