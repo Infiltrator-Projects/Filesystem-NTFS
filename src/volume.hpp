@@ -284,7 +284,7 @@ struct Volume : Session {
             mixed_files=earlier&&later;
             if(mixed_files){
                 // Only the upgrade layout corroborated by the original
-                // system files, modern catalogues and a clean checkpoint.
+                // system files, modern catalogues and a validated checkpoint.
                 if(nt4||r16(rec(0)+4)!=42||r16(rec(3)+4)!=42||
                    !attr(rec(9),stream,"$SDS")||!(r16(rec(11)+22)&2))return unsupported;
                 for(u32 i=0;i<loaded;i++)if(active(i)){
@@ -295,10 +295,10 @@ struct Volume : Session {
         }
         const u16 flags=r16(v.value()+10);
         // Preserve bit 7 on volumes returned by Windows. The writer
-        // requires two matching clean restart areas before changing them.
+        // requires a validated restart pair before normal writes.
         if(flags&~0x81u)return unsupported;
         dirty=flags&1;
-        // For a short header, only the independent duplicate-cluster
+        // With the volume dirty bit set, only the duplicate-cluster
         // recovery proof with an empty native log is supported. An LFS
         // restart or an unexplained allocation still fails in audit().
         if(dirty&&readonly(h))return unsupported;
@@ -515,6 +515,7 @@ struct Volume : Session {
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"
+#include "object_id.hpp"
 #include "native_metadata.hpp"
 #include "security.hpp"
 #include "efs.hpp"

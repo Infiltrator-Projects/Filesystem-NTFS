@@ -32,7 +32,13 @@ jobs:
           make packages
           bash packaging/release.sh
           installer=(release/*.run)
-          bash "${installer[0]}" --profile aggressive --build-only --output "$RUNNER_TEMP/native"
+          mkdir "$RUNNER_TEMP/offline"
+          for tool in git curl wget; do
+            printf '%s\n' '#!/bin/bash' 'touch "$RUNNER_TEMP/fetched"' 'exit 1' > "$RUNNER_TEMP/offline/$tool"
+            chmod +x "$RUNNER_TEMP/offline/$tool"
+          done
+          PATH="$RUNNER_TEMP/offline:$PATH" bash "${installer[0]}" --profile aggressive --build-only --output "$RUNNER_TEMP/native"
+          test ! -e "$RUNNER_TEMP/fetched"
           cmp "$RUNNER_TEMP/native/"*.deb dist/*+native1_amd64.deb
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/portable"
           dpkg-deb -x "$RUNNER_TEMP/native/"*.deb "$RUNNER_TEMP/aggressive"
@@ -270,7 +276,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. NTFS 1.2, 3.0 and 3.1 can restore damaged MFT mirror sectors from a verified primary. Each interrupted write or flush must recover the exact original bytes. Preserves short and long FILE records together after Windows migration. Both builds edit returned volumes, grow the MFT and test links and streams. Windows checks the edits with CHKDSK. Windows NT 4.0 and Windows 2000 remain unqualified. NTFS 3.1 recovery covers selected LFS 1.1 and 2.0 transactions, including three-page records with mirrored continuation pages. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. NTFS 1.2, 3.0 and 3.1 can restore damaged MFT mirror sectors from a verified primary. Each interrupted write or flush must recover the exact original bytes. Preserves short and long FILE records together after Windows migration. Both builds maintain object IDs and replay fixed-size LFS 1.1 changes on mixed NTFS 3.x volumes. The installer includes offline source. Windows checks the edits with CHKDSK. Windows NT 4.0 and Windows 2000 remain unqualified. NTFS 3.1 recovery covers selected LFS 1.1 and 2.0 transactions, including three-page records with mirrored continuation pages. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

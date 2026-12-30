@@ -6,7 +6,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/mapped-fixture.c -lntfs-3g -lpthread -o "$tmp/oracle"
 gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/reparse-fixture.c -lntfs-3g -lpthread -o "$tmp/setlink"
-for test in sparse compression reparse;do
+gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/object-fixture.c -lntfs-3g -lpthread -o "$tmp/object-fixture"
+for test in sparse compression reparse object-exchange;do
     g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule "tests/$test.cpp" -ldl -o "$tmp/$test"
 done
 cd "$tmp"
@@ -27,6 +28,10 @@ touch empty
 truncate -s64M link.img
 mkntfs -F -Q -s 512 -c 4096 link.img
 ntfscp -f link.img empty /fixture
+cp link.img object.img
+./object-fixture object.img prepare
+./object-exchange "$so" object.img
+./object-fixture object.img verify
 ./setlink link.img
 ./reparse "$so" link.img
 for cluster in 512 1024 2048 4096 8192 16384 32768 65536;do

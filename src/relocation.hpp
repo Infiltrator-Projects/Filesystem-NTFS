@@ -143,7 +143,9 @@
         // Only an exclusive, durable host may plan and apply recovery.
         // Check both restart pages before returning this status.
         if(readonly(h))return busy;
-        if(short_files||mixed_files)return unsupported;
+        // NT 4 uses a different client layout. Restrict 3.x volumes
+        // containing short headers to LFS 1.1 and fixed resident edits.
+        if(nt4||((short_files||mixed_files)&&banked))return unsupported;
         // Only the specific mixed restart pair proved by prepare_log
         // can be resumed. Never elect a winner by LSN alone.
         if(r16(r+4096+14)!=2&&!same(r,r+4096,224))return unsupported;
@@ -286,7 +288,12 @@
     int check(){
         Host ro=h;ro.capabilities=(h.capabilities&~(IFS_FS_HOST_DURABLE|IFS_FS_HOST_DISCARD))|IFS_FS_HOST_READ_ONLY;
         ro.write_at=nullptr;ro.flush=nullptr;ro.discard=nullptr;
-        Volume fresh(ro);TRY(fresh.open());return fresh.audit(false,false);
+        Volume fresh(ro);TRY(fresh.open());TRY(fresh.audit(false,false));
+        if(!fresh.nt4){
+            u32 slot;Catalog ids("$O",0x13,4);
+            TRY(fresh.object_table(ids,slot));
+        }
+        return ok;
     }
     int recover(u64&number){
         Volume fresh(h);TRY(fresh.open());

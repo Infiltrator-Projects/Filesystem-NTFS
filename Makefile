@@ -34,13 +34,14 @@ clean:
 	rm -rf build
 
 .PHONY: benchmark exchange packages run
-$(B)/test_contract: tests/test_contract.cpp tests/historical.hpp tests/continuations.hpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp tests/mirror.hpp $(SO)
+$(B)/test_contract: tests/test_contract.cpp tests/historical.hpp tests/continuations.hpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp tests/mirror.hpp tests/objects.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/benchmark: tests/benchmark.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/abi: tests/common_v2_abi_audit.c $(SO)
 	$(CC) -std=c11 -O2 $(INCLUDES) "$<" -ldl -o "$@"
 audit: $(B)/abi
+	bash tests/check-audit.sh
 	sha256sum -c tools/contracts.sha256
 	bash tests/check-single-driver.sh "$(SO)"
 	"$(B)/abi" "$(abspath $(SO))"

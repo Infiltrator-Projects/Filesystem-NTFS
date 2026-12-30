@@ -180,6 +180,7 @@
         TRY(physical_visit(id,[&](Attr){++members;return ok;}));
         TRY(t.prepare(*this,2*members+5));
         if(!remaining){
+            TRY(forget_object(t,id));
             TRY(logical_visit(id,[&](Attr a){return retire(a,t.retired.p);}));
             TRY(retire(attr(rec(id),attrlist),t.retired.p));
             TRY(parent_edit(t,parent,id,nullptr));

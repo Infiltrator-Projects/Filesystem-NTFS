@@ -13,6 +13,19 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 public static class NativeEA {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input,
+        uint inputLength, [Out] byte[] output, uint capacity, out uint actual, IntPtr asyncState);
+    public static byte[] ObjectId(string path) {
+        using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+            var result = new byte[64];
+            uint actual;
+            if (!DeviceIoControl(file.SafeFileHandle, 0x9009c, IntPtr.Zero, 0, result,
+                                 64, out actual, IntPtr.Zero) || actual != 64)
+                throw new IOException("FSCTL_GET_OBJECT_ID failed on " + path + " " + Marshal.GetLastWin32Error());
+            return result;
+        }
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct IOStatus { public IntPtr Status; public UIntPtr Information; }
     [DllImport("ntdll.dll")]
@@ -113,15 +126,24 @@ foreach ($kind in $kinds) {
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
         if ($VerifyReturn -and $kind -in 'early-12','early-30') {
-            if ([IO.File]::ReadAllText($path) -cne 'checked!' -or
+            $primary = if ($kind -eq 'early-30') { 'verified' } else { 'checked!' }
+            $linked = if ($kind -eq 'early-12') { 'verified' } else { 'joined' }
+            if ([IO.File]::ReadAllText($path) -cne $primary -or
                 [IO.File]::ReadAllText($stream) -cne 'mixed' -or
                 [IO.File]::ReadAllText($source) -cne 'edited' -or
                 [IO.File]::ReadAllText("$drive\renamed") -cne 'edited' -or
                 [IO.File]::ReadAllText("$drive\lab\f-54") -cne 'grown' -or
-                [IO.File]::ReadAllText("$drive\new-link") -cne 'joined' -or
+                [IO.File]::ReadAllText("$drive\new-link") -cne $linked -or
                 [IO.File]::Exists($aliasPath)) { throw "Mixed FILE edits failed on $kind" }
+            $createdId = [NativeEA]::ObjectId("$drive\new-link")
+            for ($i = 0; $i -lt 64; $i++) {
+                if ($createdId[$i] -ne ($i + 1)) { throw "Object ID mismatch on $kind at byte $i" }
+            }
+            if ([Convert]::ToBase64String([NativeEA]::ObjectId("$drive\renamed")) -cne
+                [Convert]::ToBase64String([NativeEA]::ObjectId($source))) { throw "Lost object on $kind" }
+            Write-Output "Windows verified native and driver object IDs through hard links on $kind"
             [IO.File]::AppendAllText("$drive\new-link",'-native',$ascii)
-            if ([IO.File]::ReadAllText("$drive\lab\new") -cne 'joined-native') {
+            if ([IO.File]::ReadAllText("$drive\lab\new") -cne ($linked+'-native')) {
                 throw "New hard link lost on $kind"
             }
         } elseif ($kind -in 'early-12','early-30') {
@@ -136,6 +158,8 @@ foreach ($kind in $kinds) {
             [IO.File]::WriteAllText($path,'windows!',$ascii)
             [IO.File]::WriteAllText($stream,'reply',$ascii)
             [IO.File]::WriteAllText($aliasPath,'native',$ascii)
+            fsutil.exe objectid create $source
+            if ($LASTEXITCODE -ne 0) { throw "Windows object creation failed on $kind" }
             if ([IO.File]::ReadAllText($source) -cne 'native' -or
                 [IO.File]::ReadAllText($path) -cne 'windows!' -or
                 [IO.File]::ReadAllText($stream) -cne 'reply') { throw "Windows edit mismatch on $kind" }

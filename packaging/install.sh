@@ -30,7 +30,12 @@ else
         echo "Refusing to downgrade $package from $previous to $version" >&2; exit 1
     fi
 fi
-rev=$(git -C "$root" rev-parse HEAD)
+if [[ -f "$root/SOURCE-REVISION" && -f "$root/SOURCE-EPOCH" ]]; then
+    rev=$(<"$root/SOURCE-REVISION")
+else
+    rev=$(git -C "$root" rev-parse HEAD)
+fi
+[[ $rev =~ ^[0-9a-f]{40}$ ]]
 make -sC "$root" PROFILE="$profile" deb
 filename="${package}_${version}_amd64.deb"
 deb="$root/dist/$filename"

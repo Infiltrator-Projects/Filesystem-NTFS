@@ -449,8 +449,9 @@
             if(a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
                 return overwrite(i,a,ch,when);
         }
-        EditSet t;TRY(t.prepare(*this,2+links+u32(creating)));TRY(t.add(*this,i));
+        EditSet t;TRY(t.prepare(*this,3+links+u32(creating)));TRY(t.add(*this,i));
         if(ch.op==Edit::unlink&&links==1+pair){
+            TRY(forget_object(t,i));
             if(auto rp=attr(p,reparse)){
                 u8 tag[4];TRY(transfer(rp,0,tag,4));
                 TRY(reparse_key(t,reference(p),r32(tag),true));

@@ -1,7 +1,7 @@
     // The native $Reparse and $Secure indexes use arrays of little-endian
     // ULONGs as keys. Child pointers are layout, never part of a saved key.
     struct EntryKey {
-        u8 bytes[48];
+        u8 bytes[88];
         u32 slot()const{return r16(bytes+8);}
         void emit(u8*p)const{memcpy(p,bytes,slot());}
     };
@@ -47,8 +47,8 @@
         if(r32(p)||r32(p+4)!=table.rule||!power(block)||block<512||block>65536)return unsupported;
         u32 left=max_pages+1;
         auto entry=[&](u8*item,u32 n,u32 key){
-            const u32 value=table.rule==0x13?0:20;
-            if(key!=4*table.words||n>sizeof(EntryKey)||n<16+key+value||
+            const u32 value=table.rule==0x13?(table.words==4?56:0):20;
+            if(key!=4*table.words||n>sizeof(EntryKey)||n!=align(16+key+value,8)||
                r16(item)!=16+key||r16(item+2)!=value)return corrupt;
             EntryKey saved{};memcpy(saved.bytes,item,n);
             w16(saved.bytes+8,n);w16(saved.bytes+12,0);

@@ -4,12 +4,13 @@
 // $MFT extents and retain the recovered volume for native CHKDSK.
 #pragma once
 #include "host.hpp"
-static void active_log(Driver&d,Disk&disk){
+static void active_log(Driver&d,Disk&disk,u32 migrated=0){
     auto c=d.c;auto rw=disk.host(),ro=disk.host(true);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
     OK(c->mount(&rw,&v,&info));
-    const char*name="/replayed";
-    OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->write(v,name,0,"previous",8));
+    const char*name=migrated==30?"/lab/proof.bin":migrated?"/lab/new":"/replayed";
+    if(!migrated)OK(c->create(v,name,IFS_FS_ENTRY_FILE));
+    OK(c->write(v,name,0,"previous",8));
     const char*peer="/parallel";
     OK(c->create(v,peer,IFS_FS_ENTRY_FILE));OK(c->write(v,peer,0,"starting",8));
     auto streams=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_STREAMS);
@@ -44,6 +45,7 @@ static void active_log(Driver&d,Disk&disk){
         relative=mft[k].logical_offset+slot-mft[k].physical_offset;
     REQUIRE(relative>=27*1024);
     auto file=disk.image.data()+slot;auto data=record[0].physical_offset-slot;
+    if(migrated)REQUIRE(get(file+4,2)==(migrated==30?42u:48u));
     u32 attr=get(file+20,2);
     while(attr<1000&&get(file+attr,4)!=0x80){
         auto size=get(file+attr+4,4);REQUIRE(size>=24);attr+=size;
@@ -90,7 +92,7 @@ static void active_log(Driver&d,Disk&disk){
         REQUIRE(writes==disk.io.writes&&!disk.allocated);
     }
     std::puts("Controlled clean LFS 2.0 checkpoint and both tail banks PASS");
-    for(int trial=0;trial<9;trial++){
+    for(int trial=0;trial<(migrated?10:9);trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());fix(page,false);
         const u64 begin=checkpoint+20,update=begin+16,last=update+13;
         auto frame=[&](u32 off,u64 seq,u64 prev,u32 size,u32 op){
@@ -113,7 +115,7 @@ static void active_log(Driver&d,Disk&disk){
         if(trial==5){
             put(val-8,2,2);put(val+8,40,2);std::memcpy(val+40,"previous",8);
         }else if(trial==6)put(val-8,4,2);
-        else if(trial>=7){
+        else if(trial==7||trial==8){
             REQUIRE(get(file+si,4)==16);
             put(val+16,si,2);put(val+18,times-si+(trial==8?32:0),2);
             put(val+40,get(file+times)+10000000);put(val+48,get(file+times+(trial==8?32:0)));
@@ -138,6 +140,24 @@ static void active_log(Driver&d,Disk&disk){
         // uncommitted bytes. The volume bit is clear. Refuse to expose it.
         REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_BUSY&&!v&&!disk.allocated&&writes==disk.io.writes);
         if(trial<3||trial==8){REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);continue;}
+        if(migrated&&trial==9){
+            const auto interrupted=disk.image;
+            for(u32 barrier=1;barrier<=6;barrier++){
+                std::memcpy(disk.image.data(),interrupted.data(),interrupted.size());
+                OK(c->mount(&rw,&v,&info));
+                disk.fail_flush=disk.io.flushes+barrier;
+                u64 done=0;REQUIRE(d.v->repair(v,0,&done)!=0);
+                REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_flush=0;
+                OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&done));
+                REQUIRE(done==u64(barrier!=6));OK(c->unmount(v));
+                OK(c->mount(&ro,&v,&info));char value[8];OK(c->read(v,name,0,value,8));
+                REQUIRE(!std::memcmp(value,"verified",8)&&info.variant==migrated);
+                REQUIRE(get(file+4,2)==(migrated==30?42u:48u));
+                OK(c->unmount(v));REQUIRE(!disk.allocated);
+            }
+            std::printf("LFS 1.1 mixed FILE update, undo and six interrupted recoveries version %u PASS\n",migrated);
+            return;
+        }
         OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
         REQUIRE(c->truncate(v,name,4)==IFS_FS_BUSY&&writes==disk.io.writes);
         u64 repaired=0;OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==1);

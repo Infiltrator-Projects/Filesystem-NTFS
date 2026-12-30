@@ -355,6 +355,13 @@
                 if(vcn>=g.clusters||within%g.R||within+g.R>g.C)return corrupt;
                 const u64 pos=vcn*g.C+within,id=pos/g.R;
                 if(id<27||!active(id)||r16(rec(id)+22)!=1)return unsupported;
+                if(short_files||mixed_files){
+                    // A short header stores USA words at byte 44. The
+                    // decoded record number must come from this MFT slot.
+                    // Never replay a change that shifts its attributes.
+                    if(operation!=7||newlen!=oldlen||r64(rec(id)+32)||listed(id)||
+                       r32(rec(id)+44)!=id||r16(rec(id)+4)!=(short_record(id)?42:48))return unsupported;
+                }
                 const u64 ref=r64(rec(id)+32);
                 const u64 base_id=ref?(ref&0xffffffffffffULL):id;
                 if(base_id<27||!active(base_id)||r16(rec(base_id)+22)!=1||

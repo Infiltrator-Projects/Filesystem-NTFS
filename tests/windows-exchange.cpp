@@ -130,11 +130,16 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     std::memcpy(log,restart.data(),8192);
     OK(c->mount(&h,&v,&info));
     REQUIRE(c->write(v,"/$Extend/$Quota",0,"x",1)!=0&&before==disk.io.writes);
+    constexpr char key[]="system.ntfs_object_id";
+    u8 original[64]{},assigned[64]{},observed[64]{};
+    OK(m->get_xattr(v,"/alias",key,original,64,&n));REQUIRE(n==64);
     OK(c->write(v,"/alias",0,"edited",6));
     OK(c->write(v,"/lab/proof.bin",0,"checked!",8));
     OK(a->write(v,"/lab/proof.bin","test",0,"mixed",5,&n));REQUIRE(n==5);
     OK(c->create(v,"/lab/new",IFS_FS_ENTRY_FILE));
     OK(c->write(v,"/lab/new",0,"joined",6));OK(m->hardlink(v,"/lab/new","/new-link"));
+    for(u32 i=0;i<64;i++)assigned[i]=u8(i+1);
+    OK(m->set_xattr(v,"/lab/new",key,assigned,64,0));
     OK(c->rename(v,"/alias","/renamed"));OK(driver.v->set_label(v,"UPGRADED"));
     OK(c->unmount(v));OK(c->mount(&h,&v,&info));
     for(unsigned j=0;j<55;j++){
@@ -147,9 +152,11 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     OK(c->mount(&ro,&v,&info));REQUIRE(info.variant==version);
     char data[16]{};
     for(const char*path:{"/renamed","/lab/source"}){
+        OK(m->get_xattr(v,path,key,observed,64,&n));REQUIRE(n==64&&!std::memcmp(original,observed,64));
         OK(c->read(v,path,0,data,6));REQUIRE(!std::memcmp(data,"edited",6));
     }
     OK(c->read(v,"/lab/f-54",0,data,5));REQUIRE(!std::memcmp(data,"grown",5));
+    OK(m->get_xattr(v,"/new-link",key,observed,64,&n));REQUIRE(n==64&&!std::memcmp(assigned,observed,64));
     OK(c->read(v,"/new-link",0,data,6));REQUIRE(!std::memcmp(data,"joined",6));
     OK(driver.df->map(v,"/new-link",0,ext,128,&n));REQUIRE(n==1&&ext[0].physical_offset>mft);
     const auto fresh=(ext[0].physical_offset-mft)/1024;
@@ -157,6 +164,7 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     OK(a->read(v,"/lab/proof.bin","test",0,data,sizeof data,&n));
     REQUIRE(n==5&&!std::memcmp(data,"mixed",5));
     u64 issues=1;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    active_log(driver,disk,version);
     auto file=std::fopen(output,"wbx");REQUIRE(file);
     REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),file)==disk.image.size()&&!std::fclose(file));
     std::printf("Windows variant %u mixed FILE preservation, links, named data, growth and cold remount PASS\n",version);
