@@ -151,6 +151,9 @@ struct Volume : Session {
             }));
             if(!part||part.type()!=type||!part.named("")||!part.remote()||
                r16(part.p+12)||low(part)!=r64(key+8))return corrupt;
+            // Unnamed, uncompressed MFT data. Windows may read an
+            // artificially padded runlist that CHKDSK nevertheless rejects.
+            if(type==stream&&r16(part.p+32)!=64)return unsupported;
             if(type==stream&&!mapped&&(target||part.p!=attr(first,stream).p||
                part.initial()!=records.size))return corrupt;
             if(type==bits&&!mask){

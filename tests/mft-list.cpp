@@ -74,18 +74,59 @@ int main(int argc,char**argv){
         };
         entry(0,stdinfo,0,base);entry(1,name,0,base);entry(2,data,0,base);
         entry(3,second,split,ref);entry(4,second+72,0,ref);
+        void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+        u32 initial=64;
         if(crowded){
-            // Exhaust the FILE with a legal high mapping-pair offset.
-            // Only one more short run fits. The second growth must
-            // use a new extension inside the existing mapped prefix.
-            const u32 bytes=rs-head-80;
+            // The previous padded-offset case was readable but failed
+            // Windows CHKDSK. Keep it as a negative mount test.
+            const u32 space=rs-head-80;
+            std::vector<u8> saved(ext,ext+rs);
+            std::memmove(second+space,second+72,80);
+            std::memset(second+72,0,space-72);
+            std::memcpy(second+space-8,second+64,8);std::memset(second+64,0,8);
+            put(second+32,space-8,2);put(second+4,space,4);put(ext+24,rs,4);
+            fix(m,true);fix(ext,true);std::memcpy(mirror,m,rs);
+            const auto writes=disk.io.writes;
+            REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
+            REQUIRE(c->mount(&h,&v,&info)==IFS_FS_UNSUPPORTED&&!v&&disk.io.writes==writes);
+            std::memcpy(ext,saved.data(),rs);fix(m,false);
+            // Exhaust the actual mapping-pair area. Alternate two bands
+            // of backing clusters so every delta needs two bytes. The
+            // extension must fit a terminator but no additional run.
+            const u32 bytes=space,runs=(bytes-65)/4;
+            initial=((split+runs)*(cluster/rs)+63)&~63u;
+            const u32 needed=initial*rs/cluster;
             std::memmove(second+bytes,second+72,80);
-            std::memset(second+72,0,bytes-72);
-            std::memcpy(second+bytes-8,second+64,8);std::memset(second+64,0,8);
-            put(second+32,bytes-8,2);put(second+4,bytes,4);put(ext+24,rs,4);
+            std::memset(second+64,0,bytes-64);
+            put(second+4,bytes,4);put(ext+24,rs,4);
+            put(second+24,needed-1);
+            for(u32 off:{40u,48u,56u})put(data+off,initial*rs);
+            for(u32 off:{48u,56u})put(second+bytes+off,initial/8);
+            std::vector<u8> original(image+destination*cluster,image+(destination+blocks-split)*cluster);
+            std::memset(image+destination*cluster,0,original.size());
+            for(u32 k=destination;k<destination+blocks-split;k++)map[k/8]&=~(1u<<(k%8));
+            u32 prev=0;
+            for(u32 k=0;k<runs;k++){
+                const u32 at=destination+(k%2)*4096+k/2;
+                const u32 length=(k+1==runs)?needed-split-k:1;
+                REQUIRE(length&&length<128);
+                auto run=second+64+4*k;
+                run[0]=0x21;run[1]=length;put(run+2,at-prev,2);prev=at;
+                for(u32 j=0;j<length;j++){
+                    const u32 cluster_id=at+j;
+                    REQUIRE(!(map[cluster_id/8]&(1u<<(cluster_id%8))));
+                    map[cluster_id/8]|=1u<<(cluster_id%8);
+                    auto slot=image+cluster_id*cluster;
+                    if(k+j<blocks-split)std::memcpy(slot,original.data()+(k+j)*cluster,cluster);
+                    else for(u32 t=0;t<cluster/rs;t++){
+                        auto dest=slot+t*rs;
+                        std::memcpy(dest,original.data()+original.size()-rs,rs);
+                        put(dest+44,(split+k+j)*(cluster/rs)+t,4);
+                    }
+                }
+            }
         }
         fix(m,true);fix(ext,true);std::memcpy(mirror,m,rs);
-        void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
         // A circular reference, stale sequence, invalid VCN, wrong base
         // or a freed extent slot must be rejected before any write.
         for(auto p:{list+24+3*32+16,list+24+3*32+22,second+16,ext+32,image+2*cluster+1}){
@@ -102,6 +143,10 @@ int main(int argc,char**argv){
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         IfsFsExtentV2 spans[4]{};u32 n=0;
         OK(d.df->map(v,path,0,spans,4,&n));REQUIRE(n==1&&spans[0].physical_offset>=u64(destination)*cluster);
+        for(u32 j=0;j<initial-64;j++){
+            char file[32];std::snprintf(file,sizeof file,"/fill-%04u",j);
+            OK(c->create(v,file,IFS_FS_ENTRY_FILE));
+        }
         // Cross two growth boundaries, including a larger mapping-pair
         // field in the same FILE as the allocation bitmap.
         for(u32 j=0;j<115;j++){
@@ -120,7 +165,7 @@ int main(int argc,char**argv){
         data=first_record.data()+(data-m)+(crowded?32:0);
         second=last_record.data()+(second-ext);
         fix(first_record.data(),false);fix(last_record.data(),false);
-        REQUIRE(get(data+48)>=192*rs&&get(data+56)==get(data+48)&&get(data+24)==split-1);
+        REQUIRE(get(data+48)>=(initial+128)*rs&&get(data+56)==get(data+48)&&get(data+24)==split-1);
         REQUIRE(get(second+16)==split);
         if(crowded){
             std::vector<u8> added(m+13*rs,m+14*rs);fix(added.data(),false);
@@ -129,7 +174,7 @@ int main(int argc,char**argv){
             REQUIRE(get(second+24)+1==get(extra+16)&&get(extra+24)+1==get(data+40)/cluster);
         }else REQUIRE(get(second+24)+1==get(data+40)/cluster);
         auto bitmap_part=second+get(second+4,4);
-        REQUIRE(get(bitmap_part,4)==176&&get(bitmap_part+14,2)==1&&get(bitmap_part+48)>=24);
+        REQUIRE(get(bitmap_part,4)==176&&get(bitmap_part+14,2)==1&&get(bitmap_part+48)>=(initial+128)/8);
         char value[9];OK(c->read(v,path,0,value,9));REQUIRE(!std::memcmp(value,"segmented",9));
         OK(c->unmount(v));
         if(argc==3){
