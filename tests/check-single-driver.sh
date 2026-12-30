@@ -19,5 +19,10 @@ if [[ -n $imports || $dynamic == *'(NEEDED)'* || $dynamic == *"(SONAME)"* || $se
     echo "The filesystem must be one standalone ELF: $module" >&2
     exit 1
 fi
+# BOOT maps the image directly. No process runtime runs constructors.
+if grep -Eq '\((PREINIT_ARRAY|INIT|INIT_ARRAY|FINI|FINI_ARRAY)\)' <<<"$dynamic"; then
+    echo "Unexpected startup or shutdown routine in $module" >&2
+    exit 1
+fi
 if grep 'R_X86_64_' <<<"$relocations" | grep -v 'R_X86_64_RELATIVE'; then exit 1; fi
 test "$(nm -D --defined-only "$module" | awk '{print $NF}')" = infiltrator_filesystem_api_v2

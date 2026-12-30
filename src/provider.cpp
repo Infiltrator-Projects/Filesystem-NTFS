@@ -14,8 +14,8 @@ struct OpenFile {
     OpenFile*next;uintptr_t token;u64 ref;
     u32 flags,position;bool directory;
 };
-struct Slot {uintptr_t id;Volume*v;OpenFile*first=nullptr;};
-static Slot slots[32];
+struct Slot {uintptr_t id;Volume*v;OpenFile*first;};
+static constinit Slot slots[32]{};
 static uintptr_t next_id;
 static Slot*find(void*handle){
     for(auto&s:slots)if(s.v&&s.id==uintptr_t(handle))return &s;
@@ -54,7 +54,7 @@ static int mount(const Host*h,void**out,Info*info){
     auto*v=new(p)Volume(*h);
     int rc=v->open(true);
     if(rc){v->~Volume();h->release(h->context,p);return rc;}
-    *empty={++next_id,v};*out=(void*)next_id;*info=v->info;
+    *empty={++next_id,v,nullptr};*out=(void*)next_id;*info=v->info;
     return ok;
 }
 static int unmount(void*handle){
