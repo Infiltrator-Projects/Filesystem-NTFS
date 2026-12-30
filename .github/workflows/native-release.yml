@@ -99,6 +99,7 @@ jobs:
             media/provider.img
             media/mft-512.img
             media/mft-full-512.img
+            media/mft-external-512.img
           retention-days: 1
           if-no-files-found: error
   windows:

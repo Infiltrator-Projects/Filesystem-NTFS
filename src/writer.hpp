@@ -541,15 +541,17 @@
     // When an existing mapping-pair field is full, an already listed
     // MFT may use a reserved, empty FILE in the old mapped prefix. Put
     // the continuation key immediately after the existing DATA keys.
-    int append_mft_segment(Volume&next,u64 bytes,u8*map,u32&tail)const{
+    struct ListChange {Buffer data,retired;u64 at=0;};
+    int append_mft_segment(Volume&next,u64 bytes,u8*map,u32&tail,ListChange&change)const{
         auto list=attr(next.rec(0),attrlist);
-        if(!listed(0)||!list||list.remote()||list.size()%8||r32(next.rec(0)+24)>g.R-32)return full;
+        if(!listed(0)||!list||list.size()%8||list.size()>256*1024-32)return full;
+        Buffer keys;TRY(load(list,keys,256*1024));
         auto table=attr(rec(0),stream);
         const u64 old=r64(table.p+40)/g.C,required=ceildiv(bytes,g.C);
         if(required<=old)return full;
         u32 insert=0;
         for(u32 pos=0;pos<list.size();){
-            auto key=list.value()+pos;
+            auto key=keys.p+pos;
             if(list.size()-pos<32||r16(key+4)<32||r16(key+4)>list.size()-pos)return corrupt;
             pos+=r16(key+4);
             if(r32(key)==stream&&!key[6])insert=pos;
@@ -583,13 +585,42 @@
         TRY(extra.remote(stream,0,g.C,runs,n));
         auto part=attr(extra.r,stream);
         w64(part.p+16,old);w64(part.p+24,required-1);w64(part.p+40,0);
-        auto r=next.rec(0),key=list.value()+insert;
-        const u32 size=r32(r+24);
-        if(key<r||key>r+size)return corrupt;
-        memmove(key+32,key,r+size-key);memset(key,0,32);
-        w32(key,stream);w16(key+4,32);key[7]=26;
+        auto r=next.rec(0);
+        const u32 size=r32(r+24),prior=r32(list.p+4),newbytes=keys.size+32;
+        u8*key=nullptr;
+        if(!list.remote()&&size<=g.R-32){
+            key=list.value()+insert;
+            if(key<r||key>r+size)return corrupt;
+            memmove(key+32,key,r+size-key);
+            w32(list.p+4,prior+32);w32(list.p+16,newbytes);w32(r+24,size+32);
+        }else{
+            // Stage a fresh extent. The old list must remain usable
+            // throughout the data, bitmap and continuation writes.
+            if(list.p+prior>r+size)return corrupt;
+            TRY(change.data.alloc(h,newbytes));
+            memcpy(change.data.p,keys.p,insert);
+            memcpy(change.data.p+insert+32,keys.p+insert,keys.size-insert);
+            key=change.data.p+insert;
+            if(list.remote()){
+                TRY(change.retired.alloc(h,bitmap.size));
+                TRY(retire(attr(rec(0),attrlist),change.retired.p));
+            }
+            change.at=take(map,ceildiv(newbytes,g.C));
+            if(!change.at)return full;
+            Buffer scratch;TRY(scratch.alloc(h,g.R));
+            Builder temp(scratch.p,g.R,0,1);
+            TRY(temp.extent(attrlist,newbytes,g.C,change.at));
+            auto replacement=attr(temp.r,attrlist);
+            const u32 length=r32(replacement.p+4);
+            if(length>g.R-size+prior)return full;
+            w16(replacement.p+14,r16(list.p+14));
+            memmove(list.p+length,list.p+prior,r+size-(list.p+prior));
+            memcpy(list.p,replacement.p,length);
+            w32(r+24,size-prior+length);
+            if(length<prior)memset(r+size-prior+length,0,prior-length);
+        }
+        memset(key,0,32);w32(key,stream);w16(key+4,32);key[7]=26;
         w64(key+8,old);w64(key+16,reference(extra.r));w16(key+24,r16(part.p+14));
-        w32(list.p+4,r32(list.p+4)+32);w32(list.p+16,list.size()+32);w32(r+24,size+32);
         auto updated=attr(r,stream);
         w64(updated.p+40,required*g.C);w64(updated.p+48,bytes);w64(updated.p+56,bytes);
         return ok;
@@ -609,12 +640,12 @@
             if(next.active(j))return corrupt;
             Builder empty(next.rec(j),g.R,j,1,0,0);protect(empty.r);
         }
-        u32 tail=0,mask_tail=0;
+        u32 tail=0,mask_tail=0;ListChange change;
         const int rc=extend_mft_value(next,table,bytes,map.p,tail);
-        if(rc==full)TRY(append_mft_segment(next,bytes,map.p,tail));
+        if(rc==full)TRY(append_mft_segment(next,bytes,map.p,tail,change));
         else if(rc)return rc;
         TRY(extend_mft_value(next,slots,mask,map.p,mask_tail));
-        TRY(next.bind_lists());
+        TRY(next.bind_lists(&change.data));
         auto data=next.logical_attr(0,stream),mb=next.logical_attr(0,bits);
         const Attr values[]={data,mb};
         for(Attr a:values){
@@ -627,6 +658,16 @@
             if(count*g.C!=r64(a.p+40)||a.size()>count*g.C)return corrupt;
         }
         if(cancelled(h))return busy;
+        // Initialise the entire extent, including the last cluster's
+        // unused suffix. Check through the *new* mapping before commit.
+        if(change.data.p){
+            Buffer staged,readback;
+            TRY(staged.alloc(h,align(change.data.size,g.C)));
+            memcpy(staged.p,change.data.p,change.data.size);
+            TRY(write(change.at*g.C,staged.p,staged.size));TRY(flush());
+            TRY(next.load(attr(next.rec(0),attrlist),readback,256*1024));
+            if(readback.size!=change.data.size||!same(readback.p,change.data.p,readback.size))return io;
+        }
         // Write only previously unused space until all new FILEs are durable.
         TRY(next.transfer(data,records.size,next.rec(count),bytes-records.size,true));
         const u64 mirrored=min(new_count,mirror_slots())*g.R;
@@ -644,6 +685,10 @@
             if(!earlier)TRY(next.save(id,next.rec(id)));
         }
         TRY(flush());TRY(next.save(0,next.rec(0)));TRY(flush());
+        if(change.retired.p){
+            for(u32 j=0;j<map.size;j++)map.p[j]&=~change.retired.p[j];
+            TRY(store_map(map.p));TRY(flush());
+        }
         TRY(set_dirty(false));memcpy(next.rec(3),rec(3),g.R);
         auto adopt=[&](Buffer&to,Buffer&from){
             to.reset();to.owner=&h;to.p=from.p;to.size=from.size;from.p=nullptr;

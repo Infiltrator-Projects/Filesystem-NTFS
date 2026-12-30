@@ -49,7 +49,7 @@
         }while(j<span.count&&low(member(span.at+j)));
         return ok;
     }
-    int bind_lists(){
+    int bind_lists(const Buffer*staged=nullptr){
         u64 bytes=0;bool has_extent=false;
         for(u32 i=0;i<loaded;i++)if(active(i)){
             auto a=attr(rec(i),attrlist);
@@ -71,7 +71,13 @@
             Attr list=attr(rec(i),attrlist);if(!list)continue;
             if(cancelled(h))return busy;
             if(!attr(rec(i),standard))return corrupt;
-            Buffer data;TRY(load(list,data,256*1024));
+            Buffer disk;
+            // Check the new MFT list in memory before publishing it.
+            // Other lists are always read from their on-disk extents.
+            const bool pending=!i&&staged&&staged->p;
+            if(!pending)TRY(load(list,disk,256*1024));
+            const auto&data=pending?*staged:disk;
+            if(data.size!=list.size()||data.size>256*1024)return corrupt;
             auto&group=((Range*)ranges.p)[i];group.at=cursor;
             Attr first{},prev{};
             auto complete=[&](){

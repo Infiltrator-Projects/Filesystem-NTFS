@@ -17,7 +17,8 @@ static void fix(u8*r,bool protect){
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);
     Driver d(argv[1],"ntfs");auto c=d.c;
-    for(bool crowded:{false,true})for(u32 sector:{512u,4096u}){
+    for(u32 layout:{0u,1u,2u})for(u32 sector:{512u,4096u}){
+        const bool crowded=layout!=0,external=layout==2;
         Disk disk(sector,128ull<<20);auto h=disk.host(),ro=disk.host(true);
         OK(d.v->format(&h,1,"MFT",0));
         auto image=disk.image.data();
@@ -126,10 +127,30 @@ int main(int argc,char**argv){
                 }
             }
         }
+        const u32 old_list=7000;
+        auto keys=list+24;
+        std::vector<u8> expected(keys,keys+160);
+        if(external){
+            // Hand-build a nonresident attribute list. No private
+            // fixture fields, spare bytes or hidden reservations.
+            REQUIRE(!(map[old_list/8]&(1u<<(old_list%8))));
+            map[old_list/8]|=1u<<(old_list%8);
+            std::memcpy(image+old_list*cluster,keys,160);
+            keys=image+old_list*cluster;
+            const u32 prior=get(list+14,2),size=get(m+24,4);
+            std::memmove(list+72,name,m+size-name);
+            std::memset(m+size-(bytes-72),0,bytes-72);
+            data-=bytes-72;
+            put(m+24,size-(bytes-72),4);std::memset(list,0,72);
+            put(list,32,4);put(list+4,72,4);list[8]=1;put(list+10,64,2);
+            put(list+14,prior,2);put(list+32,64,2);put(list+40,cluster);
+            put(list+48,160);put(list+56,160);
+            list[64]=0x21;list[65]=1;put(list+66,old_list,2);
+        }
         fix(m,true);fix(ext,true);std::memcpy(mirror,m,rs);
         // A circular reference, stale sequence, invalid VCN, wrong base
         // or a freed extent slot must be rejected before any write.
-        for(auto p:{list+24+3*32+16,list+24+3*32+22,second+16,ext+32,image+2*cluster+1}){
+        for(auto p:{keys+3*32+16,keys+3*32+22,second+16,ext+32,image+2*cluster+1}){
             auto writes=disk.io.writes;
             u8 flag=p==image+2*cluster+1?16:32;
             *p^=flag;
@@ -151,6 +172,21 @@ int main(int argc,char**argv){
         // field in the same FILE as the allocation bitmap.
         for(u32 j=0;j<115;j++){
             char file[32];std::snprintf(file,sizeof file,"/expanded-%03u",j);
+            if(external&&j==36){
+                // The next creation needs another FILE segment. Fail
+                // the barrier after staging its external list, before
+                // either the original list or its map can be changed.
+                const auto before=disk.io.writes;
+                disk.fail_flush=disk.io.flushes+1;
+                REQUIRE(c->create(v,file,IFS_FS_ENTRY_FILE)==IFS_FS_IO_ERROR);
+                disk.fail_flush=0;
+                REQUIRE(disk.io.writes==before+1&&(map[old_list/8]&(1u<<(old_list%8))));
+                REQUIRE(!std::memcmp(keys,expected.data(),160));
+                OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+                OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+                Entry e{};e.structure_bytes=sizeof e;
+                REQUIRE(c->stat(v,file,&e)==IFS_FS_NOT_FOUND);
+            }
             OK(c->create(v,file,IFS_FS_ENTRY_FILE));
             OK(c->write(v,file,0,file+1,12));
         }
@@ -162,11 +198,24 @@ int main(int argc,char**argv){
         }
         // Inspect copies so fixup sequence numbers on disk never change.
         std::vector<u8> first_record(m,m+rs),last_record(ext,ext+rs);
-        data=first_record.data()+(data-m)+(crowded?32:0);
+        data=first_record.data()+(data-m)+(crowded&&!external?32:0);
         second=last_record.data()+(second-ext);
         fix(first_record.data(),false);fix(last_record.data(),false);
         REQUIRE(get(data+48)>=(initial+128)*rs&&get(data+56)==get(data+48)&&get(data+24)==split-1);
         REQUIRE(get(second+16)==split);
+        if(external){
+            auto moved=first_record.data()+(list-m);
+            REQUIRE(moved[8]==1&&get(moved+48)==192&&get(moved+56)==192);
+            REQUIRE(!(map[old_list/8]&(1u<<(old_list%8))));
+            auto run=moved+get(moved+32,2);
+            REQUIRE((run[0]&15)==1&&run[1]==1&&(run[0]>>4)<=2);
+            const auto dest=get(run+2,run[0]>>4);
+            REQUIRE(dest>0&&dest<disk.image.size()/cluster&&dest!=old_list);
+            auto copy=image+dest*cluster;
+            REQUIRE(!std::memcmp(copy,expected.data(),128)&&!std::memcmp(copy+160,expected.data()+128,32));
+            REQUIRE(get(copy+128,4)==128&&(get(copy+144)&0xffffffffffffULL)==13);
+            for(u32 j=192;j<cluster;j++)REQUIRE(!copy[j]);
+        }
         if(crowded){
             std::vector<u8> added(m+13*rs,m+14*rs);fix(added.data(),false);
             auto extra=added.data()+get(added.data()+20,2);
@@ -178,12 +227,12 @@ int main(int argc,char**argv){
         char value[9];OK(c->read(v,path,0,value,9));REQUIRE(!std::memcmp(value,"segmented",9));
         OK(c->unmount(v));
         if(argc==3){
-            char filename[1024];std::snprintf(filename,sizeof filename,"%s/mft-%s%u.img",argv[2],crowded?"full-":"",sector);
+            char filename[1024];std::snprintf(filename,sizeof filename,"%s/mft-%s%u.img",argv[2],external?"external-":crowded?"full-":"",sector);
             FILE*f=std::fopen(filename,"wbx");REQUIRE(f);
             REQUIRE(std::fwrite(image,1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
         }
         OK(c->mount(&h,&v,&info));OK(c->remove(v,path));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
-        std::printf("Listed MFT growth, external record bitmap, continuation writes and invalid references %u crowded=%d PASS\n",sector,int(crowded));
+        std::printf("Listed MFT growth, external record bitmap, continuation writes and invalid references %u layout=%d PASS\n",sector,int(layout));
     }
 }
