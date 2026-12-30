@@ -7,6 +7,7 @@
 #include "deep.hpp"
 #include "replay.hpp"
 #include "native_metadata.hpp"
+#include "shortnames.hpp"
 #include "mirror.hpp"
 #include "boot-recovery.hpp"
 #include "bad-clusters.hpp"
@@ -412,6 +413,7 @@ int main(int argc,char**argv){
             paired_names(driver,disk);
             active_log(driver,disk);
             native_metadata(driver,disk,true,!std::strcmp(argv[5],"reparse-ea"));
+            generated_names(driver,disk,1,true);
         }
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));

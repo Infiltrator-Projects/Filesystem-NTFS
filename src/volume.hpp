@@ -565,6 +565,7 @@ struct Volume : Session {
     }
 #include "index.hpp"
 #include "format.hpp"
+#include "shortnames.hpp"
 #include "writer.hpp"
 #include "resize.hpp"
 #include "defects.hpp"

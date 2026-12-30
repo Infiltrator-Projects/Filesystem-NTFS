@@ -172,10 +172,11 @@
             TRY(commit(t));return rebind();
         }
     }
-    int change_names(const Change&ch,u32 id,Attr selected,Attr partner,u32 parent,u32 dest,const char*name){
+    int change_names(const Change&ch,u32 id,Attr selected,Attr partner,u32 parent,u32 dest,const char*name,const ShortName&generated){
         const u64 ref=reference(rec(id));const u16 links=r16(rec(id)+18);
         const bool add=ch.op==Edit::hardlink,remove=ch.op==Edit::unlink;
-        const u16 remaining=links+add-remove-u32(bool(partner));
+        const u16 remaining=links+add-remove-u32(bool(partner))+u32(generated.paired());
+        if(remaining>1024)return denied;
         EditSet t;u32 members=0;
         TRY(physical_visit(id,[&](Attr){++members;return ok;}));
         TRY(t.prepare(*this,2*members+5));
@@ -190,7 +191,7 @@
                 mark(t.mft_bits.p,j,false);
             }
         }else{
-            Buffer storage,entry;TRY(storage.alloc(h,(members+1)*sizeof(Attr)));TRY(entry.alloc(h,g.R));
+            Buffer storage,entry;TRY(storage.alloc(h,(members+2)*sizeof(Attr)));TRY(entry.alloc(h,g.R));
             auto tmp=build_record(entry.p,0,1);
             u32 n=0;auto order=(Attr*)storage.p;
             const auto when=stamp(h);
@@ -200,8 +201,12 @@
                 if(a.p!=selected.p||remove)return ok;
                 u8 raw[576];memcpy(raw,a.value(),66);u32 units;
                 TRY(encode(name,raw+66,255,units));w64(raw,reference(rec(dest)));
-                w64(raw+24,when);raw[64]=units;raw[65]=0;
+                w64(raw+24,when);raw[64]=units;raw[65]=generated.space;
                 TRY(tmp.local(filename,raw,66+units*2));order[n++]=attr(tmp.r,filename);
+                if(generated.paired()){
+                    auto dos=tmp.r+r32(tmp.r+24)-8;
+                    TRY(generated.append(tmp,raw));order[n++]={dos};
+                }
                 return ok;
             }));
             bool grow=false;int rc=repack_file(t,id,order,n,remaining,grow);

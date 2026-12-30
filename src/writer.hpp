@@ -486,8 +486,12 @@
             TRY(entries(i,[](u32,const u8*){return busy;}));
         }
         auto p=rec(i);
-        if(!creating&&(listed(i)||(link&&r32(p+24)+align(90+2*len(name),8)>g.R)))
-            return change_names(ch,i,selected,partner,parent,dest_parent,name);
+        ShortName generated;
+        if(creating||link||ch.op==Edit::rename)
+            TRY(generate_short(dest_parent,name,i,creating,link,selected,partner,generated));
+        if(!creating&&(listed(i)||(link&&r32(p+24)+align(90+2*len(name),8)+
+            (generated.paired()?120:0)>g.R)))
+            return change_names(ch,i,selected,partner,parent,dest_parent,name,generated);
         const u16 sequence=r16(p+16)?r16(p+16):1;
         const u64 when=stamp(h);
         if(ch.op==Edit::write){
@@ -510,7 +514,8 @@
             mark(t.mft_bits.p,i,false);
             return commit(t);
         }
-        const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink)-pair;
+        const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink)-pair+u32(generated.paired());
+        if(remaining>1024)return denied;
         auto b=build_record(t.record(0),i,sequence,creating?(directory?3:1):r16(p+22),remaining);
         u32 child_sid=257;
         if(creating){
@@ -525,9 +530,9 @@
             TRY(inherit_security(t,parent,directory,child_sid,descriptor,length));
             const u32 flags=(ch.to?0x420u:0x20u)|(inherit_efs?encrypted:0u)|(inherit_compression?0x800u:0u);
             TRY(attributes(b,when,flags,child_sid));
-            // One long name with no paired DOS alias uses namespace 0.
-            // Keep the same namespace in FILE_NAME and the parent index.
-            TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,0));
+            // Publish the two names in the same FILE and parent edit.
+            TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,generated.space));
+            if(generated.paired())TRY(generated.append(b,attr(b.r,filename).value()));
             if(nt4){
                 // NT 4 stores the actual descriptor between FILE_NAME
                 // and DATA/INDEX_ROOT. Never introduce a shared SID.
@@ -558,8 +563,9 @@
                 u8 raw[576];memcpy(raw,a.value(),66);u32 units;
                 TRY(encode(name,raw+66,255,units));
                 w64(raw,reference(rec(dest_parent)));w64(raw+24,when);
-                raw[64]=units;raw[65]=0;
-                return b.local(filename,raw,66+units*2);
+                raw[64]=units;raw[65]=generated.space;
+                TRY(b.local(filename,raw,66+units*2));
+                return generated.paired()?generated.append(b,raw):ok;
             }));
             w64(attr(b.r,standard).value()+16,when);
             if(!link)TRY(parent_edit(t,parent,i,b.r));

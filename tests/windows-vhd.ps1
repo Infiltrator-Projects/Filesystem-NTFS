@@ -276,6 +276,16 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($grown) -cne 'grown') { throw 'Expanded MFT write failed' }
             Write-Output 'Windows read and wrote the original and newly allocated MFT segments'
         } elseif ($VerifyReturn) {
+            if ([IO.File]::ReadAllText("$drive\ALIASG~1\LONGFI~1.TXT") -cne '1' -or
+                [IO.File]::ReadAllText("$drive\ALIASG~1\LO1796~1.TXT") -cne '5' -or
+                [IO.File]::ReadAllText("$drive\ALIASG~1\LO279A~2.TXT") -cne '6') {
+                throw "Generated short names on $kind opened the wrong file"
+            }
+            [IO.File]::AppendAllText("$drive\ALIASG~1\LO279A~2.TXT",'!')
+            if ([IO.File]::ReadAllText("$drive\Alias generation\Long File Name 6.txt") -cne '6!') {
+                throw "Alias write did not update the long name on $kind"
+            }
+            Write-Output "Windows verified generated short names and collisions on $kind"
             if ([IO.File]::ReadAllText("$drive\QUARTE~1.TXT") -cne 'April' -or
                 [IO.File]::ReadAllText("$drive\DRAFTS~1\test") -cne 'ok' -or
                 [IO.File]::Exists("$drive\REVIEW~1.TXT")) { throw 'DOS namespace mismatch' }

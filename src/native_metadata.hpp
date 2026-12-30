@@ -23,19 +23,29 @@
     }
     // Without an OEM code page the portable subset is printable ASCII.
     // Imported aliases still round-trip through the UTF-16 reader.
-    static int dos_spelling(const u8*src,u32 n,char*name){
-        if(!n||n>12)return invalid;
+    int dos_spelling(const u8*src,u32 bytes,char*name)const{
+        if(!bytes||bytes>36)return invalid;
+        char text[37]{};
+        for(u32 j=0;j<bytes;j++){
+            if(!src[j])return invalid;
+            text[j]=char(src[j]);
+        }
+        u8 utf[24];u32 n;TRY(encode(text,utf,12,n));TRY(load_case());
+        const auto table=oem_table(short_policy(h));
         u32 dot=n;
         for(u32 i=0;i<n;i++){
-            auto c=src[i];if(c<33||c>126)return invalid;
+            const auto c=r16(utf+2*i);
+            if(c<33||c==127||!oem_byte(table,c))return invalid;
             for(auto p="\"*+,/:;<=>?[\\]|";*p;p++)if(c==u8(*p))return invalid;
             if(c=='.'){
                 if(dot!=n||i+1==n||n-i>4)return invalid;
                 dot=i;
             }
-            name[i]=c>='a'&&c<='z'?c-32:c;
+            const auto up=r16(uppercase.p+2*c);
+            if(!oem_byte(table,up))return invalid;
+            w16(utf+2*i,up);
         }
-        name[n]=0;
+        TRY(decode(utf,n,name,37));
         if(!dot||dot>8)return invalid;
         if(dot==3&&(same(name,"CON",3)||same(name,"AUX",3)||same(name,"NUL",3)||same(name,"PRN",3)))return invalid;
         if(dot==4&&(same(name,"COM",3)||same(name,"LPT",3))&&name[3]>='1'&&name[3]<='9')return invalid;
@@ -49,7 +59,7 @@
         return prepare_writer();
     }
     int write_alias(const char*path,u32 id,const u8*src,u32 bytes){
-        char name[13]{};u8 utf[24];u32 units=0;
+        char name[37]{};u8 utf[24];u32 units=0;
         if(bytes){
             TRY(dos_spelling(src,bytes,name));TRY(editable_name(name));
             TRY(encode(name,utf,12,units));
@@ -123,13 +133,19 @@
     // $EA is a sequence of FILE_FULL_EA_INFORMATION entries. The on-disk
     // length includes alignment. The size in a FILE_NAME does not.
     static constexpr u32 ea_limit=65536;
-    static u8 ea_fold(u8 c){return c>='a'&&c<='z'?c-32:c;}
-    static bool same_ea_name(const u8*a,const u8*b){
+    u8 ea_fold(u8 c)const{
+        if(c<128)return c>='a'&&c<='z'?c-32:c;
+        const auto table=oem_table(short_policy(h));if(!table)return c;
+        const auto up=oem_byte(table,r16(uppercase.p+2*table[c-128]));
+        return up?up:c;
+    }
+    bool same_ea_name(const u8*a,const u8*b)const{
         if(a[5]!=b[5])return false;
         for(u32 i=0;i<a[5];i++)if(ea_fold(a[8+i])!=ea_fold(b[8+i]))return false;
         return true;
     }
-    static int ea_summary(const u8*raw,u32 bytes,u8*info){
+    int ea_summary(const u8*raw,u32 bytes,u8*info)const{
+        if(oem_table(short_policy(h)))TRY(load_case());
         if(!raw||!bytes||bytes>ea_limit)return invalid;
         u32 packed=0,need=0;
         for(u32 off=0;off<bytes;){
@@ -185,16 +201,16 @@
             if(uppercase)for(u32 j=0;j<p[5];j++)dst[8+j]=ea_fold(dst[8+j]);
             used+=span;return ok;
         };
-        // The offline provider has no code-page table for folding OEM
-        // names. Preserve the complete-list route for that representation.
+        // With no selected OEM page, only ASCII keys can be matched safely.
+        const bool ascii_only=!oem_table(short_policy(h));
         for(u32 off=0;off<bytes;off+=step(raw+off,bytes-off)){
             auto p=raw+off;
-            for(u32 k=0;k<p[5];k++)if(p[8+k]>=128)return unsupported;
+            for(u32 k=0;k<p[5];k++)if(ascii_only&&p[8+k]>=128)return unsupported;
         }
         for(u32 off=0;off<old.size;off+=step(old.p+off,old.size-off)){
             if(cancelled(h))return busy;
             auto p=old.p+off;
-            for(u32 k=0;k<p[5];k++)if(p[8+k]>=128)return unsupported;
+            for(u32 k=0;k<p[5];k++)if(ascii_only&&p[8+k]>=128)return unsupported;
             bool changed=false;
             for(u32 j=0;j<bytes;j+=step(raw+j,bytes-j))
                 if(same_ea_name(p,raw+j)){changed=true;break;}
