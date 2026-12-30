@@ -308,6 +308,9 @@ static int set_times(void*handle,const char*path,const Meta*m){
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
 }
+static int symlink(void*h,const char*path,const char*target){
+    return target&&*target?edit(h,{Edit::create,path,target,file}):invalid;
+}
 static int readlink(void*handle,const char*path,char*out,u32 cap,u32*size){
     if(!size)return invalid;
     *size=0;
@@ -318,9 +321,38 @@ static int readlink(void*handle,const char*path,char*out,u32 cap,u32*size){
 static int hardlink(void*h,const char*existing,const char*target){
     return target?edit(h,{Edit::hardlink,existing,target}):invalid;
 }
+static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
+    if(!key||!size||(!out&&cap))return invalid;
+    *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(!equal(key,"system.ntfs_reparse_data"))return unsupported;
+    auto a=v.logical_attr(n.id,reparse);if(!a)return missing;
+    if(a.size()<8||a.size()>16384)return corrupt;
+    *size=a.size();if(cap<*size)return full;
+    return v.transfer(a,0,out,*size);
+}
+static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
+    if(!key||!data)return invalid;
+    if(flags||!equal(key,"system.ntfs_reparse_data"))return unsupported;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    Node n;TRY(v.find(path,n));return v.attach_link(n,(const u8*)data,bytes);
+}
+static int get_acl(void*handle,const char*path,void*out,u32 cap,u32*size){
+    if(!size||(!out&&cap))return invalid;
+    *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    return v.security_data(n.id,out,cap,size);
+}
+static int set_acl(void*handle,const char*path,const void*data,u32 size){
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    Node n;TRY(v.find(path,n));return v.change_security(n.id,(const u8*)data,size);
+}
 constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
-    IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK|IFS_FS_META_READLINK},
-    get_times,set_times,nullptr,readlink,hardlink};
+    IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK|IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|
+    IFS_FS_META_GET_ACL|IFS_FS_META_SET_ACL|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR},
+    get_times,set_times,symlink,readlink,hardlink,get_property,set_property,get_acl,set_acl};
 constexpr IfsFsStreamsOpsV2 streams{{2,sizeof(streams),5,0,IFS_FS_STREAM_ALL},list_stream,read_stream,write_stream,remove_stream};
 constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
                                  &metadata.header,&streams.header};

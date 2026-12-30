@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 so=$(realpath "$1")
 g++ -O2 -std=c++20 -Wall -Wextra -Werror -Iinclude -Imodule tests/native-clusters.cpp -ldl -o "$tmp/check"
+g++ -O2 -std=c++20 -Wall -Wextra -Werror -Iinclude -Imodule tests/security.cpp -ldl -o "$tmp/security"
 g++ -O2 -std=c++20 -Wall -Wextra -Werror -Iinclude -Imodule tests/listed.cpp -ldl -o "$tmp/listed"
 cd "$tmp"
 head -c 77767 /dev/urandom > original
@@ -31,6 +32,11 @@ for sector in 512 4096; do
     done
 done
 
+for sector in 512 4096;do
+    ./security "$so" "$sector" rights.img
+    ntfsfix -n rights.img
+    rm -- rights.img
+done
 # Real extension records from an independent writer.
 for sector in 512 4096;do
     truncate -s64M list.img
@@ -44,6 +50,8 @@ for sector in 512 4096;do
     ./listed "$so" "$sector" list.img updated.img
     test "$(ntfscat updated.img /series)" = done
     test "$(ntfscat updated.img /adjacent)" = fresh
+    test "$(ntfscat -n more47 updated.img /adjacent | tail -c 4)" = last
+    test "$(ntfscat -n more21 updated.img /adjacent)" = more21
     for k in $(seq -w 0 31);do
         expected=native-$k
         if [[ "$k" == 31 ]];then expected=edited-31;fi

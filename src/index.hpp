@@ -39,8 +39,8 @@
     static void key_header(u8*p,u32 start,u32 n,u32 capacity,bool branches){
         w32(p,start);w32(p+4,n);w32(p+8,capacity);p[12]=branches;
     }
-    void root_header(u8*p,u32 bytes,bool branches)const{
-        w32(p,filename);w32(p+4,1);w32(p+8,4096);
+    void root_header(u8*p,u32 bytes,bool branches,u32 type,u32 rule)const{
+        w32(p,type);w32(p+4,rule);w32(p+8,4096);
         p[12]=4096/(g.C<=4096?g.C:512);
         key_header(p+16,16,bytes-16,bytes-16,branches);
     }
@@ -49,16 +49,17 @@
     }
     // The returned INDX blocks are staged before any parent record changes.
     // Separator entries occur exactly once, either in the root or a branch.
-    int index(Builder&b,Keys&keys,Buffer&pages,u32&blocks,bool external){
+    template<class Entries>int pack_index(Builder&b,Entries&keys,Buffer&pages,u32&blocks,
+            bool external,const char*name,u32 type,u32 rule){
         blocks=0;
         auto k=keys.data();
         u32 n=48;
         for(u32 j=0;j<keys.used;j++)n+=k[j].slot();
         u8 root[4096]{};
         if(!external&&n<=sizeof(root)&&r32(b.r+24)+n+32<=g.R){
-            root_header(root,n,false);u32 off=32;
+            root_header(root,n,false,type,rule);u32 off=32;
             for(u32 j=0;j<keys.used;j++){k[j].emit(root+off);off+=k[j].slot();}
-            terminator(root+off,false);return b.local(rootkey,root,n,"$I30");
+            terminator(root+off,false);return b.local(rootkey,root,n,name);
         }
         // Pack leaves first, promoting one real key between neighbours.
         // At each higher level children are consecutive in page order.
@@ -125,14 +126,17 @@
             key_header(p+24,40,at-24,4096-24,j>=leaves);
             protect(p);
         }
-        root_header(root,56,true);terminator(root+32,true,(blocks-1)*scale);
-        return b.local(rootkey,root,56,"$I30");
+        root_header(root,56,true,type,rule);terminator(root+32,true,(blocks-1)*scale);
+        return b.local(rootkey,root,56,name);
     }
-    int index_extents(Builder&b,u64 at,u32 blocks){
+    int index(Builder&b,Keys&keys,Buffer&pages,u32&blocks,bool external){
+        return pack_index(b,keys,pages,blocks,external,"$I30",filename,1);
+    }
+    int index_extents(Builder&b,u64 at,u32 blocks,const char*name="$I30"){
         if(!blocks)return ok;
-        TRY(b.extent(indexdata,blocks*4096,g.C,at,"$I30"));
+        TRY(b.extent(indexdata,blocks*4096,g.C,at,name));
         if(blocks>max_pages)return full;
         u8 map[max_pages/8]{};
         for(u32 i=0;i<blocks;i++)mark(map,i,true);
-        return b.local(bits,map,align(ceildiv(blocks,8),8),"$I30");
+        return b.local(bits,map,align(ceildiv(blocks,8),8),name);
     }

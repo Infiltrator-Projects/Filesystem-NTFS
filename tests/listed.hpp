@@ -14,9 +14,43 @@ static void listed_streams(Driver&d,void*v,bool edit,bool edited){
         REQUIRE(got==9&&!std::memcmp(data,expect,got));
     }
     REQUIRE(a->list(v,path,32,name,sizeof name,&got)==IFS_FS_END&&!got);
+    if(edited){
+        OK(a->read(v,"/adjacent","more47",8192,data,4,&got));
+        REQUIRE(got==4&&!std::memcmp(data,"last",4));
+        REQUIRE(a->read(v,"/adjacent","more02",0,data,4,&got)==IFS_FS_NOT_FOUND);
+        return;
+    }
     if(!edit)return;
     OK(d.c->write(v,path,0,"done",4));
     OK(a->write(v,path,"SIDE31",0,"edited-31",9,&got));REQUIRE(got==9);
     OK(d.c->create(v,"/adjacent",IFS_FS_ENTRY_FILE));
     OK(d.c->write(v,"/adjacent",0,"fresh",5));
+    // Grow an existing native attribute list, reuse the freed slots,
+    // then create a new one from an ordinary single-record file.
+    for(const char*file:{path,"/adjacent"}){
+        for(int j=47;j>=0;--j){
+            std::snprintf(name,sizeof name,"more%02d",j);
+            OK(a->write(v,file,name,0,name,6,&got));REQUIRE(got==6);
+        }
+        OK(d.c->write(v,file,12345,"end",3));OK(d.c->read(v,file,12344,data,4));
+        REQUIRE(!std::memcmp(data,"\0end",4));
+        OK(d.c->truncate(v,file,file==path?4:5));
+        OK(a->write(v,file,"MORE47",8192,"last",4,&got));REQUIRE(got==4);
+        OK(a->read(v,file,"more47",8191,data,5,&got));REQUIRE(got==5&&!std::memcmp(data,"\0last",5));
+        for(int j=0;j<(file==path?48:21);j++){
+            std::snprintf(name,sizeof name,"more%02d",j);OK(a->remove(v,file,name));
+        }
+    }
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    OK(m->hardlink(v,"/adjacent","/second-name"));
+    OK(d.c->rename(v,"/second-name","/another-name"));
+    OK(a->read(v,"/another-name","more47",8192,data,4,&got));
+    REQUIRE(got==4&&!std::memcmp(data,"last",4));
+    OK(d.c->remove(v,"/another-name"));
+    OK(d.c->create(v,"/throwaway",IFS_FS_ENTRY_FILE));
+    for(int j=0;j<32;++j){
+        std::snprintf(name,sizeof name,"data%02d",j);
+        OK(a->write(v,"/throwaway",name,0,name,6,&got));
+    }
+    OK(d.c->remove(v,"/throwaway"));
 }

@@ -29,5 +29,26 @@ int main(int argc,char**argv){
         OK(c->unmount(v));REQUIRE(!d.allocated&&!d.io.writes);
         if(offset>=0)it[offset]^=offset==16?4:offset==27?0xdc:offset==37?0x10:1;
     }
+    auto rw=d.host();OK(c->mount(&rw,&v,&info));
+    char path[40],answer[1024];u32 bytes=0;
+    for(int j=0;j<150;j++){
+        std::snprintf(path,sizeof path,"/new-%03d",j);
+        OK(m->symlink(v,path,"folder/naïve"));
+    }
+    OK(c->rename(v,"/new-001","/renamed"));
+    OK(c->remove(v,"/new-002"));
+    OK(m->symlink(v,"/absolute","C:/Users/test"));
+    char target[800];std::memset(target,'a',sizeof target-1);target[sizeof target-1]=0;
+    OK(m->symlink(v,"/long",target));
+    u64 errors=0;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    OK(m->readlink(v,"/renamed",answer,sizeof answer,&bytes));
+    REQUIRE(!std::strcmp(answer,"folder\\naïve"));
+    OK(m->readlink(v,"/absolute",answer,sizeof answer,&bytes));
+    REQUIRE(!std::strcmp(answer,R"(\??\C:\Users\test)"));
+    OK(m->readlink(v,"/long",answer,sizeof answer,&bytes));
+    REQUIRE(!std::strcmp(answer,target));
+    REQUIRE(m->readlink(v,"/new-002",answer,sizeof answer,&bytes)==IFS_FS_NOT_FOUND);
+    OK(c->unmount(v));REQUIRE(!d.allocated);
     std::puts("NTFS-3G link, alternate display name, Unicode, boundaries and invalid reparse values PASS");
 }

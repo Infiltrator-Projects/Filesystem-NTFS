@@ -78,8 +78,26 @@ foreach ($kind in 'native','provider') {
                     throw "Attribute list mismatch on $key"
                 }
             }
-            Write-Output "Windows verified 32 named streams on $kind"
-            if ([IO.File]::ReadAllText("$drive\relative") -cne 'updated!' -or
+            $descriptor = Get-Acl -LiteralPath "$drive\acl-alias"
+            $permissions = $descriptor.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+            if (!$descriptor.AreAccessRulesProtected -or
+                $descriptor.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544' -or
+                $permissions.Count -ne 3 -or
+                !$permissions.Where({$_.IdentityReference.Value -eq 'S-1-1-0' -and [int]$_.FileSystemRights -eq 0x1200a9}) -or
+                [IO.File]::ReadAllText("$drive\acl-test") -cne 'rights') {
+                throw 'Protected descriptor through second hard link failed'
+            }
+            Write-Output "Windows verified protected ACL, owner and access through hard link on $kind"
+            $more = [IO.File]::ReadAllBytes("$drive\adjacent" + ':more47')
+            if ($more.Length -ne 8196 -or $ascii.GetString($more,8192,4) -cne 'last' -or
+                $more[8191] -ne 0 -or [IO.File]::Exists("$drive\adjacent" + ':more02')) {
+                throw 'Driver attribute list growth or shrink failed'
+            }
+            [IO.File]::WriteAllText("$drive\adjacent" + ':more48','windows')
+            Write-Output "Windows verified 32 named streams and provider list growth on $kind"
+            if ([IO.File]::ReadAllText("$drive\new-link") -cne 'updated!' -or
+                [IO.File]::ReadAllText("$drive\relative") -cne 'updated!' -or
+                !([IO.File]::GetAttributes("$drive\provider-junction") -band [IO.FileAttributes]::ReparsePoint) -or
                 !([IO.File]::GetAttributes("$drive\junction") -band [IO.FileAttributes]::ReparsePoint)) {
                 throw 'Windows link round trip failed'
             }

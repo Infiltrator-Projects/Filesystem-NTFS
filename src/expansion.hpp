@@ -1,0 +1,178 @@
+    // Repack physical attributes in logical order. The FILE sequence and
+    // instance that go into each list entry are those of the destination.
+    // The attribute list is never a member of its own list.
+    template<class Fn>int physical_visit(u32 id,Fn fn)const{
+        auto span=range(id);
+        if(!span.count)return visit(rec(id),g.R,fn);
+        for(u32 j=0;j<span.count;j++)TRY(fn(member(span.at+j)));
+        return ok;
+    }
+    int rebind(){
+        ranges.reset();segments.reset();
+        int rc=bind_lists();
+        if(rc)failed=true;
+        return rc;
+    }
+    static u32 list_slot(Attr a){return align(26+2*a.p[9],8);}
+    // Supply an ordered array of live attributes. Retire discarded payloads
+    // separately so a moved run is never marked free.
+    int repack_file(EditSet&t,u32 id,Attr*items,u32 n,u16 links,bool&grow){
+        u8*old=rec(id);const u64 ref=reference(old);
+        if(!n||items[0].type()!=standard||items[0].remote())return corrupt;
+        u32 bytes=0;u64 packed=0;bool split=false;
+        for(u32 j=0;j<n;j++){
+            Attr a=items[j];
+            if(!a||a.type()==attrlist||bytes>256*1024-list_slot(a))return full;
+            bytes+=list_slot(a);packed+=r32(a.p+4);split|=low(a)!=0;
+        }
+        TRY(t.add(*this,id));
+        Builder b(t.record(t.n-1),g.R,id,r16(old+16),r16(old+22),links);
+        const bool external=split||packed+r32(b.r+24)>g.R;
+        Buffer data;u64 at=0;
+        if(external){
+            TRY(data.alloc(h,align(bytes,g.C)));
+            at=take(t.map.p,data.size/g.C);if(!at)return full;
+        }
+        TRY(retire(attr(old,attrlist),t.retired.p));
+        u32 reuse=27,free=27,cursor=0;
+        auto next_extent=[&](){
+            while(reuse<count&&(!active(reuse)||r64(rec(reuse)+32)!=ref))++reuse;
+            u32 slot;
+            if(reuse<count)slot=reuse++;
+            else{
+                while(free<count&&bit(t.mft_bits.p,free))++free;
+                if(free==count){grow=true;return full;}
+                slot=free++;TRY(load_through(slot+1));mark(t.mft_bits.p,slot,true);
+            }
+            TRY(t.add(*this,slot));const u16 seq=r16(rec(slot)+16);
+            b=Builder(t.record(t.n-1),g.R,slot,seq?seq:1,1,0);
+            w64(b.r+32,ref);return ok;
+        };
+        for(u32 j=0;j<n;j++){
+            Attr a=items[j];
+            if(external&&j==1)TRY(b.extent(attrlist,bytes,g.C,at));
+            if(r32(b.r+24)+r32(a.p+4)>g.R){
+                if(!external||!j)return full;
+                TRY(next_extent());
+            }
+            if(external){
+                auto p=data.p+cursor;
+                w32(p,a.type());w16(p+4,list_slot(a));p[6]=a.p[9];p[7]=26;
+                w64(p+8,low(a));w64(p+16,reference(b.r));w16(p+24,b.next);
+                if(p[6])memcpy(p+26,a.p+r16(a.p+10),p[6]*2);
+                cursor+=list_slot(a);
+            }
+            TRY(b.copy(a));
+        }
+        for(;reuse<count;reuse++)if(active(reuse)&&r64(rec(reuse)+32)==ref){
+            TRY(t.add(*this,reuse));const u16 seq=r16(rec(reuse)+16);
+            Builder empty(t.record(t.n-1),g.R,reuse,seq==65535?1:seq+1,0,0);
+            mark(t.mft_bits.p,reuse,false);
+        }
+        if(external){
+            TRY(write(at*g.C,data.p,data.size));
+            TRY(verify(at*g.C,data.p,data.size));
+        }
+        return ok;
+    }
+    // A single item may have multiple physical VCN segments. Preserve
+    // unrelated segments verbatim. Replacement runlists start at VCN 0.
+    int expand_stream(u32 id,const char*name,const Change&ch,bool remove){
+        StreamKey key{};
+        if(*name)TRY(stream_key(name,key));
+        for(;;){
+            if(cancelled(h))return busy;
+            Attr previous{};u32 count_items=0;
+            TRY(physical_visit(id,[&](Attr a){
+                if(a.type()==stream&&!low(a)&&a.p[9]==key.units&&
+                   (!key.units||!compare_stream(a,key)))previous=a;
+                ++count_items;return ok;
+            }));
+            if(!previous&&(remove||!*name))return missing;
+            char original[768]{};
+            if(previous&&*name)TRY(decode(previous.p+r16(previous.p+10),previous.p[9],original,sizeof original));
+            const u32 links=r16(rec(id)+18);
+            EditSet t;TRY(t.prepare(*this,2*count_items+links+4));
+            Buffer value,order;TRY(value.alloc(h,g.R));
+            TRY(order.alloc(h,(count_items+1)*sizeof(Attr)));
+            Builder tmp(value.p,g.R,0,1);
+            Attr fresh{};
+            const u64 size=ch.op==Edit::shrink?ch.offset:max(previous?previous.size():0,ch.offset+ch.count);
+            if(remove)TRY(retire(previous,t.retired.p));
+            else{
+                const int encoding=!previous&&(r32(attr(rec(id),standard).value()+32)&0x800)?1:-1;
+                TRY(payload(t,tmp,previous,size,ch,previous?original:name,0,encoding));
+                fresh={tmp.r+r16(tmp.r+20)};
+            }
+            auto attrs=(Attr*)order.p;u32 n=0;
+            bool inserted=remove;
+            TRY(physical_visit(id,[&](Attr a){
+                if(!inserted&&(previous?a.p==previous.p:
+                    a.type()>stream||(a.type()==stream&&a.p[9]&&compare_stream(a,key)>0))){
+                    attrs[n++]=fresh;inserted=true;
+                }
+                if(previous&&same_key(a,previous))return ok;
+                attrs[n++]=a;return ok;
+            }));
+            if(!inserted)attrs[n++]=fresh;
+            bool grow=false;int rc=repack_file(t,id,attrs,n,links,grow);
+            if(grow){TRY(grow_mft());continue;}
+            if(rc)return rc;
+            auto time=stamp(h);auto si=attr(t.record(0),standard).value();
+            w64(si+8,time);w64(si+16,time);
+            if(!*name){
+                const u32 records_changed=t.n;
+                for(u32 j=0;j<records_changed;j++)if(bit(t.mft_bits.p,t.id(j))){
+                    TRY(visit(t.record(j),g.R,[&](Attr a){
+                        if(a.type()!=filename)return ok;
+                        if(!valid_name(a))return corrupt;
+                        auto fn=a.value();w64(fn+16,time);w64(fn+24,time);w64(fn+48,size);
+                        w64(fn+40,fresh.remote()?r64(fresh.p+(fresh.mapped()?64:40)):align(size,8));
+                        return ok;
+                    }));
+                }
+                for(u32 j=0;j<records_changed;j++)if(bit(t.mft_bits.p,t.id(j)))
+                    TRY(refresh_names(t,id,t.record(j)));
+            }
+            TRY(commit(t));return rebind();
+        }
+    }
+    int change_names(const Change&ch,u32 id,Attr selected,u32 parent,u32 dest,const char*name){
+        const u64 ref=reference(rec(id));const u16 links=r16(rec(id)+18);
+        const bool add=ch.op==Edit::hardlink,remove=ch.op==Edit::unlink;
+        const u16 remaining=links+add-remove;
+        EditSet t;u32 members=0;
+        TRY(physical_visit(id,[&](Attr){++members;return ok;}));
+        TRY(t.prepare(*this,2*members+5));
+        if(!remaining){
+            TRY(logical_visit(id,[&](Attr a){return retire(a,t.retired.p);}));
+            TRY(retire(attr(rec(id),attrlist),t.retired.p));
+            TRY(parent_edit(t,parent,id,nullptr));
+            for(u32 j=27;j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
+                TRY(t.add(*this,j));const u16 seq=r16(rec(j)+16);
+                Builder empty(t.record(t.n-1),g.R,j,seq==65535?1:seq+1,0,0);
+                mark(t.mft_bits.p,j,false);
+            }
+        }else{
+            Buffer storage,entry;TRY(storage.alloc(h,(members+1)*sizeof(Attr)));TRY(entry.alloc(h,g.R));
+            Builder tmp(entry.p,g.R,0,1);
+            u32 n=0;auto order=(Attr*)storage.p;
+            const auto when=stamp(h);
+            TRY(physical_visit(id,[&](Attr a){
+                if(a.p!=selected.p||add)order[n++]=a;
+                if(a.p!=selected.p||remove)return ok;
+                u8 raw[576];memcpy(raw,a.value(),66);u32 units;
+                TRY(encode(name,raw+66,255,units));w64(raw,reference(rec(dest)));
+                w64(raw+24,when);raw[64]=units;raw[65]=0;
+                TRY(tmp.local(filename,raw,66+units*2));order[n++]=attr(tmp.r,filename);
+                return ok;
+            }));
+            bool grow=false;int rc=repack_file(t,id,order,n,remaining,grow);
+            if(grow){TRY(grow_mft());return change(ch);}
+            if(rc)return rc;
+            w64(attr(t.record(0),standard).value()+16,when);
+            if(!add)TRY(parent_edit(t,parent,id,t.record(0)));
+            if(add||dest!=parent)TRY(parent_edit(t,dest,id,t.record(0)));
+        }
+        TRY(commit(t));return rebind();
+    }

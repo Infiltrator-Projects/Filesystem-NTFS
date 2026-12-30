@@ -221,10 +221,7 @@ struct Volume : Session {
                 TRY(walk(buf.p+24,block-24,nodes,block,depth+1,budget,fn));
             }
             if(flags&2)return ok;
-            if(key<66||key!=66+2u*p[80]||!p[80])return corrupt;
-            const u64 index_number=r64(p)&0xffffffffffffULL;
-            if(!active(index_number)||r64(rec(index_number)+32)||r16(rec(index_number)+16)!=r16(p+6))return corrupt;
-            TRY(fn(u32(index_number),p+16));
+            TRY(fn(p,n-8*(flags&1),key));
             pos+=n;
         }
         return corrupt;
@@ -235,7 +232,13 @@ struct Volume : Session {
         auto p=root.value();const u32 b=r32(p+8);
         if(r32(p)!=filename||!power(b)||b<512||b>65536)return corrupt;
         auto a=logical_attr(index,indexdata,"$I30");u32 left=65536;
-        return walk(p+16,root.size()-16,a,b,0,left,fn);
+        auto entry=[&](u8*item,u32,u32 key){
+            if(key<66||key!=66+2u*item[80]||!item[80])return corrupt;
+            const u64 number=r64(item)&0xffffffffffffULL;
+            if(!active(number)||r64(rec(number)+32)||r16(rec(number)+16)!=r16(item+6))return corrupt;
+            return fn(u32(number),item+16);
+        };
+        return walk(p+16,root.size()-16,a,b,0,left,entry);
     }
     int lookup(u32 parent,const char*name,u32&found)const{
         TRY(load_case());
@@ -276,11 +279,14 @@ struct Volume : Session {
         if(!a||a.size()<8||a.size()>16384||a.initial()!=a.size())return corrupt;
         if(r16(a.p+12))return unsupported;
         Buffer raw;TRY(load(a,raw,16384));
-        const u8*data=raw.p;
+        return decode_link(raw.p,raw.size,r16(rec(n.id)+22)&2,out,cap,size);
+    }
+    int decode_link(const u8*data,u32 total,bool directory,char*out,u32 cap,u32*size)const{
+        if(!data||total<8||total>16384)return invalid;
         const u32 tag=r32(data),length=r16(data+4);
         const bool symbolic=tag==0xa000000c;
         if(!symbolic&&tag!=0xa0000003)return unsupported;
-        if(length+8!=raw.size||(!symbolic&&!(r16(rec(n.id)+22)&2)))return corrupt;
+        if(length+8!=total||(!symbolic&&!directory))return corrupt;
         const u32 header=symbolic?12:8;
         if(length<header)return corrupt;
         if(symbolic&&(r32(data+16)&~1u))return unsupported;
@@ -346,6 +352,9 @@ struct Volume : Session {
 #include "format.hpp"
 #include "writer.hpp"
 #include "streams.hpp"
+#include "expansion.hpp"
+#include "catalogs.hpp"
+#include "security.hpp"
 #include "relocation.hpp"
 };
 }

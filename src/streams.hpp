@@ -46,9 +46,11 @@
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
         if(listed(n.id)){
-            if(!old||remove)return unsupported;
             TRY(prepare_writer());
-            return listed_write(n.id,old,{Edit::write,nullptr,nullptr,off,data,count});
+            const Change change{Edit::write,nullptr,nullptr,off,data,count};
+            if(old&&!remove&&!r16(old.p+12)&&off+count<=old.initial())
+                return listed_write(n.id,old,change);
+            return expand_stream(n.id,name,change,remove);
         }
         if(old&&((r16(old.p+12)&&!old.mapped())||(!old.mapped()&&old.initial()!=old.size())))return unsupported;
         if(old&&!remove&&!count)return ok;
@@ -68,14 +70,16 @@
             const int encoding=!old&&(n.attrs&0x800)?1:-1;
             return payload(t,b,old,max(old?old.size():0,off+count),change,old?original:name,remaining,encoding);
         };
-        TRY(visit(p,g.R,[&](Attr a){
+        rc=visit(p,g.R,[&](Attr a){
             const u32 remaining=r32(p+24)-8-(a.p-p);
             if(a.p==old.p)return insert_stream(remaining-r32(a.p+4));
             if(!done&&!old&&(a.type()>stream||
                (a.type()==stream&&a.p[9]&&compare_stream(a,key)>0)))TRY(insert_stream(remaining));
             return b.copy(a);
-        }));
-        if(!done)TRY(insert_stream(0));
+        });
+        if(!rc&&!done)rc=insert_stream(0);
+        if(rc==full&&!remove)return expand_stream(n.id,name,change,false);
+        if(rc)return rc;
         auto si=attr(b.r,standard).value();w64(si+8,when);w64(si+16,when);
         return commit(t);
     }

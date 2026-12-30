@@ -3,6 +3,7 @@
 #include "sparse.hpp"
 #include "encoding.hpp"
 #include "listed.hpp"
+#include "security.hpp"
 #include "deep.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
@@ -73,6 +74,7 @@ int main(int argc,char**argv){
             const bool reparse=!std::strcmp(argv[5],"reparse");
             const bool listed=reparse||!std::strcmp(argv[5],"lists");
             if(reparse){
+                access_control(driver,v,true);
                 REQUIRE(m->readlink);
                 const auto writes=disk.io.writes;
                 char target[128];u32 size=0;
@@ -82,8 +84,20 @@ int main(int argc,char**argv){
                 REQUIRE(size==10&&!std::memcmp(target,R"(\??\)",4)&&
                     target[4]>='A'&&target[4]<='Z'&&!std::strcmp(target+5,R"(:\lab)"));
                 REQUIRE(c->create(v,"/junction/invalid",IFS_FS_ENTRY_FILE)!=0);
-                REQUIRE(c->remove(v,"/relative")!=0&&c->rename(v,"/junction","/bad")!=0);
+                REQUIRE(c->write(v,"/relative",0,"bad",3)!=0&&c->truncate(v,"/junction",0)!=0);
                 REQUIRE(disk.io.writes==writes);
+                u8 point[1024];const char*key="system.ntfs_reparse_data";
+                OK(m->get_xattr(v,"/junction",key,point,sizeof point,&size));
+                OK(c->create(v,"/provider-junction",IFS_FS_ENTRY_DIRECTORY));
+                REQUIRE(m->set_xattr(v,"/provider-junction",key,point,size-1,0)!=0);
+                OK(m->set_xattr(v,"/provider-junction",key,point,size,0));
+                OK(m->readlink(v,"/provider-junction",target,sizeof target,&size));
+                REQUIRE(size==10&&!std::strcmp(target+5,R"(:\lab)"));
+                OK(m->symlink(v,"/new-link","lab/proof.bin"));
+                OK(m->readlink(v,"/new-link",target,sizeof target,&size));
+                REQUIRE(!std::strcmp(target,"lab\\proof.bin"));
+                OK(m->symlink(v,"/temporary","lab/proof.bin"));
+                OK(c->rename(v,"/temporary","/renamed"));OK(c->remove(v,"/renamed"));
                 std::puts("Read Windows relative symlink and junction, blocked writes through link stubs PASS");
             }
             const bool links=listed||!std::strcmp(argv[5],"links");
