@@ -11,7 +11,14 @@ struct Volume : Session {
     // historical selectors are provider choices, never disk markers.
     static constexpr u32 ntfs10=10,ntfs11=11,ntfs12=12,ntfs30=30,ntfs31=1;
     u32 original_revision=ntfs12;
-    bool middle_boot=false;
+    bool middle_boot=false,converted_bootstrap=false;
+    // Windows can change $Volume to 3.1 and leave the old mapping
+    // pairs of $BadClus in place. Other 3.x streams stay strict.
+    bool preserved_bad(u32 slot,Attr a)const{
+        return converted_bootstrap&&slot==8&&a.type()==stream&&a.named("$Bad")&&
+               a.remote()&&!r16(a.p+12)&&!r64(a.p+16)&&r64(a.p+24)+1==g.clusters&&
+               a.size()==g.clusters*g.C;
+    }
     u32 directory_page=4096;
     static bool early(u32 version){return version>=ntfs10&&version<=ntfs12;}
     static bool format_version(u32 v){return v==ntfs11||v==ntfs12||v==ntfs30||v==ntfs31;}
@@ -177,7 +184,10 @@ struct Volume : Session {
                 if(r64(a.p+24)>=g.clusters)return corrupt;
                 if((!segmented||a.type()==attrlist)&&
                    (r64(a.p+16)||a.size()>(r64(a.p+24)+1)*g.C))return corrupt;
-                return a.runs(g.clusters,nt4,[](u64,u64,u64,bool){return ok;});
+                const bool retained=r16(p+4)==42&&preserved_bad(slot,a);
+                return a.runs(g.clusters,nt4||retained,[&](u64 v,u64 l,u64,bool hole){
+                    return retained&&!hole&&(!l||v!=l)?corrupt:ok;
+                });
             }
             return ok;
         });
@@ -263,12 +273,14 @@ struct Volume : Session {
             if(active(i)){
                 TRY(open_record(rec(i),i,maintenance));
                 // The first possible compressed or $Bad run follows
-                // $Volume. Never accept old signed holes on 3.x.
+                // $Volume. Only a short-header conversion may retain $Bad.
                 if(i==3){
                     auto v=attr(rec(i),volinfo);
                     if(!v||v.remote()||v.size()<12)return corrupt;
                     nt4=v.value()[8]==1&&v.value()[9]<=2;
                     if(nt4)original_revision=10+v.value()[9];
+                    converted_bootstrap=v.value()[8]==3&&v.value()[9]==1&&
+                        r16(rec(0)+4)==42&&r16(rec(3)+4)==42;
                 }
             }
             else if(i<11)return corrupt;

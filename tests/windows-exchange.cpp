@@ -123,6 +123,28 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     REQUIRE(modern<40);
     check_header(first,42);check_header(first+1,42);check_header(modern,48);
     const auto before=disk.io.writes;
+    if(version==1){
+        // Server 2025 can keep the original NT 4.0 $BadClus encoding
+        // during conversion. Only the signed -1 sentinel is a hole.
+        auto bad=header(8);
+        auto word=[](const u8*p){return u32(p[0])|(u32(p[1])<<8);};
+        bool seen=false;
+        for(u32 at=word(bad+20);at<1000&&bad[at]!=255;){
+            auto a=bad+at;const u32 bytes=word(a+4);REQUIRE(bytes>=24&&bytes<=1024-at);
+            if(a[0]==128&&a[8]&&a[9]==4){
+                seen=true;const u32 off=word(a+32);REQUIRE(off+5<=bytes);
+                auto pairs=a+off;
+                if(pairs[0]==0x12&&pairs[3]==255&&pairs[4]==0){
+                    pairs[3]=254;
+                    REQUIRE(c->mount(&ro,&v,&info)!=0&&!v&&before==disk.io.writes);
+                    REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+                    pairs[3]=255;
+                }
+            }
+            at+=bytes;
+        }
+        REQUIRE(seen);
+    }
     // A mismatched physical file number or an erased restart pair
     // must never confer write access to a mixture of FILE layouts.
     header(modern)[44]^=1;

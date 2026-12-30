@@ -43,7 +43,11 @@
         if(!a.remote()||low(a))return corrupt;
         // Most values occupy one record. This path also handles temporary
         // records used during format and MFT bootstrap.
-        if(r64(a.p+40)<=(r64(a.p+24)+1)*g.C)return a.runs(g.clusters,nt4,fn);
+        if(r64(a.p+40)<=(r64(a.p+24)+1)*g.C){
+            const bool retained=converted_bootstrap&&uintptr_t(a.p)-uintptr_t(records.p)<records.size&&
+                preserved_bad(owner(a),a);
+            return a.runs(g.clusters,nt4||retained,fn);
+        }
         if(!segments.p||uintptr_t(a.p)-uintptr_t(records.p)>=records.size)return corrupt;
         const auto id=owner(a);
         auto ref=r64(rec(id)+32);

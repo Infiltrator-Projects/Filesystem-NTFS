@@ -73,7 +73,7 @@
             runs[used_runs++]={hole?0:start,length};return ok;
         };
         u64 added=0;
-        TRY(bad.runs(g.clusters,nt4,[&](u64 vcn,u64 lcn,u64 len,bool hole){
+        TRY(bad.runs(g.clusters,nt4||preserved_bad(8,bad),[&](u64 vcn,u64 lcn,u64 len,bool hole){
             if(!hole)return lcn&&lcn==vcn?append(lcn,len,false):corrupt;
             const u64 stop=vcn+len;
             while(vcn<stop){

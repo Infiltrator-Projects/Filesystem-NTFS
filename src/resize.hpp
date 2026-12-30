@@ -91,7 +91,7 @@
            (r16(bad.p+12)&&!bad.sparse()))return unsupported;
         Buffer storage;TRY(storage.alloc(h,(g.R+1)*sizeof(Run)));
         auto*r=(Run*)storage.p;u32 n=0;
-        TRY(bad.runs(g.clusters,nt4,[&](u64 start,u64 pos,u64 length,bool hole){
+        TRY(bad.runs(g.clusters,nt4||preserved_bad(8,bad),[&](u64 start,u64 pos,u64 length,bool hole){
             if(!hole&&(start!=pos||!pos||start+length>target))return denied;
             if(start>=target)return ok;
             r[n++]={hole?0:pos,min(length,target-start)};return ok;

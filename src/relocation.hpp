@@ -330,7 +330,7 @@
                    !directory_continuation(a))return unsupported;
                 const bool can_move=user_record(i)&&(!r64(rec(i)+32)||user_record(u32(r64(rec(i)+32))))&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
-                return a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
+                return a.runs(g.clusters,nt4||preserved_bad(i,a),[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
                     for(u64 j=0;j<n;j++){
                         if(!bit(bitmap.p,l+j)||bit(owned.p,l+j))return corrupt;
