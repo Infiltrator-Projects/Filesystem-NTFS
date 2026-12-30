@@ -61,7 +61,7 @@
             return ok;
         });
     }
-    int commit(EditSet&t){
+    int commit(EditSet&t,bool erase=false){
         if(cancelled(h))return busy;
         TRY(flush());failed=true;TRY(set_dirty(true));
         TRY(store_map(t.map.p));TRY(flush());
@@ -71,6 +71,15 @@
             memcpy(used.p,t.mft_bits.p,used.size);
         }
         TRY(flush());
+        if(erase){
+            // A conversion to EFS must not release its previous plain
+            // clusters until the new metadata is durable and the old
+            // allocation has been cleared.
+            Buffer zero;TRY(zero.alloc(h,g.C));
+            for(u64 i=1;i<g.clusters;i++)if(bit(t.retired.p,i))
+                TRY(write(i*g.C,zero.p,g.C));
+            TRY(flush());
+        }
         for(size_t i=0;i<t.map.size;i++)t.map.p[i]&=~t.retired.p[i];
         TRY(store_map(t.map.p));TRY(flush());TRY(set_dirty(false));
         failed=false;recount();return ok;
@@ -283,7 +292,14 @@
             if(i<27||!r16(rec(i)+18)||r64(rec(i)+32))return unsupported;
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
-            if(r32(si.value()+32)&0x4001)return unsupported;
+            if(r32(si.value()+32)&1)return unsupported;
+            if(r32(si.value()+32)&encrypted){
+                if(ch.op==Edit::write||ch.op==Edit::shrink){
+                    auto a=logical_attr(i,stream);if(!a)return corrupt;
+                    return edit_efs(i,ch,false,true,a);
+                }
+                if(r16(rec(i)+22)&2)return unsupported;
+            }
             if(r32(si.value()+32)&0x400){
                 if(ch.op!=Edit::unlink&&ch.op!=Edit::rename)return unsupported;
                 if(listed(i)||r16(rec(i)+18)!=1)return unsupported;

@@ -324,6 +324,12 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,"system.ntfs_efsinfo")){
+        auto a=v.logical_attr(n.id,Volume::utility,"$EFS");if(!a)return missing;
+        if(a.size()>Volume::efs_max)return unsupported;
+        *size=a.size();if(cap<*size)return full;
+        return v.transfer(a,0,out,*size);
+    }
     if(!equal(key,"system.ntfs_reparse_data"))return unsupported;
     auto a=v.logical_attr(n.id,reparse);if(!a)return missing;
     if(a.size()<8||a.size()>16384)return corrupt;

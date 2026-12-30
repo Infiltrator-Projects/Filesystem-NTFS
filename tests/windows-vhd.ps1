@@ -78,6 +78,13 @@ foreach ($kind in 'native','provider') {
                     throw "Attribute list mismatch on $key"
                 }
             }
+            $secret = "$drive\efs-native"
+            if ([IO.File]::Exists($secret)) {
+                if (!([IO.File]::GetAttributes($secret) -band [IO.FileAttributes]::Encrypted)) {
+                    throw 'Encrypted file lost its EFS flag'
+                }
+                Write-Output "Windows verified retained EFS flag on $kind"
+            }
             $descriptor = Get-Acl -LiteralPath "$drive\acl-alias"
             $permissions = $descriptor.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
             if (!$descriptor.AreAccessRulesProtected -or
@@ -186,6 +193,20 @@ foreach ($kind in 'native','provider') {
             if ([IO.File]::ReadAllText("$drive\relative") -cne 'windows!' -or
                 [IO.File]::ReadAllText("$drive\junction\proof.bin") -cne 'windows!') {
                 throw 'Windows did not resolve the test links'
+            }
+            $secret = "$drive\efs-native"
+            [IO.File]::WriteAllText($secret,'Windows EFS disposable fixture')
+            try {
+                [IO.File]::Encrypt($secret)
+            } catch {
+                if (($_.Exception.GetBaseException().HResult -band 65535) -notin 50,6000,6004,6015) { throw }
+                Write-Output "EFS service unavailable on this Windows runner"
+                [IO.File]::Delete($secret)
+            }
+            if ([IO.File]::Exists($secret)) {
+                if (!([IO.File]::GetAttributes($secret) -band [IO.FileAttributes]::Encrypted) -or
+                    [IO.File]::ReadAllText($secret) -cne 'Windows EFS disposable fixture') { throw 'EFS fixture failed' }
+                Write-Output "Windows created an encrypted file on $kind"
             }
             [IO.File]::WriteAllText($stream,'reply')
             [IO.File]::WriteAllBytes($sparse,$ascii.GetBytes('head'))

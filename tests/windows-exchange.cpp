@@ -66,6 +66,18 @@ int main(int argc,char**argv){
             log[offset]^=2;
         }
         OK(c->mount(&rw,&v,&info));
+        std::vector<u8> envelope;u32 size=0;
+        Entry efs{};efs.structure_bytes=sizeof efs;
+        int encrypted=c->stat(v,"/efs-native",&efs);
+        if(!encrypted){
+            REQUIRE(efs.attributes&0x4000);
+            auto before=disk.io.writes;
+            REQUIRE(c->read(v,"/efs-native",0,buf,8)==IFS_FS_ACCESS);
+            REQUIRE(c->write(v,"/efs-native",0,"x",1)==IFS_FS_ACCESS&&disk.io.writes==before);
+            REQUIRE(m->get_xattr(v,"/efs-native","system.ntfs_efsinfo",nullptr,0,&size)==IFS_FS_NO_SPACE);
+            REQUIRE(size>=76&&size<=65536);envelope.resize(size);
+            OK(m->get_xattr(v,"/efs-native","system.ntfs_efsinfo",envelope.data(),size,&size));
+        }else REQUIRE(encrypted==IFS_FS_NOT_FOUND);
         OK(c->create(v,"/lab/test.txt",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/lab/test.txt",0,"native",6));
         OK(c->write(v,path,0,"updated!",8));
@@ -140,6 +152,13 @@ int main(int argc,char**argv){
         u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
         REQUIRE(journal()==saved);
+        if(!envelope.empty()){
+            OK(c->mount(&ro,&v,&info));
+            std::vector<u8> after(envelope.size());
+            OK(m->get_xattr(v,"/efs-native","system.ntfs_efsinfo",after.data(),after.size(),&size));
+            REQUIRE(envelope==after);OK(c->unmount(v));
+            std::puts("Windows EFS envelope preserved and access without credentials denied PASS");
+        }
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
     }

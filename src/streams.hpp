@@ -37,14 +37,19 @@
         Attr a;TRY(stream_find(n,key,a));
         if(off>a.size())return invalid;
         u32 size=min(count,a.size()-off);
-        if(size)TRY(transfer(a,off,out,size));
+        if(size){
+            if(n.attrs&encrypted)TRY(read_efs(n.id,a,off,out,size));
+            else TRY(transfer(a,off,out,size));
+        }
         *got=size;return ok;
     }
     int stream_edit(const Node&n,const char*name,u64 off,const void*data,u32 count,bool remove){
-        if(n.id<27||n.attrs&0x4401||r64(rec(n.id)+32))return denied;
+        if(n.id<27||n.attrs&0x401||r64(rec(n.id)+32))return denied;
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
+        if(n.attrs&encrypted)
+            return edit_efs(n.id,{Edit::write,nullptr,nullptr,off,data,count},false,true,old,name,remove);
         if(listed(n.id)){
             TRY(prepare_writer());
             const Change change{Edit::write,nullptr,nullptr,off,data,count};
@@ -121,7 +126,10 @@
         return ok;
     }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id<27||(n.attrs&0x4400))return denied;
+        if(n.id<27||(n.attrs&0x400))return denied;
+        if(m.mask==IFS_FS_METADATA_ATTRIBUTES&&(m.attributes^n.attrs)==encrypted)
+            return edit_efs(n.id,{Edit::write,nullptr},true,m.attributes&encrypted);
+        if(n.attrs&encrypted)return denied;
         if(listed(n.id))return unsupported;
         if(!m.mask||(m.mask&~(IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|
              IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;

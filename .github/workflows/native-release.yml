@@ -47,6 +47,10 @@ jobs:
           set -euo pipefail
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
+            if grep -qw aes /proc/cpuinfo; then
+              g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/efs.cpp -ldl -lcrypto -o build/efs
+              build/efs "$so"
+            fi
             bash tests/native-clusters.sh "$so"
             bash tests/deep.sh "$so"
             bash tests/mapped.sh "$so"

@@ -100,7 +100,14 @@
             if(recoverable&&(listed(i)||r64(rec(i)+32)))return unsupported;
             TRY(visit(rec(i),g.R,[&](Attr a){
                 if(!a.remote())return ok;
-                if(r16(a.p+12)&0x4000)return unsupported;
+                if(r16(a.p+12)&encrypted){
+                    if(r16(a.p+12)!=encrypted||a.type()!=stream||recoverable)return unsupported;
+                    const auto ref=r64(rec(i)+32);
+                    const u32 base=ref?u32(ref):i;
+                    auto si=attr(rec(base),standard);
+                    if(!si||si.remote()||si.size()<36||!(r32(si.value()+32)&encrypted)||
+                       !logical_attr(base,utility,"$EFS"))return corrupt;
+                }
                 if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1))return unsupported;
                 const bool can_move=i>=27&&(!r16(a.p+12)||a.mapped())&&
                     (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));

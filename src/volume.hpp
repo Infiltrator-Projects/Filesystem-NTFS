@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "records.hpp"
+#include "efs_cipher.hpp"
 namespace fs {
 struct Volume : Session {
     using Session::Session;
@@ -310,7 +311,9 @@ struct Volume : Session {
         return status==end?ok:status?status:end;
     }
     int data(const Node&n,u64 at,void*p,u32 size)const{
-        return transfer(logical_attr(n.id,stream),at,p,size);
+        auto a=logical_attr(n.id,stream);
+        if(n.attrs&encrypted)return read_efs(n.id,a,at,p,size);
+        return transfer(a,at,p,size);
     }
     int physical(u64 offset,u64&address)const{
         bool found=false;
@@ -355,6 +358,7 @@ struct Volume : Session {
 #include "expansion.hpp"
 #include "catalogs.hpp"
 #include "security.hpp"
+#include "efs.hpp"
 #include "relocation.hpp"
 };
 }
