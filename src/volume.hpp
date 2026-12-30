@@ -161,10 +161,10 @@ struct Volume : Session {
         if(!readonly(h)){
             if(v.value()[9]!=1||g.R>4096||g.clusters>16777216||
                !in_use.remote())return unsupported;
-            // Refuse inconsistent system records and active journal headers
-            // immediately. A dirty image always takes the full recovery path.
+            // A log restart requiring replay locks the lease even if the
+            // independent volume dirty bit is clear.
+            if(!dirty){TRY(mirrors());TRY(check_log(8192));}
             if(dirty){TRY(load_through(count));TRY(audit(true,true));}
-            else {TRY(mirrors());TRY(check_log(8192));}
         }
         return ok;
     }
@@ -359,6 +359,7 @@ struct Volume : Session {
 #include "catalogs.hpp"
 #include "security.hpp"
 #include "efs.hpp"
+#include "log_replay.hpp"
 #include "relocation.hpp"
 };
 }

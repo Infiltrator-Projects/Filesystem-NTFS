@@ -24,10 +24,9 @@
         }
         return ok;
     }
-    // Accept a native LFS 1.1 checkpoint only when both protected
-    // restart pages agree, the volume is clean and the sole client is
-    // NTFS. This is an offline checkpoint check, never a replay.
-    int checkpoint(Attr log)const{
+    // Require two matching protected LFS 1.1 restart areas. For an
+    // active NTFS client gather a read-only recovery plan first.
+    int checkpoint_log(Attr log){
         if(log.size()<65536||log.size()%4096)return unsupported;
         Buffer pages;TRY(pages.alloc(h,8192,false));TRY(transfer(log,0,pages.p,8192));
         for(u32 i=0;i<2;i++){
@@ -37,17 +36,21 @@
                r16(p+24)!=48||r16(p+26)!=1||r16(p+28)!=1)return unsupported;
             const u8*r=p+48;
             if(!r64(r)||r16(r+8)!=1||r16(r+10)!=0xffff||r16(r+12)!=0||
-               r16(r+14)!=2||r32(r+16)!=3u+__builtin_clzll(log.size())||
+               (r16(r+14)!=2&&r16(r+14)!=0)||r32(r+16)!=3u+__builtin_clzll(log.size())||
                r16(r+20)!=224||r16(r+22)!=64||r64(r+24)!=log.size()||
                r16(r+36)!=48||r16(r+38)!=64)return unsupported;
             const u8*client=r+64;
-            if(r64(client)>r64(r)||r64(client+8)!=r64(r)||
+            if(r64(client)>r64(r)||(r16(r+14)==2&&r64(client+8)!=r64(r))||
                r16(client+16)!=0xffff||r16(client+18)!=0xffff||
                r32(client+28)!=8||!same(client+32,"N\0T\0F\0S\0",8))return unsupported;
         }
-        return same(pages.p+48,pages.p+4096+48,224)?ok:unsupported;
+        auto r=pages.p+48;
+        if(!same(r,r+4096,224))return unsupported;
+        if(r16(r+14)==2)return ok;
+        if(r16(attr(rec(3),volinfo).value()+10)&1)return unsupported;
+        TRY(prepare_log(log,r));log_active=true;dirty=true;return ok;
     }
-    int check_log(u64 limit)const{
+    int check_log(u64 limit){
         Attr log=attr(rec(2),stream);
         if(!log||!log.remote()||!log.size()||log.size()>256*MiB||
            log.initial()!=log.size()||r16(log.p+12))return unsupported;
@@ -58,8 +61,8 @@
             const u32 n=min(limit-i,chunk.size);
             TRY(transfer(log,i,chunk.p,n));
             if(!i&&n>=4&&same(chunk.p,"RSTR",4)){
-                if(dirty)return unsupported;
-                return checkpoint(log);
+                if(dirty&&!log_active)return unsupported;
+                return checkpoint_log(log);
             }
             if(!i&&(r16(attr(rec(3),volinfo).value()+10)&0x80))return unsupported;
             // SSE2 is baseline amd64. Unaligned loads are confined to
@@ -92,7 +95,11 @@
             u32 file_id;
             int hiber=lookup(5,"hiberfil.sys",file_id);
             if(hiber!=missing)return hiber==ok?denied:hiber;
-            TRY(check_log(256*MiB));
+            if(!log_active)TRY(check_log(256*MiB));
+            if(log_active){
+                if(!recoverable)return busy;
+                recoverable=false; // Require exact ownership, never infer allocation during redo.
+            }
         }
         Buffer owned,eligible;TRY(owned.alloc(h,bitmap.size));
         if(recoverable)TRY(eligible.alloc(h,bitmap.size));
@@ -183,10 +190,16 @@
     }
     int recover(u64&number){
         Volume fresh(h);TRY(fresh.open());
-        if(!fresh.dirty||!fresh.surplus||fresh.records.size!=records.size||
+        if(!fresh.dirty||fresh.log_active!=log_active||fresh.records.size!=records.size||
            !same(fresh.records.p,records.p,records.size)||fresh.bitmap.size!=bitmap.size||
            !same(fresh.bitmap.p,bitmap.p,bitmap.size))return corrupt;
         if(cancelled(h))return busy;
+        if(log_active){
+            if(log_plan.source.size!=fresh.log_plan.source.size||
+               !same(log_plan.source.p,fresh.log_plan.source.p,log_plan.source.size))return corrupt;
+            return replay_log(number);
+        }
+        if(!fresh.surplus)return corrupt;
         failed=true;
         TRY(store_map(fresh.recovered.p));TRY(flush());TRY(set_dirty(false));
         recount();TRY(check());number=fresh.surplus;dirty=failed=false;return ok;

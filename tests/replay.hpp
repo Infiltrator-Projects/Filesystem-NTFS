@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Place one controlled transaction after a genuine Windows 1.1
+// checkpoint on the disposable test volume. Use the actual FILE and
+// $MFT extents and retain the recovered volume for native CHKDSK.
+#pragma once
+#include "host.hpp"
+static void active_log(Driver&d,Disk&disk){
+    auto c=d.c;auto rw=disk.host(),ro=disk.host(true);
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    OK(c->mount(&rw,&v,&info));
+    const char*name="/replayed";
+    OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->write(v,name,0,"previous",8));
+    IfsFsExtentV2 log[128]{},mft[128]{},record[8]{};u32 logs=0,extents=0,files=0;
+    OK(d.df->map(v,"/$LogFile",0,log,128,&logs));
+    OK(d.df->map(v,"/$MFT",0,mft,128,&extents));
+    OK(d.df->map(v,name,0,record,8,&files));OK(c->unmount(v));
+    REQUIRE(files==1&&logs&&extents&&disk.image[64]==246&&disk.image[13]==8);
+    auto get=[](const u8*p,int bytes=8){u64 x=0;std::memcpy(&x,p,bytes);return x;};
+    auto put=[](u8*p,u64 value,int bytes=8){std::memcpy(p,&value,bytes);};
+    auto fix=[&](u8*p,bool protect){
+        u8*usa=p+get(p+4,2);
+        for(u32 j=1;j<get(p+6,2);j++){
+            auto dst=p+512*j-2;
+            if(protect){std::memcpy(usa+2*j,dst,2);std::memcpy(dst,usa,2);}
+            else {REQUIRE(get(dst,2)==get(usa,2));std::memcpy(dst,usa+2*j,2);}
+        }
+    };
+    auto locate=[&](u64 off){
+        for(u32 j=0;j<logs;j++)if(log[j].logical_offset<=off&&off+4096<=log[j].logical_offset+log[j].length)
+            return disk.image.data()+log[j].physical_offset+(off-log[j].logical_offset);
+        std::abort();
+    };
+    auto slot=record[0].physical_offset/1024*1024;
+    u64 relative=0;
+    for(u32 k=0;k<extents;k++)if(mft[k].physical_offset<=slot&&slot<mft[k].physical_offset+mft[k].length)
+        relative=mft[k].logical_offset+slot-mft[k].physical_offset;
+    REQUIRE(relative>=27*1024);
+    auto file=disk.image.data()+slot;auto data=record[0].physical_offset-slot;
+    u32 attr=get(file+20,2);
+    while(attr<1000&&get(file+attr,4)!=0x80){
+        auto size=get(file+attr+4,4);REQUIRE(size>=24);attr+=size;
+    }
+    REQUIRE(attr<1000&&data==attr+get(file+attr+20,2)&&!std::memcmp(file+data,"previous",8));
+    auto head=locate(0);u64 checkpoint=get(head+48);const u64 mask=UINT64_MAX>>get(head+64,4);
+    const u64 base=(checkpoint&mask)*8-168;REQUIRE(!(base%4096));
+    auto page=locate(base);
+    REQUIRE(get(page+24,2)==328&&get(page+168)==checkpoint);
+    const auto prior=disk.image;
+    for(int trial=0;trial<5;trial++){
+        std::memcpy(disk.image.data(),prior.data(),prior.size());fix(page,false);
+        const u64 begin=checkpoint+20,update=begin+16,last=update+13;
+        auto frame=[&](u32 off,u64 seq,u64 prev,u32 size,u32 op){
+            auto p=page+off;std::memset(p,0,size+48);put(p,seq);put(p+8,prev);
+            put(p+24,size,4);put(p+28,get(head+132,2),2);put(p+32,1,4);put(p+36,24,4);
+            auto q=p+48;put(q,op,2);put(q+4,40,2);put(q+12,24,2);put(q+32,UINT64_MAX);
+            return q;
+        };
+        auto open=frame(328,begin,0,80,28);
+        put(open+6,40,2);put(open+8,80,2);put(open+40,UINT32_MAX,4);put(open+48,0x80,4);
+        put(open+56,get(disk.image.data()+mft[0].physical_offset+16,2)<<48);
+        auto val=frame(456,update,begin,56,7);
+        put(val+2,7,2);put(val+6,8,2);put(val+8,48,2);put(val+10,8,2);put(val+14,1,2);
+        put(val+16,attr,2);put(val+18,data-attr,2);put(val+20,(relative%4096)/512,2);
+        put(val+22,2,2);put(val+24,relative/4096);put(val+32,slot/4096);
+        std::memcpy(val+40,"verifiedprevious",16);
+        const bool undo=trial==3;
+        if(!undo){
+            auto finish=frame(560,last,update,40,27);
+            put(finish+2,1,2);put(finish+8,40,2);
+        }else{
+            fix(file,false);std::memcpy(file+data,"verified",8);put(file+8,update);fix(file,true);
+        }
+        if(trial==0)val[32]^=1; // Wrong physical run.
+        if(trial==1)val[48]^=1; // Before image does not match.
+        auto tip=undo?update:last;
+        put(page+8,tip);put(page+32,tip);put(page+24,undo?560:648,2);fix(page,true);
+        if(trial==2)page[510]^=1; // Torn page.
+        for(u32 j=0;j<2;j++){
+            auto copy=locate(j*4096);fix(copy,false);
+            put(copy+48,tip);put(copy+62,0,2);put(copy+80,undo?56:40,4);fix(copy,true);
+        }
+        auto writes=disk.io.writes;
+        if(trial<3){REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);continue;}
+        OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
+        REQUIRE(c->truncate(v,name,4)==IFS_FS_BUSY&&writes==disk.io.writes);
+        u64 repaired=0;OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==1);
+        writes=disk.io.writes;OK(d.df->recover(v,0,&repaired));REQUIRE(!repaired&&disk.io.writes==writes);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));char actual[8];
+        OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"previous":"verified",8));
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("LFS 1.1 Windows checkpoint, packed transaction undo, redo, torn log and remount PASS");
+}

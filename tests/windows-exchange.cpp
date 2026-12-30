@@ -5,6 +5,7 @@
 #include "listed.hpp"
 #include "security.hpp"
 #include "deep.hpp"
+#include "replay.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
     Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
@@ -159,6 +160,7 @@ int main(int argc,char**argv){
             REQUIRE(envelope==after);OK(c->unmount(v));
             std::puts("Windows EFS envelope preserved and access without credentials denied PASS");
         }
+        if(argc==6&&!std::strcmp(argv[5],"reparse"))active_log(driver,disk);
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
     }

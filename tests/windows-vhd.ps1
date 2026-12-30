@@ -68,6 +68,10 @@ foreach ($kind in 'native','provider') {
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
         if ($VerifyReturn) {
+            if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified') {
+                throw "NTFS recovery mismatch on $kind"
+            }
+            Write-Output "Windows verified recovered resident data on $kind"
             $series = "$drive\series"
             if ([IO.File]::ReadAllText($series) -cne 'done' -or
                 [IO.File]::ReadAllText("$drive\adjacent") -cne 'fresh') { throw 'Listed file edit failed' }
