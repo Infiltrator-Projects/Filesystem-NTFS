@@ -118,9 +118,9 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(readonly(*h))return denied;
     LOCK;
     for(auto&s:slots)if(s.v)return busy;
-    if(unsupported_target(*h)||flags||variant!=1||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
+    if(unsupported_target(*h)||flags||!Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
     if(cancelled(*h))return busy;
-    return Volume::format(*h,name?name:"");
+    return Volume::format(*h,name?name:"",variant);
 }
 static int check(void*handle,u32 flags,u64*errors){
     if(!errors)return invalid;

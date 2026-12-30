@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.71
+## C++20 Common V2 provider 1.0.72
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -37,11 +37,21 @@ The registry issues opaque session and plan tokens. A non-blocking gate prevents
 
 ### Earlier NTFS layouts
 
-The driver reads compatible NTFS 1.2 and 3.0 volumes and can edit clean volumes with uniform short FILE headers, 1–4 KiB records, a complete uppercase table, a supported log, a nonresident MFT bitmap and a consistent mirror. Formatting still produces NTFS 3.1. Mixed headers and pending recovery on older volumes prevent write access. An ordinary edit leaves the volume version unchanged.
+The format selector is a Common V2 request parameter. On disk the driver writes the version in the native volume information attribute. The default remains NTFS 3.1. Probe uses the boot geometry for family recognition and refines the version when it finds a valid short volume record in the mirror. Mount checks the main record table.
+
+| Selector | Format | FILE update sequence offset | System catalogue |
+| --- | --- | --- | --- |
+| 1 | NTFS 3.1 | 48 | Shared security, extended metadata and uppercase information stream |
+| 30 | NTFS 3.0 | 42 | Shared security and extended metadata without the later uppercase information stream |
+| 12 | NTFS 1.2 | 42 | Individual descriptors, the original attribute definitions, unused quota file in slot 9 and user records from slot 16 |
+
+The 1.2 formatter omits the shared security data and extended directory. Its attribute table follows the [NT example](https://flatcap.github.io/linux-ntfs/ntfs/files/attrdef.html), including the old volume-version and symbolic-link types. The driver reads compatible NTFS 1.2 and 3.0 volumes and can edit clean volumes with uniform short FILE headers, 1–4 KiB records, a complete uppercase table, a supported log, a nonresident MFT bitmap and a consistent mirror. An ordinary edit preserves the volume version. Mixed headers prevent write access. Recovery of interrupted relocation requires an exclusive host, an empty native log and a unique, byte-matched live copy for each surplus allocation. A dirty bit alone is insufficient. Earlier active log transactions require native recovery.
 
 For these versions, the update sequence array starts at byte 42. The driver obtains the FILE number from the physical record slot. It restores sector tails before using the decoded slot and regenerates every fixup from the sector contents before writing. Newly allocated records use the mounted layout, including extension records and records created by MFT growth. NTFS 1.2 creates a 48-byte STANDARD_INFORMATION value and a per-file SECURITY_DESCRIPTOR, without using a shared security ID. Creation of reparse points, EFS and sparse-file attributes is disabled on this version.
 
-The tests use controlled short-header images derived from the NTFS 3.1 formatter. They retain some later system files. Both sector widths exercise links, resident and nonresident data, ACLs, directory index growth, MFT expansion, slot reuse, torn records, inconsistent mirrors and unreadable logs. A separate exchange passes edited images to NTFS-3G for file and stream checks, changes one link with ntfscp, reopens and edits it through the driver, then rechecks the volume version, mirror and file contents. Original NT 4.0 and Windows 2000 media and operating-system qualification remain outstanding.
+The tests start with both controlled short-header conversions of 3.1 images and independently formatted 1.2 and 3.0 volumes. The converted images deliberately retain later system files. The new layouts exercise all four logical sector sizes from 512 to 4096 bytes, links, resident and nonresident data, ACLs, directory index growth, MFT expansion, slot reuse, torn records, inconsistent mirrors, unreadable logs and interruptions on both sides of a relocation. At 512 and 4096 bytes a separate exchange passes both origins to NTFS-3G, changes one link with ntfscp, reopens and edits it through the driver, then rechecks the volume version, mirror and file contents.
+
+The Windows job mounts disposable 128 MiB images formatted as 1.2 and 3.0, checks named streams and hard links, edits them and runs CHKDSK. The return test reports the volume version after the Windows mount. This measures interoperability with the current Windows runner. Original NT 4.0 and Windows 2000 formatter output, uppercase tables and operating-system qualification remain outstanding.
 
 ### NTFS 3.1
 
@@ -130,7 +140,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.71-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.72-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

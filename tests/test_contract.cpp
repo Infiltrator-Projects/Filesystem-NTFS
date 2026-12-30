@@ -351,6 +351,7 @@ int main(int argc,char**argv){
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));
     for(u32 s:{512u,4096u}){Disk disk(s);native_metadata(driver,disk);}
     for(u32 s:{512u,4096u}){run(driver,s);historical_read(driver,s);}
+    for(u32 s:{512u,1024u,2048u,4096u})historical_read(driver,s,false,true);
     continuation_history(driver);
     for(u32 s:{512u,1024u,2048u,4096u}){
         bool ufs=!std::strcmp(argv[2],"ufs1");

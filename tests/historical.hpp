@@ -55,23 +55,60 @@ static void old_headers(Disk&d,bool nt4){
         if(j<4)std::memcpy(p+mirror+j*rs,r,rs);
     }
 }
-static inline void historical_read(Driver&driver,u32 sector,bool exchange=false){
+static inline void historical_read(Driver&driver,u32 sector,bool exchange=false,bool formatted=false){
     Disk disk(sector,16u<<20);auto rw=disk.host(),ro=disk.host(true);
     auto c=driver.c;
     const auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
     const auto streams=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_STREAMS);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
-    OK(driver.v->format(&rw,1,"ARCHIVE",0));OK(c->mount(&rw,&v,&info));
-    OK(c->create(v,"/History",IFS_FS_ENTRY_FILE));
-    OK(c->write(v,"/History",0,"archive",7));OK(meta->hardlink(v,"/History","/Saved"));
     std::vector<u8> src(8207),out(src.size());u32 actual=0;
     for(size_t i=0;i<src.size();i++)src[i]=u8(i*193+7);
-    OK(streams->write(v,"/History","data",0,src.data(),src.size(),&actual));REQUIRE(actual==src.size());
-    OK(c->unmount(v));const auto clean=disk.image;
+    auto seed=[&](u32 variant){
+        OK(driver.v->format(&rw,variant,"ARCHIVE",0));
+        u32 detected=0;OK(c->probe(&ro,&detected));REQUIRE(detected==variant);
+        OK(c->mount(&rw,&v,&info));REQUIRE(info.variant==variant);
+        OK(c->create(v,"/History",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/History",0,"archive",7));OK(meta->hardlink(v,"/History","/Saved"));
+        OK(streams->write(v,"/History","data",0,src.data(),src.size(),&actual));REQUIRE(actual==src.size());
+        OK(c->unmount(v));
+    };
+    seed(1);const auto clean=disk.image;
     for(bool nt4:{false,true}){
-        disk.image=clean;old_headers(disk,nt4);const auto before=disk.image;
+        const u32 version=nt4?12:30;
+        if(formatted){
+            std::memset(disk.image.data(),0xa5,disk.image.size());
+            seed(version);
+        }else{
+            disk.image=clean;old_headers(disk,nt4);
+        }
+        const auto before=disk.image;
         const auto writes=disk.io.writes;
         OK(c->mount(&ro,&v,&info));
+        REQUIRE(info.variant==version);
+        if(formatted){
+            Entry e{};e.structure_bytes=sizeof e;
+            OK(c->stat(v,"/$AttrDef",&e));REQUIRE(e.size_bytes==(nt4?36864:2560));
+            std::vector<u8> table(e.size_bytes);
+            OK(c->read(v,"/$AttrDef",0,table.data(),table.size()));
+            REQUIRE(old_field(table.data()+152,8)==(nt4?48:72));
+            for(u32 row=0;row<(nt4?14u:15u);row++)
+                REQUIRE(old_field(table.data()+row*160+128,4)==(row==14?0x100:16*(row+1)));
+            for(u32 i=(nt4?14:15)*160;i<table.size();i++)REQUIRE(!table[i]);
+            auto check_name=[&](u32 row,const char*expected){
+                for(u32 i=0;i<=std::strlen(expected);i++)
+                    REQUIRE(old_field(table.data()+row*160+2*i,2)==u8(expected[i]));
+            };
+            check_name(3,nt4?"$VOLUME_VERSION":"$OBJECT_ID");
+            check_name(11,nt4?"$SYMBOLIC_LINK":"$REPARSE_POINT");
+            if(nt4){
+                OK(c->stat(v,"/$Quota",&e));REQUIRE(!e.size_bytes);
+                REQUIRE(c->stat(v,"/$Secure",&e)==IFS_FS_NOT_FOUND);
+                REQUIRE(c->stat(v,"/$Extend",&e)==IFS_FS_NOT_FOUND);
+            }else{
+                OK(c->stat(v,"/$Secure",&e));
+                OK(c->stat(v,"/$Extend/$Quota",&e));
+            }
+        }
         OK(c->read(v,"/saved",0,out.data(),7));REQUIRE(!std::memcmp(out.data(),"archive",7));
         OK(streams->read(v,"/history","data",0,out.data(),out.size(),&actual));
         REQUIRE(actual==src.size()&&src==out);
@@ -98,7 +135,8 @@ static inline void historical_read(Driver&driver,u32 sector,bool exchange=false)
         // different layout. Neither a torn fixup nor a stale mirror is
         // a reason to rewrite or silently upgrade the volume.
         const u32 rs=sector<1024?1024:sector;
-        std::memcpy(disk.image.data()+mft+27*rs,clean.data()+mft+27*rs,rs);
+        const u32 first=formatted&&nt4?16:27;
+        std::memcpy(disk.image.data()+mft+first*rs,clean.data()+mft+27*rs,rs);
         REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==writes);
         disk.image=before;
         const u64 mirror=old_field(before.data()+56,8)*sector*before[13];
@@ -131,12 +169,12 @@ static inline void historical_read(Driver&driver,u32 sector,bool exchange=false)
         }
         OK(c->write(v,"/new/file-052",0,"newslot",7));
         OK(c->unmount(v));REQUIRE(!disk.allocated);
-        for(unsigned j:{0u,3u,5u,27u,28u,29u}){
+        for(unsigned j:{0u,3u,5u,first,first+1,first+2}){
             const u8*r=disk.image.data()+mft+j*rs;
             REQUIRE(old_field(r+4,2)==42&&old_field(r+6,2)==1+rs/512);
             for(u32 n=1;n<=rs/512;n++)REQUIRE(!std::memcmp(r+42,r+n*512-2,2));
             if(j<4)REQUIRE(!std::memcmp(r,disk.image.data()+mirror+j*rs,rs));
-            if(j==29){
+            if(j==first+2){
                 auto si=r+old_field(r+20,2);
                 REQUIRE(old_field(si,4)==0x10&&old_field(si+16,4)==(nt4?48:72));
             }
@@ -150,8 +188,35 @@ static inline void historical_read(Driver&driver,u32 sector,bool exchange=false)
         out[3]^=1;OK(streams->read(v,"/link","history",0,out.data(),out.size(),&actual));
         REQUIRE(actual==src.size()&&out==src);
         u64 issues=1;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));
+        if(formatted){
+            // Interrupt defragmentation on either side of the FILE
+            // switch. Only a duplicate backed by live data may retire.
+            const auto ready=disk.image;
+            for(unsigned barrier:{2u,3u}){
+                disk.image=ready;OK(c->mount(&rw,&v,&info));
+                void*plan=nullptr;OK(driver.df->plan(v,"/link",10,&plan));
+                disk.fail_flush=disk.io.flushes+barrier;
+                REQUIRE(driver.df->execute(v,plan,&issues)==IFS_FS_IO_ERROR&&!issues);
+                driver.df->release_plan(v,plan);disk.fail_flush=0;
+                REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+                REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+                OK(c->mount(&rw,&v,&info));
+                REQUIRE(c->read(v,"/link",0,out.data(),1)==IFS_FS_BUSY);
+                const auto last=disk.io.writes;
+                disk.image[location[0].physical_offset]^=1;
+                REQUIRE(driver.v->repair(v,0,&issues)!=0&&!issues&&disk.io.writes==last);
+                disk.image[location[0].physical_offset]^=1;
+                OK(driver.v->repair(v,0,&issues));REQUIRE(issues>0);
+                OK(driver.v->repair(v,0,&issues));REQUIRE(!issues);
+                OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+                OK(c->read(v,"/link",0,out.data(),out.size()));REQUIRE(out==src);
+                OK(streams->read(v,"/link","history",0,out.data(),out.size(),&actual));
+                REQUIRE(actual==src.size()&&out==src&&info.variant==version);
+                OK(c->unmount(v));
+            }
+        }
         if(exchange){
-            char path[64];std::snprintf(path,sizeof path,"earlier-%s-%u.img",nt4?"1.2":"3.0",sector);
+            char path[64];std::snprintf(path,sizeof path,"%s-%s-%u.img",formatted?"fresh":"earlier",nt4?"1.2":"3.0",sector);
             auto f=std::fopen(path,"wbx");REQUIRE(f);
             REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
         }
@@ -161,7 +226,7 @@ static inline void historical_read(Driver&driver,u32 sector,bool exchange=false)
         OK(c->mount(&ro,&v,&info));OK(c->read(v,"/link",0,out.data(),3));
         REQUIRE(!std::memcmp(out.data(),src.data(),3));OK(driver.v->check(v,0,&issues));
         REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
-        std::printf("NTFS %s short FILE headers, writes, MFT growth, links, named data, ACL, fixups and log refusal %u PASS\n",
-                    nt4?"1.2":"3.0",sector);
+        std::printf("NTFS %s %s short FILE headers, writes, MFT growth, links, named data, ACL, fixups and log refusal %u PASS\n",
+                    nt4?"1.2":"3.0",formatted?"fresh format and relocation repair":"controlled",sector);
     }
 }

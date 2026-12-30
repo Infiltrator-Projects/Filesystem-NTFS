@@ -49,7 +49,7 @@ $bytes = 128MB
 $failed = $false
 $kinds = @('native','provider')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('mft-512','mft-full-512','mft-external-512','efs') }
+if (!$VerifyReturn) { $kinds += @('mft-512','mft-full-512','mft-external-512','efs','early-30','early-12') }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
@@ -112,7 +112,22 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($kind -eq 'efs') {
+        if ($kind -in 'early-12','early-30') {
+            # The current Windows driver can change the NTFS version.
+            # Check the files before and after writing and record the
+            # on-disk version returned to the Linux verification job.
+            fsutil.exe fsinfo ntfsinfo $drive
+            if ($LASTEXITCODE -ne 0) { throw "Unable to inspect $kind" }
+            if ([IO.File]::ReadAllText($path) -cne 'provider' -or
+                [IO.File]::ReadAllText($stream) -cne 'named' -or
+                [IO.File]::ReadAllText($aliasPath) -cne 'source') { throw "Initial data mismatch on $kind" }
+            [IO.File]::WriteAllText($path,'windows!',$ascii)
+            [IO.File]::WriteAllText($stream,'reply',$ascii)
+            [IO.File]::WriteAllText($aliasPath,'native',$ascii)
+            if ([IO.File]::ReadAllText($source) -cne 'native' -or
+                [IO.File]::ReadAllText($path) -cne 'windows!' -or
+                [IO.File]::ReadAllText($stream) -cne 'reply') { throw "Windows edit mismatch on $kind" }
+        } elseif ($kind -eq 'efs') {
             $converted = "$drive\efs-new"
             $expected = ('ABCDEFGHIJKLMNOPQRSTUVWXYZ' * 41).Substring(0,1041).Remove(510,8).Insert(510,'boundary')
             if (!([IO.File]::GetAttributes($converted) -band [IO.FileAttributes]::Encrypted)) { throw 'EFS flag lost' }

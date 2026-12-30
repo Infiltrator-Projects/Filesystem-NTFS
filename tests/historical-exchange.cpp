@@ -5,7 +5,10 @@ int main(int argc,char**argv){
     REQUIRE(argc==2||argc==4);
     Driver driver(argv[1],"ntfs");
     if(argc==2){
-        for(u32 sector:{512u,4096u})historical_read(driver,sector,true);
+        for(u32 sector:{512u,4096u}){
+            historical_read(driver,sector,true);
+            historical_read(driver,sector,true,true);
+        }
         return 0;
     }
     Disk disk(std::atoi(argv[2]),16u<<20);auto host=disk.host();

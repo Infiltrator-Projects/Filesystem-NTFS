@@ -96,7 +96,10 @@ int main(int argc,char**argv){
     Info info{};info.structure_bytes=sizeof info;void* v=nullptr;
     const char*path="/lab/proof.bin";
     if(!std::strcmp(argv[2],"create")){
-        auto h=disk.host();OK(driver.v->format(&h,1,"COMMON",0));OK(c->mount(&h,&v,&info));
+        const u32 variant=argc==4?1:!std::strcmp(argv[4],"1.2")?12:!std::strcmp(argv[4],"3.0")?30:0;
+        REQUIRE(variant);
+        auto h=disk.host();OK(driver.v->format(&h,variant,"COMMON",0));OK(c->mount(&h,&v,&info));
+        REQUIRE(info.variant==variant);
         OK(c->create(v,"/dir",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(v,"/dir/proof.bin",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/dir/proof.bin",0,"provider",8));
@@ -121,6 +124,12 @@ int main(int argc,char**argv){
     OK(a->read(v,path,"test",0,buf,sizeof buf,&count));
     REQUIRE(count==5&&!std::memcmp(buf,returned?"reply":"named",5));
     IfsFsExtentV2 ext[128]{};u32 used=0;
+    if(returned&&argc==4){
+        OK(c->read(v,"/alias",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
+        OK(c->read(v,"/lab/source",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
+        u64 issues=0;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);
+        std::printf("Returned %s has NTFS variant %u after Windows mount and edit PASS\n",argv[3],info.variant);
+    }
     if(returned&&argc>=5)OK(driver.df->map(v,"/$LogFile",0,ext,128,&used));
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(returned&&argc>=5){

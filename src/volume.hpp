@@ -7,6 +7,10 @@ namespace fs {
 struct Volume : Session {
     using Session::Session;
     static constexpr char id[]="ntfs";
+    // The existing format selector 1 remains NTFS 3.1. Explicit
+    // historical selectors are provider choices, never disk markers.
+    static constexpr u32 ntfs12=12,ntfs30=30,ntfs31=1;
+    static bool format_version(u32 v){return v==ntfs12||v==ntfs30||v==ntfs31;}
     static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
         IFS_FS_LAYOUT_BLOCKED_GROWTH,8*MiB,64*MiB,u64(1)<<48,0};
     static bool fits(u64 bytes,u32 sector){
@@ -51,7 +55,28 @@ struct Volume : Session {
         return ok;
     }
     static int probe(const Host&h,u32&variant){
-        Geometry layout;TRY(geometry(h,layout));variant=1;return ok;
+        Geometry layout;TRY(geometry(h,layout));
+        // The BPB identifies the family. A valid short $Volume copy in
+        // the fixed mirror can refine it without loading the whole MFT.
+        // Retain geometry-only recognition for damaged or blank mirrors.
+        const u64 base=layout.mirror*layout.C;
+        u32 detected=ntfs31;
+        if(layout.R>=1024&&layout.R<=4096&&layout.bytes-base>=4*layout.R){
+            u8 record[4096];
+            TRY(ifs_fs_host_read_bytes_v2(&h,base+3*layout.R,record,layout.R));
+            if(r16(record+4)==42&&!decode_file(record,layout.R,3)&&r16(record+22)==1){
+                u32 version=0;
+                const int rc=visit(record,layout.R,[&](Attr a){
+                    if(a.type()!=volinfo||!a.named(""))return ok;
+                    if(a.remote()||a.size()<12||version)return corrupt;
+                    version=10u*a.value()[8]+a.value()[9];
+                    if(a.value()[9]>9)return corrupt;
+                    return ok;
+                });
+                if(!rc&&(version==ntfs12||version==ntfs30))detected=version;
+            }
+        }
+        variant=detected;return ok;
     }
 #include "lists.hpp"
 #include "compression.hpp"
@@ -236,13 +261,16 @@ struct Volume : Session {
         // requires two matching clean restart areas before changing them.
         if(flags&~0x81u)return unsupported;
         dirty=flags&1;
-        if(dirty&&(readonly(h)||short_files))return unsupported;
+        // For a short header, only the independent duplicate-cluster
+        // recovery proof with an empty native log is supported. An LFS
+        // restart or an unexplained allocation still fails in audit().
+        if(dirty&&readonly(h))return unsupported;
         const Attr allocation=attr(rec(6),stream);
         if(!allocation||!allocation.remote()||allocation.size()<ceildiv(g.clusters,8))return corrupt;
         TRY(load(allocation,bitmap,512*MiB));
         Attr up=attr(rec(10),stream);
         if(!up||up.size()!=131072||up.initial()!=up.size())return unsupported;
-        info={sizeof(Info),1,255,g.C,g.bytes,0};recount();
+        info={sizeof(Info),nt4?ntfs12:short_files?ntfs30:ntfs31,255,g.C,g.bytes,0};recount();
         // A clean volume bit can coexist with a pending LFS undo. Never
         // expose the uncommitted FILE image to Boot or another reader.
         if(readonly(h))TRY(check_log(8192));

@@ -91,6 +91,8 @@ jobs:
           mkdir media
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
           build/exchange build/NTFS.so create media/provider.img
+          build/exchange build/NTFS.so create media/early-30.img 3.0
+          build/exchange build/NTFS.so create media/early-12.img 1.2
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
           build/mft-list build/NTFS.so media
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -98,6 +100,8 @@ jobs:
           name: ntfs-provider-volume
           path: |
             media/provider.img
+            media/early-30.img
+            media/early-12.img
             media/mft-512.img
             media/mft-full-512.img
             media/mft-external-512.img
@@ -137,12 +141,16 @@ jobs:
         with:
           name: ntfs-returned-volumes
           path: media
-      - name: Reopen both Windows images in both providers
+      - name: Reopen the Windows volumes with both builds
         run: |
           set -euo pipefail
           make
           make PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
+          for kind in early-30 early-12; do
+            build/exchange build/NTFS.so returned "media/$kind-return.img"
+            build/exchange build/native/NTFS.so returned "media/$kind-return.img"
+          done
           for kind in provider native; do
             build/exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img" reparse-ea
             build/exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img" reparse-ea
@@ -262,7 +270,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. Edits compatible clean NTFS 1.2 and 3.0 short FILE records without upgrading them. Historical fixtures use controlled layouts. NTFS 3.1 recovery covers selected LFS 1.1 and 2.0 transactions, including three-page records with mirrored continuation pages. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. Adds explicit NTFS 1.2 and 3.0 formatters and verified relocation repair for short FILE records. Tests include new and converted layouts. Windows NT 4.0 and Windows 2000 remain unqualified. NTFS 3.1 recovery covers selected LFS 1.1 and 2.0 transactions, including three-page records with mirrored continuation pages. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

@@ -1,8 +1,29 @@
-    static int format(const Host&host,const char*label){
+    static int format(const Host&host,const char*label,u32 variant){
         Volume v(host);u8 name[256];u32 units=0;
+        v.nt4=variant==ntfs12;v.short_files=variant!=ntfs31;
+        v.first_user=v.nt4?16:27;
         TRY(encode(label,name,128,units));
         u64 serial=0;TRY(ifs_fs_host_random_bytes_v2(&host,&serial,sizeof(serial)));
         return v.initialise(name,units,serial);
+    }
+    // The original NT attribute catalogue has fourteen 160-byte
+    // entries followed by zero padding. The later object and reparse
+    // identifiers used to mean volume version and symbolic link.
+    int nt4_definitions(Buffer&defs)const{
+        constexpr u32 row=160;
+        static_assert(sizeof(tables::attrdef)==16*row);
+        TRY(defs.alloc(h,36*1024));
+        memcpy(defs.p,tables::attrdef,14*row);
+        w64(defs.p+152,48);
+        auto replace=[&](u32 type,const char*name,u64 lo,u64 hi){
+            auto p=defs.p+(type/16-1)*row;
+            memset(p,0,128);
+            for(u32 i=0;name[i];i++)w16(p+2*i,name[i]);
+            w64(p+144,lo);w64(p+152,hi);
+        };
+        replace(0x40,"$VOLUME_VERSION",8,8);
+        replace(0xc0,"$SYMBOLIC_LINK",0,UINT64_MAX);
+        return ok;
     }
     int initialise(const u8*title,u32 units,u64 serial){
         // Generate a data volume from native NTFS attributes. No prebuilt
@@ -29,31 +50,35 @@
         auto reserve=[&](u64 length){
             u64 block=here;own(here,length);here+=ceildiv(length,cluster);return block;
         };
-        const u64 defs=reserve(sizeof(tables::attrdef)),acl=reserve(sizeof(tables::acl_dir));
-        const u64 root=reserve(4096),map=reserve(bitmap.size),sds=reserve(262144+sizeof(tables::sds));
+        Buffer old_defs;
+        if(nt4)TRY(nt4_definitions(old_defs));
+        const u32 definition_size=nt4?old_defs.size:sizeof(tables::attrdef);
+        const u64 defs=reserve(definition_size),acl=reserve(sizeof(tables::acl_dir));
+        const u64 root=reserve(4096),map=reserve(bitmap.size),sds=nt4?0:reserve(262144+sizeof(tables::sds));
         const u64 upper=reserve(uppercase.size),mirror_size=max(4*rs,cluster);
         const u64 log=g.mirror+ceildiv(mirror_size,cluster),log_size=2*MiB;
         if(here>g.mirror||log+ceildiv(log_size,cluster)>n)return full;
         own(g.mirror,mirror_size);own(log,log_size);
         const u64 when=stamp(h);
         const char*system_names[]={"$MFT","$MFTMirr","$LogFile","$Volume","$AttrDef",".",
-            "$Bitmap","$Boot","$BadClus","$Secure","$UpCase","$Extend"};
+            "$Bitmap","$Boot","$BadClus",nt4?"$Quota":"$Secure","$UpCase","$Extend"};
         const char*extensions[]={"$Quota","$ObjId","$Reparse"};
         Keys roots,extra;Buffer tree;
-        TRY(roots.buf.alloc(h,12*sizeof(Key)));TRY(extra.buf.alloc(h,3*sizeof(Key)));
+        TRY(roots.buf.alloc(h,12*sizeof(Key)));if(!nt4)TRY(extra.buf.alloc(h,3*sizeof(Key)));
         for(u32 i=0;i<count;i++){
-            const bool named=i<12||(i>=24&&i<27),allocated=named||i<16;
+            const bool named=nt4?i<=10:i<12||(i>=24&&i<27);
+            const bool allocated=named||i<16;
             mark(used.p,i,allocated);
-            const u16 flags=!allocated?0:(i==5||i==11)?3:i==9?9:i>=24?13:1;
-            Builder b(rec(i),rs,i,i>0&&i<16?i:1,flags,named?1:0);
+            const u16 flags=!allocated?0:i==5?3:nt4?1:i==11?3:i==9?9:i>=24?13:1;
+            auto b=build_record(rec(i),i,i>0&&i<16?i:1,flags,named?1:0);
             if(!allocated)continue;
-            const bool legacy=(i==3||i==4||i==5||i==7||!named);
-            const u32 attrs=i>=24?0x20000026:i==9?0x20000006:i==5?0x26:6;
+            const bool legacy=nt4||(i==3||i==4||i==5||i==7||!named);
+            const u32 attrs=i>=24?0x20000026:i==9&&!nt4?0x20000006:i==5?0x26:6;
             TRY(attributes(b,when,attrs,legacy?0:(i==9||i==11||i>=24?257:256)));
             if(named){
                 const char*name=i<12?system_names[i]:extensions[i-24];
                 const u64 parent=i<12?0x5000000000005ULL:0xb00000000000bULL;
-                const u64 size=i==0?records.size:i==1?mirror_size:i==2?log_size:i==4?sizeof(tables::attrdef):
+                const u64 size=i==0?records.size:i==1?mirror_size:i==2?log_size:i==4?definition_size:
                     i==6?bitmap.size:i==7?8192:i==10?uppercase.size:0;
                 TRY(file_name(b,parent,name,(flags&2)?0x10000006:attrs,when,size,align(size,cluster),3));
             }
@@ -69,23 +94,28 @@
             case 1:TRY(b.extent(stream,mirror_size,cluster,g.mirror));break;
             case 2:TRY(b.extent(stream,log_size,cluster,log));break;
             case 3:{
-                const u8 version[12]={0,0,0,0,0,0,0,0,3,1,0,0};
+                u8 version[12]{};version[8]=nt4?1:3;version[9]=nt4?2:short_files?0:1;
                 TRY(b.local(volname,title,units*2));TRY(b.local(volinfo,version,12));
                 TRY(b.local(stream,nullptr,0));break;
             }
-            case 4:TRY(b.extent(stream,sizeof(tables::attrdef),cluster,defs));break;
-            case 5:case 11:break;
+            case 4:TRY(b.extent(stream,definition_size,cluster,defs));break;
+            case 5:break;
+            case 11:
+                if(nt4)TRY(b.local(stream,nullptr,0));
+                break;
             case 6:TRY(b.extent(stream,bitmap.size,cluster,map));break;
             case 7:TRY(b.extent(stream,8192,cluster,0));break;
             case 8:
                 TRY(b.local(stream,nullptr,0));TRY(b.extent(stream,n*cluster,cluster,0,"$Bad",true));break;
             case 9:
+                if(nt4){TRY(b.local(stream,nullptr,0));break;}
                 TRY(b.extent(stream,262144+sizeof(tables::sds),cluster,sds,"$SDS"));
                 TRY(b.local(rootkey,tables::hash_index,sizeof(tables::hash_index),"$SDH"));
                 TRY(b.local(rootkey,tables::id_index,sizeof(tables::id_index),"$SII"));break;
             case 10:
                 TRY(b.extent(stream,uppercase.size,cluster,upper));
-                TRY(b.local(stream,tables::case_info,sizeof(tables::case_info),"$Info"));break;
+                if(!short_files)TRY(b.local(stream,tables::case_info,sizeof(tables::case_info),"$Info"));
+                break;
             case 24:
                 TRY(b.local(rootkey,tables::owner_index,sizeof(tables::owner_index),"$O"));
                 TRY(b.local(rootkey,tables::quota_index,sizeof(tables::quota_index),"$Q"));break;
@@ -95,9 +125,9 @@
             }
             if(named)TRY(insert(i<12?roots:extra,reference(b.r),attr(b.r,filename).value()));
         }
-        for(unsigned i=0;i<2;i++){
+        for(unsigned i=nt4?1:0;i<2;i++){
             const u32 id=i?5:11;Buffer temp;TRY(temp.alloc(h,rs,false));
-            Builder b(temp.p,rs,id,id,3);
+            auto b=build_record(temp.p,id,id,3);
             TRY(visit(rec(id),rs,[&](Attr a){return b.copy(a);}));
             u32 blocks=0;TRY(index(b,i?roots:extra,tree,blocks,i!=0));
             if(blocks!=i)return corrupt;
@@ -117,12 +147,14 @@
         TRY(write(sector,boot.p+sector,8192-sector));TRY(write(2*cluster,used.p,used.size));
         TRY(write(g.mft*cluster,records.p,records.size));
         TRY(write(g.mirror*cluster,records.p,mirror_size));
-        TRY(write(defs*cluster,tables::attrdef,sizeof(tables::attrdef)));
+        TRY(write(defs*cluster,nt4?old_defs.p:tables::attrdef,definition_size));
         TRY(write(acl*cluster,tables::acl_dir,sizeof(tables::acl_dir)));
         TRY(write(root*cluster,tree.p,4096));TRY(write(map*cluster,bitmap.p,bitmap.size));
-        for(u32 k=0;k<4;k++)TRY(write(sds*cluster+k*65536,scratch.p,65536));
-        TRY(write(sds*cluster,tables::sds,sizeof(tables::sds)));
-        TRY(write(sds*cluster+262144,tables::sds,sizeof(tables::sds)));
+        if(!nt4){
+            for(u32 k=0;k<4;k++)TRY(write(sds*cluster+k*65536,scratch.p,65536));
+            TRY(write(sds*cluster,tables::sds,sizeof(tables::sds)));
+            TRY(write(sds*cluster+262144,tables::sds,sizeof(tables::sds)));
+        }
         TRY(write(upper*cluster,uppercase.p,uppercase.size));
         memset(scratch.p,255,scratch.size);
         for(u64 k=0;k<log_size;k+=scratch.size){
