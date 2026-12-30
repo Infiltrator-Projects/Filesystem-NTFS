@@ -134,6 +134,9 @@ static void active_log(Driver&d,Disk&disk){
             put(copy+48,tip);put(copy+62,0,2);put(copy+80,undo?56:40,4);fix(copy,true);
         }
         auto writes=disk.io.writes;
+        // On the rollback fixture the on-disk FILE already contains
+        // uncommitted bytes. The volume bit is clear. Refuse to expose it.
+        REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_BUSY&&!v&&!disk.allocated&&writes==disk.io.writes);
         if(trial<3||trial==8){REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);continue;}
         OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
         REQUIRE(c->truncate(v,name,4)==IFS_FS_BUSY&&writes==disk.io.writes);
@@ -275,6 +278,7 @@ static void active_log(Driver&d,Disk&disk){
             fix(copy,true);
         }
         auto writes=disk.io.writes;
+        REQUIRE(c->mount(&ro,&v,&info)==IFS_FS_BUSY&&!v&&!disk.allocated&&writes==disk.io.writes);
         if(trial<3||trial==4||(split&&trial<=12)||(trial>=17&&trial<=20)||(trial>=24&&trial<=28)){
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
             continue;
@@ -328,6 +332,7 @@ static void active_log(Driver&d,Disk&disk){
         char actual[8];OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"external":"verified",8));
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    std::puts("LFS 1.1 and 2.0 active read-only mounts denied before replay, clean remounts verified PASS");
     std::puts("LFS 2.0 mirrored tail reconstruction, disagreement and seven cold restart barriers PASS");
     std::puts("LFS 1.1 and controlled 2.0 split records, circular wrap, overlapping transactions, partial commit and changed media PASS");
     // Two table slots are active at once. A missing commit in one

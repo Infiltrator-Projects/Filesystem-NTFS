@@ -218,6 +218,9 @@ struct Volume : Session {
         Attr up=attr(rec(10),stream);
         if(!up||up.size()!=131072||up.initial()!=up.size())return unsupported;
         info={sizeof(Info),1,255,g.C,g.bytes,0};recount();
+        // A clean volume bit can coexist with a pending LFS undo. Never
+        // expose the uncommitted FILE image to Boot or another reader.
+        if(readonly(h)&&v.value()[9]==1)TRY(check_log(8192));
         if(!readonly(h)){
             if(v.value()[9]!=1||g.R>4096||g.clusters>UINT32_MAX||
                !logical_attr(0,bits)||!logical_attr(0,bits).remote())return unsupported;

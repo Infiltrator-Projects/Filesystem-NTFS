@@ -143,6 +143,7 @@ int main(int argc,char**argv){
         const auto saved=journal();REQUIRE(saved.size()==(2u<<20));
         for(int offset:{48+14,4096+510,4096+48+16,4096+48+64+8}){
             log[offset]^=2;
+            REQUIRE(c->mount(&ro,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
             log[offset]^=2;
         }

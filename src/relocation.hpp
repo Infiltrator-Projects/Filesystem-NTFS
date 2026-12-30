@@ -90,6 +90,9 @@
             if(!same(r,r+4096,224))return unsupported;
             return banked?clean_log2(log,r):ok;
         }
+        // Only an exclusive, durable host may plan and apply recovery.
+        // Check both restart pages before returning this status.
+        if(readonly(h))return busy;
         // Only the specific mixed restart pair proved by prepare_log
         // can be resumed. Never elect a winner by LSN alone.
         if(r16(r+4096+14)!=2&&!same(r,r+4096,224))return unsupported;
@@ -98,7 +101,7 @@
     }
     int check_log(u64 limit){
         Attr log=attr(rec(2),stream);
-        if(!log||!log.remote()||!log.size()||log.size()>256*MiB||
+        if(!log||!log.remote()||!log.size()||(!readonly(h)&&log.size()>256*MiB)||
            log.initial()!=log.size()||r16(log.p+12))return unsupported;
         limit=min(limit,log.size());
         Buffer chunk;TRY(chunk.alloc(h,min(16384,limit),false));

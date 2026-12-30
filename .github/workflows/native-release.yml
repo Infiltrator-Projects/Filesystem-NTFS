@@ -261,7 +261,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. NTFS 3.1 EFS conversion and editing across FILE extensions, with 40 named streams exercised on disposable media. Authorised legacy imports can explicitly clear encryption. New encryption uses AES-256. Recovery covers selected LFS 1.1 and 2.0 transactions. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. Checks both NTFS 3.1 log restart pages on read-only mounts, including Boot. Pending undo blocks access until recovery even if the volume dirty bit is clear. Includes extended attributes, short names and EFS conversion across FILE records. Recovery covers selected LFS 1.1 and 2.0 transactions. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
