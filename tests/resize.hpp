@@ -68,6 +68,24 @@ static void large_units(Driver&d){
             auto small=h;small.volume_bytes=80ull<<20;
             OK(ops->format(&small,1,"Allocation",unit));
             REQUIRE(disk.image[13]==(unit/sector<=128?unit/sector:256-__builtin_ctz(unit/sector)));
+            // Inspect the initial attributes before later edits can rebuild them.
+            auto word=[](const u8*p){return u32(p[0])+(u32(p[1])<<8);};
+            auto number=[&](const u8*p){return word(p)+(word(p+2)<<16);};
+            const u32 record=sector<1024?1024:sector;
+            u32 roots=0;
+            for(u32 id:{5u,9u,11u,24u,25u,26u}){
+                const auto file=disk.image.data()+u64(number(disk.image.data()+48))*unit+id*record;
+                for(u32 a=word(file+20);a+24<=record&&number(file+a)!=0xffffffffu;){
+                    const u32 n=number(file+a+4);REQUIRE(n>=24&&n<=record-a);
+                    if(number(file+a)==0x90){
+                        const auto start=word(file+a+20);REQUIRE(start+16<=n);
+                        const auto key=file+a+start;
+                        REQUIRE(number(key+8)==4096&&key[12]==8);roots++;
+                    }
+                    a+=n;
+                }
+            }
+            REQUIRE(roots==8);
             OK(c->mount(&h,&v,&info));REQUIRE(info.block_bytes==unit);
             OK(c->create(v,"/child",IFS_FS_ENTRY_DIRECTORY));OK(c->create(v,"/child/proof",IFS_FS_ENTRY_FILE));
             OK(c->write(v,"/child/proof",unit-2,"abcd",4));

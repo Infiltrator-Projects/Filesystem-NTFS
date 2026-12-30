@@ -89,6 +89,13 @@
                 else if(i==4)TRY(b.local(security,tables::acl_attr,sizeof(tables::acl_attr)));
                 else TRY(b.local(security,tables::acl,sizeof(tables::acl)));
             }
+            // The seeded system indexes use the same VCN scale as $I30.
+            // When the index is smaller than a cluster the unit is 512 bytes.
+            auto catalogue=[&](const auto&seed,const char*name){
+                u8 value[sizeof(seed)];memcpy(value,seed,sizeof(seed));
+                value[12]=index_units();
+                return b.local(rootkey,value,sizeof(value),name);
+            };
             switch(i){
             case 0:
                 TRY(b.extent(stream,records.size,cluster,g.mft));
@@ -112,17 +119,17 @@
             case 9:
                 if(nt4){TRY(b.local(stream,nullptr,0));break;}
                 TRY(b.extent(stream,262144+sizeof(tables::sds),cluster,sds,"$SDS"));
-                TRY(b.local(rootkey,tables::hash_index,sizeof(tables::hash_index),"$SDH"));
-                TRY(b.local(rootkey,tables::id_index,sizeof(tables::id_index),"$SII"));break;
+                TRY(catalogue(tables::hash_index,"$SDH"));
+                TRY(catalogue(tables::id_index,"$SII"));break;
             case 10:
                 TRY(b.extent(stream,uppercase.size,cluster,upper));
                 if(!short_files)TRY(b.local(stream,tables::case_info,sizeof(tables::case_info),"$Info"));
                 break;
             case 24:
-                TRY(b.local(rootkey,tables::owner_index,sizeof(tables::owner_index),"$O"));
-                TRY(b.local(rootkey,tables::quota_index,sizeof(tables::quota_index),"$Q"));break;
-            case 25:TRY(b.local(rootkey,tables::object_index,sizeof(tables::object_index),"$O"));break;
-            case 26:TRY(b.local(rootkey,tables::reparse_index,sizeof(tables::reparse_index),"$R"));break;
+                TRY(catalogue(tables::owner_index,"$O"));
+                TRY(catalogue(tables::quota_index,"$Q"));break;
+            case 25:TRY(catalogue(tables::object_index,"$O"));break;
+            case 26:TRY(catalogue(tables::reparse_index,"$R"));break;
             default:TRY(b.local(stream,nullptr,0));break;
             }
             if(named)TRY(insert(i<12?roots:extra,reference(b.r),attr(b.r,filename).value()));

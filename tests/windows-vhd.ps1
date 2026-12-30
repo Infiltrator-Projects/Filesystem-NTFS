@@ -69,6 +69,7 @@ foreach ($kind in $kinds) {
         & ./tests/windows-efs.ps1 -Work $work
     }
     Write-Output "Creating disposable $kind VHD"
+    $check = $null
     $start = if ($kind -match '^(large|reference)-') { 2MB } else { 1MB }
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
@@ -494,6 +495,10 @@ foreach ($kind in $kinds) {
         # Preserve each independent size result. Any failure still fails the job.
         if ($kind -notmatch '^(large|reference)-') { throw }
         Write-Output "Qualification failure for $kind - $_"
+        if ($check -and $check.DiskNumber -eq $disk[0].Number -and $drive -eq "$letter`:") {
+            # Native read-only diagnosis of this specific disposable partition.
+            chkdsk.exe $drive
+        }
         $failed = $true
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
     if ($VerifyReturn -or $kind -in 'mft-512','mft-full-512','mft-external-512','efs') { continue }

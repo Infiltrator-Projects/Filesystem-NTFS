@@ -39,9 +39,10 @@
     static void key_header(u8*p,u32 start,u32 n,u32 capacity,bool branches){
         w32(p,start);w32(p+4,n);w32(p+8,capacity);p[12]=branches;
     }
+    u8 index_units()const{return 4096/(g.C<=4096?g.C:512);}
     void root_header(u8*p,u32 bytes,bool branches,u32 type,u32 rule)const{
         w32(p,type);w32(p+4,rule);w32(p+8,4096);
-        p[12]=4096/(g.C<=4096?g.C:512);
+        p[12]=index_units();
         key_header(p+16,16,bytes-16,bytes-16,branches);
     }
     static void terminator(u8*p,bool child,u64 vcn=0){
