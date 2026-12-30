@@ -288,7 +288,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 NTFS driver and manual with offline source installer. Add positioned file handles, directory cursors, sequence-qualified file references and object ID lookup. Preserve identity across renames and reject stale references after slot reuse. See the specification audit for remaining limitations."
+              --notes "Freestanding Common V2 NTFS driver and offline source installer. Restore torn primary MFT records 0 through 3 from matching mirror evidence after proving the live mapping, allocation and clean log. Check both directions of recovery across write and flush failures. See the specification audit for remaining limitations."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

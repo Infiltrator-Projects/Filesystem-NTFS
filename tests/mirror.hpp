@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "host.hpp"
-// Corrupt only the disposable backup. No primary FILE record changes.
+// Damage one copy at a time on a disposable partition.
 // A clean retry must restore exactly the original protected bytes.
 static void mirror_repair(Driver&driver,Disk&disk,u32 variant){
     auto rw=disk.host(),ro=disk.host(true);auto c=driver.c;
@@ -64,4 +64,48 @@ static void mirror_repair(Driver&driver,Disk&disk,u32 variant){
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::printf("NTFS variant %u sector %u mirror repair, changed evidence, three cold retries byte exact PASS\n",variant,sector);
+    // Exercise the reverse direction on this image. Include FILE zero,
+    // so opening the MFT itself depends on the verified alternate.
+    auto tear=[&](){
+        disk.image[mft+510]^=1;
+        std::memset(disk.image.data()+mft+4*rs-512,0,512);
+    };
+    const auto before=disk.io.writes;
+    tear();REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+    disk.image[mft+97]^=1;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    tear();disk.image[mft+4*rs-450]=0x61;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    tear();disk.image[mirror+2*rs+510]^=1;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    tear();*bad^=1;
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
+    tear();OK(c->mount(&rw,&v,&info));
+    REQUIRE(c->stat(v,"/",&e)==IFS_FS_BUSY&&c->create(v,"/locked",IFS_FS_ENTRY_FILE)==IFS_FS_BUSY);
+    REQUIRE(driver.df->recover(v,0,&fixes)==IFS_FS_UNSUPPORTED&&!fixes);
+    for(auto pos:{mirror+510,mft+511}){
+        disk.image[pos]^=2;
+        REQUIRE(driver.v->repair(v,0,&fixes)!=0&&!fixes&&disk.io.writes==before);
+        disk.image[pos]^=2;
+    }
+    OK(driver.v->repair(v,0,&fixes));REQUIRE(fixes==2&&disk.io.writes==before+2&&clean==disk.image);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    for(u32 i=1;i<=3;i++){
+        tear();OK(c->mount(&rw,&v,&info));
+        if(i==3)disk.fail_flush=disk.io.flushes+1;
+        else disk.fail_write=disk.io.writes+i;
+        REQUIRE(driver.v->repair(v,0,&fixes)==IFS_FS_IO_ERROR&&!fixes);
+        REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+        disk.fail_flush=disk.fail_write=0;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+        REQUIRE(fixes==3-i&&disk.image==clean);OK(c->unmount(v));
+        OK(c->mount(&ro,&v,&info));OK(driver.v->check(v,0,&fixes));REQUIRE(!fixes);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    for(u32 i:{1u,2u}){
+        disk.image[mft+i*rs+510]^=2;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+        REQUIRE(fixes==1&&disk.image==clean);OK(c->unmount(v));
+    }
+    std::printf("NTFS variant %u sector %u primary MFT 0-3 and three cold retries byte exact PASS\n",variant,sector);
 }

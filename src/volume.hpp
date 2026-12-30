@@ -241,7 +241,7 @@ struct Volume : Session {
             TRY(alternate_geometry(rc));
         }
         Buffer first;TRY(first.alloc(h,g.R,false));TRY(read(g.mft*g.C,first.p,g.R));
-        TRY(validate(first.p,0));
+        TRY(open_record(first.p,0,maintenance));
         if(r64(first.p+32))return corrupt;
         Attr table=attr(first.p,stream),in_use=attr(first.p,bits),list=attr(first.p,attrlist);
         if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R)return corrupt;
@@ -256,7 +256,7 @@ struct Volume : Session {
             TRY(transfer(table,0,records.p,u64(loaded)*g.R));
         }
         for(u32 i=0;i<loaded;++i){
-            if(active(i)){TRY(validate(rec(i),i));}
+            if(active(i)){TRY(open_record(rec(i),i,maintenance));}
             else if(i<11)return corrupt;
         }
         if(!same(rec(0),first.p,g.R))return corrupt;
@@ -327,6 +327,7 @@ struct Volume : Session {
             // A log restart requiring replay locks the lease even if the
             // independent volume dirty bit is clear.
             if(!dirty){TRY(mirrors(&backup));TRY(check_log(8192));}
+            if(primary.damaged)return prove_primary();
             if(boot_repair.before.p)return prove_boot();
             if(backup.damaged){
                 if(dirty||log_active)return corrupt;

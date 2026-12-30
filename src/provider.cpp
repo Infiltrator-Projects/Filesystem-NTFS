@@ -229,7 +229,7 @@ static int repair(void*handle,u32 flags,u64*repairs){
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!v.dirty)return v.repair_secondary(*repairs);
-    TRY(v.recover(*repairs));
+    TRY(v.recover(*repairs,true));
     return v.check();
 }
 // Read every sector in this partition and verify the native metadata.

@@ -320,6 +320,14 @@ static void run(Driver& mod,u32 s){
     if(nt){
         auto p=d.image.data();auto mft=get(p+48,8)*s*p[13];REQUIRE(mft+510<d.image.size());
         p[mft+510]^=1;
+        REQUIRE(c->mount(&ro,&vol,&info)!=0&&!vol&&d.io.writes==writes);
+        OK(c->mount(&h,&vol,&info));
+        REQUIRE(c->read(vol,file,0,out.data(),out.size())==IFS_FS_BUSY&&d.io.writes==writes);
+        OK(v->repair(vol,0,&fixes));REQUIRE(fixes==1&&d.image==clean);
+        OK(c->read(vol,file,0,out.data(),out.size()));REQUIRE(src==out);
+        OK(c->unmount(vol));REQUIRE(!d.allocated);
+        // A second fault in the surviving LSN prevents reconstruction.
+        writes=d.io.writes;d.image[mft+510]^=1;d.image[mft+8]^=1;
     }else d.image[8192+1312]=1;
     REQUIRE(c->mount(&h,&vol,&info)!=0&&!vol&&d.io.writes==writes);
     d.image=clean;OK(c->mount(&h,&vol,&info));

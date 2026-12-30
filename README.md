@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.78
+## C++20 Common V2 provider 1.0.79
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -125,11 +125,13 @@ An explicitly selected exclusive partition can enter maintenance when its primar
 
 The driver checks the $Boot mapping at cluster zero, the actual MFT and mirror locations, all allocation claims, applicable object IDs and a clean native journal. It permits no ordinary access during repair. An explicit repair repeats the proof from a fresh mount, compares both sectors and live maps, writes the damaged sector, flushes, rereads it and rechecks the filesystem. Probe and read-only mounts still use the original primary. Images with conflicting copies, unavailable sectors or other unresolved damage need independent recovery.
 
-### Repairing the MFT mirror
+### Repairing the MFT and its mirror
 
-On NTFS 1.2, 3.0 and 3.1 an exclusive mount can offer explicit repair of a damaged backup FILE record in `$MFTMirr`. The primary file table must be readable and valid. Its allocation must agree with the volume bitmap, the backup location must agree with the boot record, and the log must be clean. The driver accepts a failed update sequence only when the first 510 bytes still match the protected primary. Later 512-byte portions must match apart from their trailers or be entirely zero or entirely 0xff. It refuses a damaged primary, contradictory surviving contents, a valid but different backup, a pending transaction or an independent dirty flag.
+On NTFS 1.2, 3.0 and 3.1 an exclusive mount can offer repair of a damaged backup FILE record in `$MFTMirr`. Explicit volume repair can also reconstruct the first four primary records from a sound mirror. This includes record zero, which supplies the file table mapping. After assembling the table in memory, every sector of this prefix must map back to the expected physical address. The mirror must match its boot location, allocation must agree with the bitmap and the native log must be clean.
 
-The mount issues no writes. While repair is pending, ordinary operations on the exclusive session are blocked. Repair repeats the validation from disk, compares both images with the original evidence, writes only changed logical sectors in the backup, flushes, reads them back and checks the full allocation map again. It preserves the primary, native sequence numbers and log. The tests interrupt both writes and the flush, then require the entire recovered partition to equal the original. They cover all four sector sizes on each of the three formats. Both mixed-layout partitions from Windows also undergo this test before their final edits and CHKDSK.
+A failed update sequence is eligible only when the first 510 protected bytes match the surviving copy. Later 512-byte portions must match apart from their trailers or be entirely zero or entirely 0xff. A damaged header, divergent protected records, loss of both copies, an independent dirty flag or a pending transaction stops repair.
+
+Mount issues no writes. Ordinary operations remain blocked until repair repeats the proof from disk and compares both images with the original evidence. Repair writes only changed logical sectors on the damaged side, flushes, reads them back and checks the full allocation map. The surviving copy, native sequence numbers and log remain intact. Tests interrupt two writes and a flush in each direction and require the recovered partition to equal the original. They cover all four sector sizes on each format. Both mixed-layout Windows partitions also undergo these tests before their final edits and CHKDSK.
 
 ### Native journal replay
 
@@ -187,7 +189,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.78-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.79-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

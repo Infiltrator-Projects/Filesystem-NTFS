@@ -19,7 +19,62 @@
         Buffer before,after;
         u32 damaged=0;
         bool full_cluster=false;
-    } backup;
+    } backup,primary;
+    // Only a failed update sequence permits replacing a primary FILE.
+    // The survivor must match all 510 header bytes (including LSN and
+    // fixup array). Contradictory surviving sector payloads are fatal.
+    int compatible_copy(const u8*before,const u8*source)const{
+        if(!same(before,source,510))return corrupt;
+        for(u32 at=512;at<g.R;at+=512){
+            if(same(before+at,source+at,510))continue;
+            const u8 fill=before[at];
+            if(fill&&fill!=255)return corrupt;
+            for(u32 j=1;j<512;j++)if(before[at+j]!=fill)return corrupt;
+        }
+        return ok;
+    }
+    int open_record(u8*p,u32 slot,bool maintenance){
+        if(!maintenance||readonly(h)||slot>=4||g.R<g.sector||g.R>4096)return validate(p,slot);
+        const auto off=r16(p+4);
+        if((off!=42&&off!=48)||r16(p+6)!=1+g.R/512)return validate(p,slot);
+        bool torn=false;
+        for(u32 end=512;end<=g.R;end+=512)if(r16(p+end-2)!=r16(p+off))torn=true;
+        if(!torn)return validate(p,slot);
+        if(boot_repair.before.p)return corrupt;
+        // FILE zero must be validated before its mapping pairs are used.
+        // Recheck the physical location after the full MFT has been bound.
+        auto&plan=primary;
+        if(!plan.before.p){
+            TRY(plan.before.alloc(h,4*g.R,false));TRY(plan.after.alloc(h,4*g.R,false));
+            TRY(read(g.mft*g.C,plan.before.p,plan.before.size));
+            memcpy(plan.after.p,plan.before.p,plan.before.size);
+        }
+        auto prev=plan.before.p+slot*g.R,next=plan.after.p+slot*g.R;
+        if(!same(p,prev,g.R))return corrupt;
+        if(same(prev,next,g.R)){
+            TRY(read(g.mirror*g.C+slot*g.R,next,g.R));
+            TRY(compatible_copy(prev,next));++plan.damaged;
+        }
+        memcpy(p,next,g.R);return validate(p,slot);
+    }
+    int prove_primary(){
+        if(dirty||log_active||backup.damaged||boot_repair.before.p)return corrupt;
+        for(u64 at=0;at<primary.before.size;at+=g.sector){
+            u64 pos=0;TRY(physical(at,pos));
+            if(pos!=g.mft*g.C+at)return corrupt;
+        }
+        TRY(verify(g.mft*g.C,primary.before.p,primary.before.size));
+        TRY(verify(g.mirror*g.C,primary.after.p,primary.after.size));
+        // Validate the repaired view with all ownership maps and native
+        // restart records before making it eligible for explicit repair.
+        TRY(load_through(count));TRY(audit(false,true));
+        if(dirty||log_active)return corrupt;
+        if(!nt4){
+            u32 slot;Catalog ids("$O",0x13,4);
+            TRY(object_table(ids,slot));
+        }
+        dirty=true;return ok;
+    }
     // Trust only a validated primary. The mirror must retain the identical
     // FILE header, LSN, update sequence array and first sector payload.
     // An intact but divergent record is never a torn-sector repair.
@@ -33,15 +88,8 @@
         auto before=plan.before.p+i*g.R;
         TRY(transfer(attr(rec(0),stream),u64(i)*g.R,source,g.R));
         memcpy(scratch,source,g.R);TRY(decode_file(scratch,g.R,i));
-        if(!same(scratch,rec(i),g.R)||!same(before,source,510))return corrupt;
-        for(u32 at=512;at<g.R;at+=512){
-            if(same(before+at,source+at,510))continue;
-            // No surviving, contradictory payload is allowed. A missing
-            // sector must be uniformly erased, including its trailer.
-            const u8 fill=before[at];
-            if(fill&&fill!=255)return corrupt;
-            for(u32 j=1;j<512;j++)if(before[at+j]!=fill)return corrupt;
-        }
+        if(!same(scratch,rec(i),g.R))return corrupt;
+        TRY(compatible_copy(before,source));
         ++plan.damaged;return ok;
     }
     int mirrors(MirrorPlan*plan=nullptr)const{
@@ -79,21 +127,22 @@
         }
         return ok;
     }
-    int restore_mirror(const MirrorPlan&observed,u64&number){
-        if(!backup.damaged||backup.damaged!=observed.damaged||
-           backup.before.size!=observed.before.size||backup.after.size!=observed.after.size||
-           !same(backup.before.p,observed.before.p,backup.before.size)||
-           !same(backup.after.p,observed.after.p,backup.after.size))return corrupt;
-        const u64 pos=g.mirror*g.C;
+    int restore_copy(MirrorPlan&plan,const MirrorPlan&observed,u64 pos,u64&number){
+        if(!plan.damaged||plan.damaged!=observed.damaged||
+           plan.before.size!=observed.before.size||plan.after.size!=observed.after.size||
+           !same(plan.before.p,observed.before.p,plan.before.size)||
+           !same(plan.after.p,observed.after.p,plan.after.size))return corrupt;
+        if(&plan==&primary)TRY(verify(g.mirror*g.C,plan.after.p,plan.after.size));
+        TRY(verify(pos,plan.before.p,plan.before.size));
         failed=true;
-        for(u32 j=0;j<backup.before.size;j+=g.sector){
-            auto old=backup.before.p+j,next=backup.after.p+j;
+        for(u32 j=0;j<plan.before.size;j+=g.sector){
+            auto old=plan.before.p+j,next=plan.after.p+j;
             if(same(old,next,g.sector))continue;
             if(cancelled(h))return busy;
             TRY(verify(pos+j,old,g.sector));TRY(write(pos+j,next,g.sector));
         }
-        TRY(flush());TRY(verify(pos,backup.after.p,backup.after.size));TRY(check());
-        number=backup.damaged;backup.damaged=0;backup.before.reset();backup.after.reset();
+        TRY(flush());TRY(verify(pos,plan.after.p,plan.after.size));TRY(check());
+        number=plan.damaged;plan.damaged=0;plan.before.reset();plan.after.reset();
         dirty=failed=false;return ok;
     }
     // LFS 2.0 reserves two banks of sixteen tail copies. The original
@@ -317,18 +366,21 @@
         }
         return ok;
     }
-    int recover(u64&number){
-        Volume fresh(h);TRY(fresh.open(boot_repair.before.p!=nullptr));
+    int recover(u64&number,bool explicit_repair=false){
+        if(primary.damaged&&!explicit_repair)return unsupported;
+        Volume fresh(h);TRY(fresh.open(boot_repair.before.p||primary.damaged));
         if(!fresh.dirty||fresh.log_active!=log_active||fresh.records.size!=records.size||
            !same(fresh.records.p,records.p,records.size)||fresh.bitmap.size!=bitmap.size||
            !same(fresh.bitmap.p,bitmap.p,bitmap.size))return corrupt;
         if(cancelled(h))return busy;
         if(boot_repair.before.p)return restore_boot(fresh,number);
-        if(backup.damaged||fresh.backup.damaged){
+        if(backup.damaged||fresh.backup.damaged||primary.damaged||fresh.primary.damaged){
             if(g.mirror!=fresh.g.mirror||g.C!=fresh.g.C||g.R!=fresh.g.R||g.mft!=fresh.g.mft||
                g.bytes!=fresh.g.bytes||used.size!=fresh.used.size||!same(used.p,fresh.used.p,used.size))
                 return corrupt;
-            return restore_mirror(fresh.backup,number);
+            if(primary.damaged||fresh.primary.damaged)
+                return restore_copy(primary,fresh.primary,g.mft*g.C,number);
+            return restore_copy(backup,fresh.backup,g.mirror*g.C,number);
         }
         if(log_active){
             if(log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
