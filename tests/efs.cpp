@@ -101,7 +101,9 @@ static void legacy_read(Driver&drv,u32 sector){
     size_t at[3];
     for(u32 j=0;j<3;j++)at[j]=independent(disk,data,512*j);
     h.credential=historic_key;
+    const auto baseline=disk.image;
     for(bool desx:{false,true}){
+        disk.image=baseline;
         std::memset(response,0,sizeof response);
         put(response,desx?16:24);put(response+8,desx?0x6604:0x6603);
         REQUIRE(RAND_bytes(response+16,desx?16:24)==1);
@@ -121,8 +123,73 @@ static void legacy_read(Driver&drv,u32 sector){
         REQUIRE(c->write(v,file,0,"x",1)==IFS_FS_ACCESS);
         REQUIRE(c->truncate(v,file,40)==IFS_FS_ACCESS);
         OK(c->unmount(v));REQUIRE(writes==disk.io.writes&&!disk.allocated);
-        std::printf("Authorised %s EFS import and write refusal on %u-byte sectors PASS\n",desx?"DES-X":"3DES",sector);
+        // An explicit credential-authorised conversion can import the
+        // complete file without generating new legacy ciphertext.
+        OK(c->mount(&h,&v,&info));meta.attributes&=~0x4000;
+        response[159]^=1;REQUIRE(m->set(v,file,&meta)==IFS_FS_ACCESS&&disk.io.writes==writes);
+        response[159]^=1;OK(m->set(v,file,&meta));OK(c->unmount(v));
+        auto plain=disk.host(true);OK(c->mount(&plain,&v,&info));
+        OK(c->read(v,file,0,read.data(),1487));REQUIRE(!std::memcmp(read.data(),data.data(),1487));
+        u32 n=0;REQUIRE(m->get_xattr(v,file,"system.ntfs_efsinfo",nullptr,0,&n)==IFS_FS_NOT_FOUND);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        std::printf("Authorised %s EFS import, explicit conversion and legacy write refusal on %u-byte sectors PASS\n",desx?"DES-X":"3DES",sector);
     }
+}
+static void listed_efs(Driver&drv,u32 sector){
+    Disk d(sector,32ull<<20);
+    auto h=d.host(),ro=d.host(true),bare=d.host();
+    h.credential=keys;ro.credential=keys;init();
+    auto c=drv.c;
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_METADATA);
+    auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_STREAMS);
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    OK(drv.v->format(&h,1,"MANY",0));OK(c->mount(&h,&v,&info));
+    const char*file="/Annual statement",*alias="/ANNUAL~1";
+    OK(c->create(v,file,IFS_FS_ENTRY_FILE));
+    OK(m->set_xattr(v,file,"system.ntfs_dos_name",alias+1,8,0));
+    OK(m->hardlink(v,file,"/other"));
+    std::vector<u8> value(4700),read(value.size());
+    REQUIRE(RAND_bytes(value.data(),value.size())==1);
+    OK(c->write(v,file,0,value.data(),value.size()));
+    char name[16];u32 got=0;
+    for(int j=0;j<40;j++){
+        std::snprintf(name,sizeof name,"side-%02d",j);
+        OK(a->write(v,file,name,0,value.data()+j,543,&got));REQUIRE(got==543);
+    }
+    IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
+    OK(m->get(v,file,&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
+    OK(m->set(v,file,&meta));OK(c->unmount(v));
+    for(u32 off:{0,512,4096})independent(d,value,off);
+    REQUIRE(std::search(d.image.begin(),d.image.end(),value.begin(),value.begin()+512)==d.image.end());
+    OK(c->mount(&bare,&v,&info));auto writes=d.io.writes;
+    REQUIRE(a->read(v,file,"side-39",0,read.data(),4,&got)==IFS_FS_ACCESS);
+    REQUIRE(a->remove(v,file,"side-39")==IFS_FS_ACCESS&&d.io.writes==writes);
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    mismatch=true;REQUIRE(c->write(v,file,0,"x",1)==IFS_FS_ACCESS&&writes==d.io.writes);mismatch=false;
+    OK(c->write(v,alias,511,"over",4));
+    OK(a->write(v,"/other","side-39",509,"cross",5,&got));REQUIRE(got==5);
+    OK(a->write(v,alias,"extra",0,"new",3,&got));REQUIRE(got==3);
+    OK(a->remove(v,file,"side-20"));
+    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    auto verify=[&](){
+        OK(c->read(v,"/other",0,read.data(),read.size()));
+        auto copy=value;std::memcpy(copy.data()+511,"over",4);REQUIRE(copy==read);
+        for(int j=0;j<40;j++){
+            std::snprintf(name,sizeof name,"side-%02d",j);
+            int rc=a->read(v,alias,name,0,read.data(),read.size(),&got);
+            if(j==20){REQUIRE(rc==IFS_FS_NOT_FOUND);continue;}
+            OK(rc);REQUIRE(got==543);
+            std::memcpy(copy.data(),value.data()+j,543);
+            if(j==39)std::memcpy(copy.data()+509,"cross",5);
+            REQUIRE(!std::memcmp(copy.data(),read.data(),543));
+        }
+        OK(a->read(v,file,"extra",0,read.data(),3,&got));REQUIRE(got==3&&!std::memcmp(read.data(),"new",3));
+    };
+    verify();OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    meta.attributes&=~0x4000;OK(m->set(v,alias,&meta));OK(c->unmount(v));
+    OK(c->mount(&bare,&v,&info));verify();
+    u64 errors=1;OK(drv.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!d.allocated);
+    std::printf("EFS conversion and edits across FILE extension records with 40 streams, aliases and hard links %u PASS\n",sector);
 }
 static void fragmented(Driver&drv,u32 sector){
     // Leave alternating occupied and free ranges on a small real
@@ -173,7 +240,7 @@ int main(int argc,char**argv){
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_METADATA);
     auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_STREAMS);
     for(u32 sector:{512,4096}){
-        legacy_read(drv,sector);
+        legacy_read(drv,sector);listed_efs(drv,sector);
         fragmented(drv,sector);
         Disk d(sector);auto rw=d.host(),bare=d.host(),ro=d.host(true);rw.credential=keys;ro.credential=keys;
         void*v=nullptr;Info info{};info.structure_bytes=sizeof info;init();

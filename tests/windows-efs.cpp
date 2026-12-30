@@ -56,7 +56,8 @@ TEST_API int exercise(u8*image,u32 size,u8*answer,u32 length,int create){
     auto api=infiltrator_filesystem_api_v2();
     auto c=(const IfsFsCoreOpsV2*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
-    if(!c||!m)return -101;
+    auto streams=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(api,IFS_FS_GROUP_STREAMS);
+    if(!c||!m||!streams)return -101;
     IfsFsVolumeInfoV2 info{};info.structure_bytes=sizeof info;void*v=nullptr;
 #define CHECK(call) do {if((call)!=0)return -1000-__LINE__;} while(false)
     CHECK(c->mount(&h,&v,&info));
@@ -88,11 +89,21 @@ TEST_API int exercise(u8*image,u32 size,u8*answer,u32 length,int create){
     u8 data[1041];for(u32 i=0;i<sizeof data;++i)data[i]=u8('A'+i%26);
     CHECK(c->write(v,path,0,data,sizeof data));
     if(create==1){
+        // Make the source span multiple FILE records before conversion.
+        for(unsigned j=0;j<40;j++){
+            char key[]="side-00";key[5]+=j/10;key[6]+=j%10;
+            u32 done=0;CHECK(streams->write(v,path,key,0,data+j,543,&done));
+            if(done!=543)return -106;
+        }
         CHECK(m->get(v,path,&meta));meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes|=0x4000;
         CHECK(m->set(v,path,&meta));
     }
     CHECK(c->unmount(v));
     CHECK(c->mount(&h,&v,&info));CHECK(c->write(v,path,510,"boundary",8));
+    if(create==1){
+        u32 done=0;CHECK(streams->write(v,path,"side-39",509,"cross",5,&done));
+        if(done!=5)return -107;
+    }
     std::memcpy(data+510,"boundary",8);
     u8 verify[sizeof data];CHECK(c->read(v,path,0,verify,sizeof verify));
     if(std::memcmp(verify,data,sizeof data))return -102;

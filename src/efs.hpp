@@ -45,8 +45,8 @@
             TRY(load(a,existing,efs_max));
             if(!valid_efs(existing.p,existing.size)||
                !same(existing.p,answer.p+prefix,existing.size))return denied;
-            // A trusted host can explicitly identify a legacy FEK on
-            // read. No second credential request or fallback on failure.
+            // A trusted host can explicitly identify a legacy FEK for
+            // import. No second credential request or fallback on failure.
             if(prefix==48){
                 const u32 bytes=r32(answer.p),alg=r32(answer.p+8);
                 if(!((alg==0x6603&&bytes==24)||(alg==0x6604&&bytes==16))||
@@ -91,7 +91,7 @@
         return ok;
     }
     int efs_payload(EditSet&t,Builder&b,Attr old,const char*name,u64 size,
-                    const Change&ch,const EfsCipher&cipher,bool encrypt){
+                    const Change&ch,const EfsCipher&cipher,bool encrypt,const LegacyEfs*legacy){
         if(size>h.volume_bytes)return full;
         if(old&&r16(old.p+12)&&r16(old.p+12)!=encrypted)return unsupported;
         const u64 keep=old?min(old.size(),size):0;
@@ -115,7 +115,7 @@
                 if(off<keep){
                     const auto n=min(512,keep-off);
                     if(r16(old.p+12)==encrypted){
-                        TRY(efs_sector(old,off,q,cipher));
+                        TRY(efs_sector(old,off,q,cipher,legacy));
                         if(n<512)memset(q+n,0,512-n);
                     }else TRY(transfer(old,off,q,n));
                 }
@@ -128,55 +128,103 @@
         }
         return retire(old,t.retired.p);
     }
-    // Convert every DATA stream together, or replace just the stream
-    // selected by old. Publish file flags, runlists and $EFS in one edit.
+    // Preserve native order across the base FILE and every extension.
+    // Replace each logical DATA once, even when the old mapping occupies
+    // multiple VCN segments. The credential stays bound to the base FILE.
     int edit_efs(u32 id,const Change&ch,bool convert,bool encrypt,Attr old={},const char*name="",bool remove=false){
         auto record=rec(id);auto si=attr(record,standard);
-        if(id<27||listed(id)||!si||si.size()<36||r16(record+22)&2||r64(record+32))return unsupported;
-        u32 flags=r32(si.value()+32);
-        if(flags&0xe01||!r16(record+18))return denied;
-        if(bool(flags&encrypted)!=(convert ? !encrypt : true))return invalid;
-        if(!convert&&!encrypt)return invalid;
-        if(convert&&encrypt&&attr(record,utility,"$EFS"))return corrupt;
+        if(id<27||!si||si.remote()||si.size()<36||r16(record+22)&2||r64(record+32))return unsupported;
+        const u32 flags=r32(si.value()+32),links=r16(record+18);
+        if(flags&0xe01||!links||links>1024)return denied;
+        if(bool(flags&encrypted)!=(convert?!encrypt:true)||(!convert&&!encrypt))return invalid;
+        if(convert&&encrypt&&logical_attr(id,utility,"$EFS"))return corrupt;
+        if(remove&&(!old||!*name))return invalid;
         TRY(prepare_writer());
-        EfsCipher cipher;Buffer envelope;TRY(efs_key(id,convert&&encrypt,cipher,&envelope));
-        const u32 links=r16(record+18);EditSet t;TRY(t.prepare(*this,1+links));TRY(t.add(*this,id));
-        Builder b(t.record(0),g.R,id,r16(record+16),r16(record+22),links);
         StreamKey key{};if(*name)TRY(stream_key(name,key));
-        bool add=!old&&!convert,header=convert&&encrypt;
-        auto create_header=[&](){
-            header=false;return stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size);
-        };
-        auto create_stream=[&](){
-            add=false;return efs_payload(t,b,{},name,ch.offset+ch.count,ch,cipher,true);
-        };
-        TRY(visit(record,g.R,[&](Attr a){
-            if(add&&(a.type()>stream||(a.type()==stream&&a.p[9]&&compare_stream(a,key)>0)))TRY(create_stream());
-            if(header&&a.type()>=utility){
-                if(a.type()==utility)return unsupported;
-                TRY(create_header());
-            }
-            if(convert&&!encrypt&&a.type()==utility&&a.named("$EFS"))return retire(a,t.retired.p);
-            if(a.type()!=stream||(!convert&&a.p!=old.p))return b.copy(a);
+        u32 count_attrs=0,changed=0;bool found=false,main=false;
+        TRY(physical_visit(id,[&](Attr a){
+            ++count_attrs;
+            if(a.type()==utility&&(!a.named("$EFS")||(convert&&encrypt)))return unsupported;
+            if(a.type()!=stream||low(a))return ok;
             if(r16(a.p+12)!=(flags&encrypted))return unsupported;
-            if(remove)return retire(a,t.retired.p);
-            char original[768]{};
-            if(a.p[9])TRY(decode(a.p+r16(a.p+10),a.p[9],original,sizeof original));
-            const u64 size=convert?a.size():ch.op==Edit::shrink?ch.offset:max(a.size(),ch.offset+ch.count);
-            return efs_payload(t,b,a,original,size,ch,cipher,encrypt);
+            if(!a.p[9])main=true;
+            if(old.p==a.p)found=true;
+            if(convert||old.p==a.p)++changed;
+            return ok;
         }));
-        if(add)TRY(create_stream());
-        if(header)TRY(create_header());
-        auto main=attr(b.r,stream);if(!main)return corrupt;
-        auto info=attr(b.r,standard).value();const auto time=stamp(h);
-        flags=encrypt?flags|encrypted:flags&~encrypted;
-        w32(info+32,flags);w64(info+16,time);if(!convert)w64(info+8,time);
-        TRY(visit(b.r,g.R,[&](Attr a){
-            if(a.type()!=filename)return ok;
-            if(!valid_name(a))return corrupt;
-            auto fn=a.value();w32(fn+56,(r32(fn+56)&~encrypted)|(flags&encrypted));
-            w64(fn+24,time);if(!convert)w64(fn+16,time);
-            w64(fn+40,main.remote()?r64(main.p+40):0);w64(fn+48,main.size());return ok;
-        }));
-        TRY(refresh_names(t,id,b.r));return commit(t,convert&&encrypt);
+        if(!main||(old&&!found)||(!convert&&!old&&!*name))return corrupt;
+        EfsCipher cipher;LegacyEfs historic;bool legacy=false;Buffer envelope;
+        TRY(efs_key(id,convert&&encrypt,cipher,&envelope,0,&historic,&legacy));
+        // Import may remove encryption only after the complete native
+        // envelope has matched. Never issue new legacy ciphertext.
+        if(legacy&&(!convert||encrypt))return denied;
+        const u64 old_offset=old?u64(old.p-records.p):0;
+        for(;;){
+            if(cancelled(h))return busy;
+            if(old_offset)old.p=records.p+old_offset;
+            EditSet t;TRY(t.prepare(*this,2*count_attrs+2*links+10));
+            Buffer store,staged;TRY(store.alloc(h,(count_attrs+2)*sizeof(Attr)));
+            TRY(staged.alloc(h,u64(changed+2)*g.R,false));
+            auto items=(Attr*)store.p;u32 n=0,prepared=0;
+            Attr unnamed;
+            auto data=[&](Attr previous,const char*stream_name,u64 size){
+                if(prepared>=changed+2)return corrupt;
+                Builder b(staged.p+u64(prepared++)*g.R,g.R,0,1);
+                TRY(efs_payload(t,b,previous,stream_name,size,ch,cipher,encrypt,legacy?&historic:nullptr));
+                Attr made{b.r+r16(b.r+20)};items[n++]=made;
+                if(!made.p[9])unnamed=made;
+                return ok;
+            };
+            bool add=!convert&&!old,header=convert&&encrypt;
+            auto insert=[&](){
+                add=false;return data({},name,ch.offset+ch.count);
+            };
+            auto envelope_attr=[&](){
+                header=false;
+                if(prepared>=changed+2)return corrupt;
+                Builder b(staged.p+u64(prepared++)*g.R,g.R,0,1);
+                TRY(stage_bytes(t,b,utility,"$EFS",envelope.p,envelope.size));
+                items[n++]={b.r+r16(b.r+20)};return ok;
+            };
+            TRY(physical_visit(id,[&](Attr a){
+                if(add&&(a.type()>stream||(a.type()==stream&&a.p[9]&&compare_stream(a,key)>0)))TRY(insert());
+                if(header&&a.type()>utility)TRY(envelope_attr());
+                if(convert&&!encrypt&&a.type()==utility)return low(a)?ok:retire(a,t.retired.p);
+                if(a.type()!=stream||(!convert&&(!old||!same_key(a,old)))){
+                    items[n++]=a;
+                    if(a.type()==stream&&!a.p[9]&&!low(a))unnamed=a;
+                    return ok;
+                }
+                if(low(a))return ok;
+                if(remove)return retire(a,t.retired.p);
+                char original[768]{};
+                if(a.p[9])TRY(decode(a.p+r16(a.p+10),a.p[9],original,sizeof original));
+                const u64 size=convert?a.size():ch.op==Edit::shrink?ch.offset:max(a.size(),ch.offset+ch.count);
+                return data(a,original,size);
+            }));
+            if(add)TRY(insert());
+            if(header)TRY(envelope_attr());
+            if(!unnamed)return corrupt;
+            bool grow=false;int rc=repack_file(t,id,items,n,links,grow);
+            if(grow){TRY(grow_mft());continue;}
+            if(rc)return rc;
+            auto info=attr(t.record(0),standard).value();const auto time=stamp(h);
+            w32(info+32,encrypt?flags|encrypted:flags&~encrypted);w64(info+16,time);if(!convert)w64(info+8,time);
+            const auto files=t.n;
+            for(u32 j=0;j<files;j++)if(bit(t.mft_bits.p,t.id(j))){
+                TRY(visit(t.record(j),g.R,[&](Attr a){
+                    if(a.type()!=filename)return ok;
+                    if(!valid_name(a))return corrupt;
+                    auto fn=a.value();w32(fn+56,(r32(fn+56)&~encrypted)|(encrypt?encrypted:0));
+                    w64(fn+24,time);if(!convert)w64(fn+16,time);
+                    w64(fn+40,unnamed.remote()?r64(unnamed.p+40):0);w64(fn+48,unnamed.size());return ok;
+                }));
+            }
+            parent_needs_slots=false;
+            for(u32 j=0;j<files&&!rc;j++)if(bit(t.mft_bits.p,t.id(j)))
+                rc=refresh_names(t,id,t.record(j));
+            if(rc==full&&parent_needs_slots){TRY(grow_mft());continue;}
+            if(rc)return rc;
+            TRY(commit(t,convert&&encrypt));return rebind();
+        }
     }

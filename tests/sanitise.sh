@@ -13,3 +13,9 @@ opts=(-O1 -g -Iinclude -Imodule -fno-omit-frame-pointer -fsanitize=address,undef
 export ASAN_OPTIONS=detect_leaks=0
 "$base/contract" "$so" "${name,,}"
 for s in 512 4096;do "$base/lifecycle" "$so" "${name,,}" "$s";done
+# Exercise the same authenticated multi-record conversion under ASan/UBSan.
+# OpenSSL belongs only to this independent test executable.
+if [[ ${EFS_ORACLE:-0} == 1 ]] && grep -qw aes /proc/cpuinfo; then
+    "${CXX:-g++}" -std=c++20 -no-pie "${opts[@]}" tests/efs.cpp -ldl -lcrypto -o "$base/efs"
+    "$base/efs" "$so"
+fi

@@ -121,6 +121,15 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($converted) -cne ($expected+'-Windows')) { throw 'Windows EFS append failed' }
             if ([IO.File]::ReadAllText("$drive\efs-native") -cne 'Windows EFS disposable fixture') { throw 'Fixture changed' }
             Write-Output 'Windows EFS verified a fresh certificate-wrapped provider file and native append'
+            for ($j = 0; $j -lt 40; ++$j) {
+                $streamName = $converted + (':side-{0:D2}' -f $j)
+                $wanted = ('ABCDEFGHIJKLMNOPQRSTUVWXYZ' * 24).Substring($j,543)
+                if ($j -eq 39) { $wanted = $wanted.Remove(509,5).Insert(509,'cross') }
+                if ([IO.File]::ReadAllText($streamName) -cne $wanted) { throw "EFS stream mismatch on $j" }
+            }
+            [IO.File]::AppendAllText($streamName,'-Windows')
+            if ([IO.File]::ReadAllText($streamName) -cne ($wanted+'-Windows')) { throw 'EFS stream append failed' }
+            Write-Output 'Windows verified 40 encrypted named streams and appended across FILE extensions'
             foreach ($folder in "$drive\efs-folder\nested","$drive\efs-policy") {
                 $child = "$folder\inherited"
                 $fa = [IO.File]::GetAttributes($folder)
