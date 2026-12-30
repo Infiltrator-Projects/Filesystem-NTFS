@@ -2,7 +2,8 @@
     // bounded chain of complete records, including a circular wrap.
     // Check all updates and ownership before issuing any write.
     struct ReplayPlan {
-        Buffer source,images;
+        Buffer source,images,proof;
+        u32 restore_at=0,slot=0;
         u32 count=0,next_page=0,resume=0;
         u64 first=0;
         bool banked=false;
@@ -22,6 +23,49 @@
     static void finish_restart(u8*r,u64 first){
         w64(r,first+13);w16(r+14,2);w32(r+32,112);
         w64(r+64,first);w64(r+72,first+13);
+    }
+    // A 2.0 group can lose the last primary during a write. Only use a
+    // unique pair in corresponding slots from the two banks, anchored by
+    // the preceding primary and both active restart pages. A lone copy,
+    // a newer LSN or conflicting intact sectors cannot establish history.
+    int restore_log_tip(Attr log,const u8*raw,u8*decoded,u32 at,u64 current){
+        auto&plan=log_plan;
+        const bool blank=!r32(raw)||r32(raw)==UINT32_MAX;
+        if(blank){
+            for(u32 j=4;j<4096;j+=4)if(r32(raw+j)!=r32(raw))return corrupt;
+        }else if(!same(raw,"RCRD",4)||r16(raw+4)!=40||r16(raw+6)!=9||
+                 r64(raw+8)!=current||r64(raw+32)!=current||r32(raw+60))return corrupt;
+        Buffer scratch;TRY(scratch.alloc(h,4096,false));
+        TRY(plan.proof.alloc(h,3*4096,false));
+        u32 slots[2]={0,0};
+        for(u32 i=0;i<32;i++){
+            if(cancelled(h))return busy;
+            auto q=scratch.p;
+            TRY(transfer(log,(2+i)*4096,q,4096));
+            if(!same(q,"RCRD",4)||r64(q+8)!=current)continue;
+            if(slots[i/16]||r16(q+4)!=40||r64(q+32)!=current||r32(q+60)!=at)return corrupt;
+            slots[i/16]=1+i%16;
+            memcpy(plan.proof.p+(i/16)*4096,q,4096);
+            TRY(restore(q,4096,"RCRD"));
+            if(i<16)memcpy(decoded,q,4096);
+            else if(!slots[0]||!same(decoded,q,40)||!same(decoded+58,q+58,4096-58))return corrupt;
+        }
+        if(!slots[0]||slots[0]!=slots[1])return corrupt;
+        w32(decoded+60,0);
+        if(!blank){
+            if(!same(raw,decoded,40)||!same(raw+58,decoded+58,6))return corrupt;
+            // Check each sector which carries the original update sequence.
+            for(u32 j=0;j<8;j++){
+                const u32 tail=(j+1)*512-2,start=j?j*512:64;
+                if(r16(raw+tail)!=r16(raw+40))continue;
+                if(!same(raw+start,decoded+start,tail-start)||
+                    r16(raw+42+2*j)!=r16(decoded+tail))return corrupt;
+            }
+            w16(decoded+40,r16(raw+40));
+        }
+        auto image=plan.proof.p+8192;memcpy(image,decoded,4096);protect(image);
+        plan.restore_at=at;plan.slot=slots[0];
+        return ok;
     }
     int prepare_log(Attr log,const u8*restart,bool banked){
         auto&plan=log_plan;
@@ -80,7 +124,10 @@
             auto raw=plan.source.p+8192+j*4096;
             TRY(transfer(log,pages[j].physical,raw,4096));
             auto q=p+4096*j;memcpy(q,raw,4096);
-            TRY(restore(q,4096,"RCRD"));
+            if(restore(q,4096,"RCRD")){
+                if(!banked||!j||j+1!=total||!same(restart,restart+4096,224))return corrupt;
+                TRY(restore_log_tip(log,raw,q,pages[j].physical,current));
+            }
             u32 end=r16(q+24),span=r16(q+20),part=r16(q+22);
             if(!positions){group=span;positions=1;}
             if(!group||group!=span||positions!=part||span>total-j+part-1)return corrupt;
@@ -165,6 +212,7 @@
         }
         if((plan.resume!=0&&plan.resume!=1&&plan.resume!=3&&plan.resume!=7)||
            (split_restart&&plan.resume!=7))return corrupt;
+        if(plan.restore_at&&plan.resume)return corrupt;
         if(split_restart)plan.resume|=8;
         // Slots are offsets into the native transaction table. A slot
         // can be reused after ForgetTransaction. Keep the old history
@@ -439,19 +487,22 @@
             finish_restart(head+48,plan.first);protect(head);
         }
         if(cancelled(h))return busy;
-        failed=true;
-        if(!plan.resume){
-            for(u32 j=0;j<plan.count;j++){
-                auto item=plan.images.p+(g.R+4)*j;TRY(save(r32(item),item+4));
-            }
-        }
-        TRY(flush());
         auto write_page=[&](u32 at,u8*page){
             Buffer verify;TRY(verify.alloc(h,4096,false));
             TRY(transfer(log,at,page,4096,true));TRY(flush());
             TRY(transfer(log,at,verify.p,4096));
             return same(verify.p,page,4096)?ok:io;
         };
+        failed=true;
+        // Restore and verify the primary before touching either the FILEs
+        // or the only copies of the final record in the tail banks.
+        if(plan.restore_at)TRY(write_page(plan.restore_at,plan.proof.p+8192));
+        if(!plan.resume){
+            for(u32 j=0;j<plan.count;j++){
+                auto item=plan.images.p+(g.R+4)*j;TRY(save(r32(item),item+4));
+            }
+        }
+        TRY(flush());
         protect(p);
         if(!(plan.resume&1))TRY(write_page(plan.next_page,p));
         TRY(restore(p,4096,"RCRD"));plan.make_tail(p,plan.next_page);protect(p);
@@ -461,5 +512,6 @@
         TRY(write_page(0,heads.p));
         TRY(checkpoint_log(log));TRY(check());
         number=plan.count;dirty=failed=log_active=false;plan.images.reset();plan.source.reset();
+        plan.proof.reset();plan.restore_at=plan.slot=0;
         return ok;
     }

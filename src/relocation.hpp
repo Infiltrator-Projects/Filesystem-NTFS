@@ -242,6 +242,10 @@
         if(log_active){
             if(log_plan.resume!=fresh.log_plan.resume||log_plan.source.size!=fresh.log_plan.source.size||
                !same(log_plan.source.p,fresh.log_plan.source.p,log_plan.source.size))return corrupt;
+            const auto&other=fresh.log_plan;
+            if(log_plan.restore_at!=other.restore_at||log_plan.slot!=other.slot||
+               log_plan.proof.size!=other.proof.size||
+               (log_plan.proof.size&&!same(log_plan.proof.p,other.proof.p,other.proof.size)))return corrupt;
             return replay_log(number);
         }
         if(!fresh.surplus)return corrupt;

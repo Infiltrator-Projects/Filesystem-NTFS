@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "filesystem_partition_v2.h"
-#include <new>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -198,6 +197,9 @@ struct Page {
     }
 };
 struct Session : Media {
+    // Construct directly in the memory supplied by the host. No global
+    // allocator, hosted placement-new header or C++ runtime is needed.
+    static void* operator new(size_t,void* storage) noexcept{return storage;}
     using Media::Media;
     Info info{sizeof(Info)};
     char label[768]{};

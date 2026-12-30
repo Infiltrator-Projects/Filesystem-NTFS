@@ -141,6 +141,7 @@
         return reparse_key(t,reference(b.r),tag,false);
     }
     int attach_link(const Node&n,const u8*data,u32 bytes){
+        if(logical_attr(n.id,ea_info)||logical_attr(n.id,ea_data))return unsupported;
         if(n.id<27||n.attrs&0x4401||listed(n.id)||r16(rec(n.id)+18)!=1)return denied;
         const bool directory=n.type==dir;
         if(!directory&&(n.type!=file||n.size))return invalid;

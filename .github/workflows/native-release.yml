@@ -143,8 +143,8 @@ jobs:
           make PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
           for kind in provider native; do
-            build/exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img" reparse
-            build/exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img" reparse
+            build/exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img" reparse-ea
+            build/exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img" reparse-ea
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -261,7 +261,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. The offline writer requires a clean supported NTFS 3.1 layout with a blank journal or validated clean LFS 1.1 checkpoint. Explicit offline recovery covers selected LFS 1.1 transactions. Other journal versions and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. NTFS 3.1 file and directory DOS aliases, binary extended attributes and selected LFS 1.1 and 2.0 recovery. Controlled tests include restoring a torn final page from matching 2.0 tail banks. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

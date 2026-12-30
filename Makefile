@@ -7,7 +7,10 @@ B ?= $(if $(filter aggressive,$(PROFILE)),build/native,build)
 PROFILE ?= portable
 INCLUDES := -Iinclude -Imodule
 WARN := -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers
-FLAGS := -std=c++20 $(WARN) $(INCLUDES) -ffreestanding -fcf-protection=none -mno-red-zone -fPIC -fno-stack-protector -fno-tree-loop-distribute-patterns -fno-builtin -fvisibility=hidden -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fno-unwind-tables
+# Production uses repository headers and the compiler's freestanding
+# headers only. Hosted tools and test oracles keep their own include paths.
+BUILTINS := $(shell $(CXX) -print-file-name=include)
+FLAGS := -nostdinc -isystem "$(BUILTINS)" -std=c++20 $(WARN) $(INCLUDES) -ffreestanding -fcf-protection=none -mno-red-zone -fPIC -fno-stack-protector -fno-tree-loop-distribute-patterns -fno-builtin -fvisibility=hidden -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fno-unwind-tables
 LINK := -shared -nostdlib -Wl,--version-script=module/v2-only.map,-z,defs,-z,now,-z,relro,-z,noexecstack,--gc-sections
 ifeq ($(PROFILE),portable)
 OPT := -O2 -march=x86-64 -mtune=generic
@@ -31,7 +34,7 @@ clean:
 	rm -rf build
 
 .PHONY: benchmark exchange packages run
-$(B)/test_contract: tests/test_contract.cpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp $(SO)
+$(B)/test_contract: tests/test_contract.cpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/benchmark: tests/benchmark.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"

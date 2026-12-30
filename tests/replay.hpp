@@ -152,7 +152,7 @@ static void active_log(Driver&d,Disk&disk){
     // Two transactions change the same bytes. Issue the second page
     // both adjacent to the first and across the circular log boundary.
     // Observe the original FILE, its intermediate and its final image.
-    for(bool banked:{true,false})for(u32 trial=0;trial<(banked?21u:17u);trial++){
+    for(bool banked:{true,false})for(u32 trial=0;trial<(banked?30u:17u);trial++){
         std::memcpy(disk.image.data(),prior.data(),prior.size());
         const auto size=get(head+72);
         const bool split=trial>=9,wrap=trial>=4&&trial!=13,undo=trial==3||trial==5||trial==14;
@@ -244,6 +244,24 @@ static void active_log(Driver&d,Disk&disk){
                 if(k==33&&trial==20)copy[510]^=1;
             }
         }
+        if(trial>=21){
+            // Only slots 17 and 33 form the matching final pair. Trial 12
+            // still rejects a third, unpaired active copy of the same tip.
+            for(u32 k:{2u,18u})std::memset(locate(k*4096),0xff,4096);
+            auto left=locate(17*4096),right=locate(33*4096);
+            std::memcpy(left,right,4096);
+            if(trial==21)std::memset(b,0xff,4096);
+            else if(trial==22)std::memset(b,0,4096);
+            else {b[510]^=1;b[400]^=1;}
+            if(trial==24)std::memset(left,0xff,4096);
+            if(trial==25)right[73]^=1;
+            if(trial==26)b[520]^=1; // Conflict in an intact sector.
+            if(trial==27)right[1022]^=1;
+            if(trial==28){
+                std::memcpy(locate(16*4096),left,4096);
+                std::memset(left,0xff,4096);
+            }
+        }
         if(trial==4)a[510]^=1;
         if(trial==12)b[510]^=1;
         if(undo||trial==6||trial==7||trial==15){
@@ -257,7 +275,7 @@ static void active_log(Driver&d,Disk&disk){
             fix(copy,true);
         }
         auto writes=disk.io.writes;
-        if(trial<3||trial==4||(split&&trial<=12)||trial>=17){
+        if(trial<3||trial==4||(split&&trial<=12)||(trial>=17&&trial<=20)||(trial>=24&&trial<=28)){
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
             continue;
         }
@@ -268,10 +286,21 @@ static void active_log(Driver&d,Disk&disk){
             REQUIRE(d.v->repair(v,0,&repaired)!=0&&writes==disk.io.writes);
             b[192+48+40]^=1;OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
         }
-        if(banked&&trial==16){
+        if(trial==29){
+            // Relocating both surviving copies after mount invalidates
+            // the proof even if the reconstructed payload is unchanged.
+            for(u32 j:{17u,33u}){
+                std::memcpy(locate((j-1)*4096),locate(j*4096),4096);
+                std::memset(locate(j*4096),0xff,4096);
+            }
+            REQUIRE(d.v->repair(v,0,&repaired)!=0&&disk.io.writes==writes);
+            OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        }
+        if(banked&&(trial==16||trial==23)){
             const auto pending=disk.image;
             OK(c->unmount(v));
-            for(u32 barrier=1;barrier<=6;barrier++){
+            const u32 barriers=trial==23?7:6;
+            for(u32 barrier=1;barrier<=barriers;barrier++){
                 std::memcpy(disk.image.data(),pending.data(),pending.size());
                 OK(c->mount(&rw,&v,&info));
                 disk.fail_flush=disk.io.flushes+barrier;
@@ -279,7 +308,7 @@ static void active_log(Driver&d,Disk&disk){
                 REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_flush=0;
                 auto count=disk.io.writes;
                 OK(c->mount(&rw,&v,&info));REQUIRE(disk.io.writes==count);
-                OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==(barrier==6?0u:1u));
+                OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==(barrier==barriers?0u:1u));
                 OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
                 char data[8];OK(c->read(v,name,0,data,8));REQUIRE(!std::memcmp(data,"verified",8));
                 OK(c->unmount(v));REQUIRE(!disk.allocated);
@@ -299,6 +328,7 @@ static void active_log(Driver&d,Disk&disk){
         char actual[8];OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"external":"verified",8));
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    std::puts("LFS 2.0 mirrored tail reconstruction, disagreement and seven cold restart barriers PASS");
     std::puts("LFS 1.1 and controlled 2.0 split records, circular wrap, overlapping transactions, partial commit and changed media PASS");
     // Two table slots are active at once. A missing commit in one
     // slot must not roll back a different slot's completed update.

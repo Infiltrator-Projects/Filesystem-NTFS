@@ -93,7 +93,7 @@ struct Volume : Session {
             // Several FILE_NAME aliases are legal. System attributes and the
             // unnamed data stream may only appear once in this record.
             if(a.named("")&&(a.type()==standard||a.type()==stream||a.type()==volinfo||
-                a.type()==volname||a.type()==bits||a.type()==reparse)){
+                a.type()==volname||a.type()==bits||a.type()==reparse||a.type()==ea_info||a.type()==ea_data)){
                 u32 mask=1u<<(a.type()/16);
                 if(seen&mask)return corrupt;
                 seen|=mask;
@@ -417,6 +417,7 @@ struct Volume : Session {
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"
+#include "native_metadata.hpp"
 #include "security.hpp"
 #include "efs.hpp"
 #include "log_replay.hpp"

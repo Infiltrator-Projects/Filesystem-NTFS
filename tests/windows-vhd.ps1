@@ -5,6 +5,43 @@ param([switch]$VerifyReturn)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module Storage -ErrorAction Stop
+# The test uses Windows' EA syscalls so a named DATA stream cannot pass
+# in place of an actual NTFS extended attribute.
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class NativeEA {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IOStatus { public IntPtr Status; public UIntPtr Information; }
+    [DllImport("ntdll.dll")]
+    private static extern int NtSetEaFile(SafeFileHandle file, out IOStatus status,
+                                          byte[] data, uint length);
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryEaFile(SafeFileHandle file, out IOStatus status,
+        [Out] byte[] data, uint length, byte single, IntPtr names,
+        uint nameBytes, IntPtr index, byte restart);
+    public static void Exchange(string file, bool create) {
+        using (var s = File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.Read)) {
+            IOStatus status;
+            byte[] entry = {0,0,0,0,0,7,4,0,80,82,79,74,69,67,84,0,87,73,78,83};
+            if (create) {
+                int set = NtSetEaFile(s.SafeFileHandle,out status,entry,20);
+                if (set != 0) throw new IOException("NtSetEaFile " + set.ToString("X"));
+            } else {
+                entry[16]=33;entry[17]=0;entry[18]=128;entry[19]=255;
+            }
+            var result = new byte[4096];
+            int rc = NtQueryEaFile(s.SafeFileHandle,out status,result,4096,1,IntPtr.Zero,0,IntPtr.Zero,1);
+            if (rc != 0 || status.Information.ToUInt64()!=20)
+                throw new IOException("NtQueryEaFile " + rc.ToString("X"));
+            for(int i=4;i<20;i++) if(result[i]!=entry[i])
+                throw new IOException("Invalid PROJECT attribute at offset "+i+" on "+file);
+        }
+    }
+}
+'@
 $work = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
 New-Item -Path $work -ItemType Directory | Out-Null
 $bytes = 128MB
@@ -112,6 +149,17 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($grown) -cne 'grown') { throw 'Expanded MFT write failed' }
             Write-Output 'Windows read and wrote the original and newly allocated MFT segments'
         } elseif ($VerifyReturn) {
+            if ([IO.File]::ReadAllText("$drive\QUARTE~1.TXT") -cne 'April' -or
+                [IO.File]::ReadAllText("$drive\DRAFTS~1\test") -cne 'ok' -or
+                [IO.File]::Exists("$drive\REVIEW~1.TXT")) { throw 'DOS namespace mismatch' }
+            [IO.File]::AppendAllText("$drive\QUARTE~1.TXT",' report')
+            if ([IO.File]::ReadAllText("$drive\Quarterly report.txt") -cne 'April report') {
+                throw 'Short name write did not reach the long name'
+            }
+            Write-Output "Windows verified provider-created file and directory aliases on $kind"
+            [NativeEA]::Exchange("$drive\Quarterly report.txt",$false)
+            [NativeEA]::Exchange("$drive\ea-windows",$false)
+            Write-Output "Windows verified both origins of PROJECT extended attributes on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"
@@ -286,6 +334,8 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText($aliasPath) -cne 'source') { throw 'Missing link' }
             [IO.File]::WriteAllText($aliasPath,'native')
             if ([IO.File]::ReadAllText($source) -cne 'native') { throw 'Windows link write failed' }
+            [IO.File]::WriteAllText("$drive\ea-windows",'EA')
+            [NativeEA]::Exchange("$drive\ea-windows",$true)
             $series = "$drive\series"
             [IO.File]::WriteAllText($series,'main')
             for ($j = 0; $j -lt 32; ++$j) {

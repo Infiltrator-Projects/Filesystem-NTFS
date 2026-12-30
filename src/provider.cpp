@@ -324,6 +324,8 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,"system.ntfs_dos_name"))return v.read_alias(path,n.id,out,cap,size);
+    if(equal(key,"system.ntfs_ea"))return v.read_eas(n.id,out,cap,size);
     if(equal(key,"system.ntfs_efsinfo")){
         auto a=v.logical_attr(n.id,Volume::utility,"$EFS");if(!a)return missing;
         if(a.size()>Volume::efs_max)return unsupported;
@@ -337,12 +339,17 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     return v.transfer(a,0,out,*size);
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
-    if(!key||!data)return invalid;
-    if(flags||!equal(key,"system.ntfs_reparse_data"))return unsupported;
+    if(!key||(!data&&bytes))return invalid;
+    const bool dos=equal(key,"system.ntfs_dos_name"),ea=equal(key,"system.ntfs_ea");
+    if(flags||(!dos&&!ea&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
+    if(!dos&&!ea&&!data)return invalid;
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
-    Node n;TRY(v.find(path,n));return v.attach_link(n,(const u8*)data,bytes);
+    Node n;TRY(v.find(path,n));
+    if(dos)return v.write_alias(path,n.id,(const u8*)data,bytes);
+    if(ea)return v.write_eas(n.id,(const u8*)data,bytes);
+    return v.attach_link(n,(const u8*)data,bytes);
 }
 static int get_acl(void*handle,const char*path,void*out,u32 cap,u32*size){
     if(!size||(!out&&cap))return invalid;

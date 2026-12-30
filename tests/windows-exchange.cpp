@@ -6,6 +6,7 @@
 #include "security.hpp"
 #include "deep.hpp"
 #include "replay.hpp"
+#include "native_metadata.hpp"
 // Build a controlled FILE_NAME namespace pair inside a dedicated
 // directory on the returned Windows volume. Start from ordinary hard
 // links and change the name types in both FILE and resident $I30.
@@ -171,7 +172,7 @@ int main(int argc,char**argv){
         OK(c->write(v,path,0,"updated!",8));
         OK(a->write(v,path,"test",0,"again",5,&count));REQUIRE(count==5);
         if(argc==6){
-            const bool reparse=!std::strcmp(argv[5],"reparse");
+            const bool reparse=!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea");
             const bool listed=reparse||!std::strcmp(argv[5],"lists");
             if(reparse){
                 access_control(driver,v,true);
@@ -257,9 +258,10 @@ int main(int argc,char**argv){
             REQUIRE(envelope==after);OK(c->unmount(v));
             std::puts("Windows EFS envelope preserved and access without credentials denied PASS");
         }
-        if(argc==6&&!std::strcmp(argv[5],"reparse")){
+        if(argc==6&&(!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea"))){
             paired_names(driver,disk);
             active_log(driver,disk);
+            native_metadata(driver,disk,true,!std::strcmp(argv[5],"reparse-ea"));
         }
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
