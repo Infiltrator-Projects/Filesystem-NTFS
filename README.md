@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.79
+## C++20 Common V2 provider 1.0.80
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -133,6 +133,14 @@ A failed update sequence is eligible only when the first 510 protected bytes mat
 
 Mount issues no writes. Ordinary operations remain blocked until repair repeats the proof from disk and compares both images with the original evidence. Repair writes only changed logical sectors on the damaged side, flushes, reads them back and checks the full allocation map. The surviving copy, native sequence numbers and log remain intact. Tests interrupt two writes and a flush in each direction and require the recovered partition to equal the original. They cover all four sector sizes on each format. Both mixed-layout Windows partitions also undergo these tests before their final edits and CHKDSK.
 
+### Checking free clusters
+
+The optional NTFS flag `2` on VOLUME scrub checks unallocated clusters. It reports the number of clusters with reproducible read errors and returns an I/O error if any were found. An unconfirmed I/O error stops the scan. The existing zero-flag scrub still reads the entire partition, including clusters previously recorded as bad.
+
+On explicit VOLUME repair with flag `2`, the offline writer requires a clean exclusive mount and closed handles. It repeats failed bulk reads at sector granularity and requires the same affected clusters on two separate free-space scans. Before writing, it reopens the volume, checks allocation ownership and compares the live system metadata and bitmap. It reserves only free clusters in `$Bitmap` and maps them at their own virtual positions in `$BadClus:$Bad`. A successful recheck returns the number added. Existing reservations remain intact. There is no automatic clearing, live file relocation or reconstruction of unreadable user data.
+
+The tests simulate read errors in memory, check that a transient failure causes no change and compare the full image after each injected write and flush error. Recovery from power loss during a metadata switch remains unqualified. See the [NTFS format description of $BadClus](https://flatcap.github.io/linux-ntfs/ntfs/files/badclus.html).
+
 ### Native journal replay
 
 For short or mixed FILE headers on NTFS 3.x the supported replay case is LFS 1.1 after a recognised empty checkpoint. Only equal-size resident updates to supported DATA and time ranges on ordinary, unlisted files from slot 27 are accepted. The physical slot identifies a short FILE. The writer regenerates the sector fixups on output. The exchange harness injects controlled redo and undo records into the checkpoint returned by Windows and tests six interruption points before Windows checks the new data. A pending LFS 2.0 log on these layouts, changes to record size or allocation, earlier slots and NTFS 1.2 active logs still require native recovery.
@@ -189,7 +197,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.79-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.80-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

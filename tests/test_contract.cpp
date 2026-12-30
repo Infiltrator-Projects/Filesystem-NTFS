@@ -3,6 +3,7 @@
 #include "encoding.hpp"
 #include <algorithm>
 #include "maintenance.hpp"
+#include "bad-clusters.hpp"
 #include "native_metadata.hpp"
 #include "historical.hpp"
 #include "continuations.hpp"
@@ -352,6 +353,10 @@ int main(int argc,char**argv){
     large_units(driver);
     auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);
     REQUIRE(meta_group&&meta_group->capabilities==(IFS_FS_META_ALL&~(IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE)));
+    for(u32 sector:{512u,4096u})for(u32 variant:{1u,12u,30u}){
+        DefectDisk disk(sector,8ull<<20);auto h=disk.fixture();
+        OK(driver.v->format(&h,variant,"Fault",0));exercise_defects(driver,disk,variant);
+    }
     maintenance(driver,512,1);maintenance(driver,4096,1);
     if(!std::strcmp(argv[2],"ufs1"))maintenance(driver,512,2);
     auto api=driver.api;

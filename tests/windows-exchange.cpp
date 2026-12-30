@@ -9,6 +9,7 @@
 #include "native_metadata.hpp"
 #include "mirror.hpp"
 #include "boot-recovery.hpp"
+#include "bad-clusters.hpp"
 // Build a controlled FILE_NAME namespace pair inside a dedicated
 // directory on the returned Windows volume. Start from ordinary hard
 // links and change the name types in both FILE and resident $I30.
@@ -187,7 +188,7 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
 }
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5||argc==6);
-    Driver driver(argv[1],"ntfs");Disk disk(512,128ull<<20);
+    Driver driver(argv[1],"ntfs");DefectDisk disk(512,128ull<<20);
     auto c=driver.c;
     auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_STREAMS);
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
@@ -212,6 +213,9 @@ int main(int argc,char**argv){
         OK(driver.v->query(v,&info));REQUIRE(info.total_bytes==h.volume_bytes-disk.sector);
         std::printf("NTFS %u populated partition resized 96 to 88 to 128 MB for Windows\n",variant);
         OK(c->unmount(v));
+        // Present Windows with the actual updated sparse runs and allocation
+        // map. Only the in-memory qualification host synthesises read errors.
+        if(variant==1)exercise_defects(driver,disk,variant,false);
         auto f=std::fopen(argv[3],"wbx");REQUIRE(f);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
     }else{

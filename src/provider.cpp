@@ -223,11 +223,16 @@ static int recover(void*handle,u32 flags,u64*repaired){
 // audit. A clean repair request checks the current disk without writing.
 static int repair(void*handle,u32 flags,u64*repairs){
     if(!repairs)return invalid;
-    *repairs=0;if(flags)return unsupported;
+    *repairs=0;if(flags&&flags!=2)return unsupported;
     LEASE;
     if(readonly(v.h))return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
+    if(flags==2){
+        if(v.dirty||slot->first)return busy;
+        Volume edit(v.h);TRY(edit.open());TRY(edit.available());
+        return edit.pin_defects(v,*repairs);
+    }
     if(!v.dirty)return v.repair_secondary(*repairs);
     TRY(v.recover(*repairs,true));
     return v.check();
@@ -236,11 +241,16 @@ static int repair(void*handle,u32 flags,u64*repairs){
 // Neither format supplies a general content checksum for ordinary files.
 static int scrub(void*handle,u32 flags,u64*errors){
     if(!errors)return invalid;
-    *errors=0;if(flags)return unsupported;
+    *errors=0;if(flags&&flags!=2)return unsupported;
     ACTIVE;
     if(v.plan_id||cancelled(v.h))return busy;
     int rc=v.check();
     if(rc){if(rc==corrupt||rc==io)*errors=1;return rc;}
+    if(flags==2){
+        Volume view(v.h);TRY(view.open());TRY(view.available());TRY(view.verify_free_view(v));
+        Buffer found;u64 count=0;TRY(view.scan_free(found,count));
+        *errors=count;return count?io:ok;
+    }
     Buffer data;TRY(data.alloc(v.h,256*1024,false));
     for(u64 pos=0;pos<v.h.volume_bytes;){
         if(cancelled(v.h))return busy;

@@ -525,6 +525,7 @@ struct Volume : Session {
 #include "format.hpp"
 #include "writer.hpp"
 #include "resize.hpp"
+#include "defects.hpp"
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"
