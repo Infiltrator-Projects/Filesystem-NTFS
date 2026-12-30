@@ -162,6 +162,8 @@ jobs:
           for unit in 131072 2097152; do
             build/large build/NTFS.so returned "$unit" "media/large-$unit-return.img"
             build/large build/native/NTFS.so returned "$unit" "media/large-$unit-return.img"
+            build/large build/NTFS.so returned "$unit" "media/reference-$unit-return.img"
+            build/large build/native/NTFS.so returned "$unit" "media/reference-$unit-return.img"
           done
           for kind in early-30 early-12; do
             build/exchange build/NTFS.so migrated "media/$kind-return.img" "media/$kind-edited.img"

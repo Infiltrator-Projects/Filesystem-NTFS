@@ -62,7 +62,7 @@ $bytes = 128MB
 $failed = $false
 $kinds = @('native','provider','early-30','early-12')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('large-131072','large-2097152','mft-512','mft-full-512','mft-external-512','efs') }
+if (!$VerifyReturn) { $kinds += @('reference-131072','reference-2097152','large-131072','large-2097152','mft-512','mft-full-512','mft-external-512','efs') }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
@@ -84,7 +84,7 @@ foreach ($kind in $kinds) {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($VerifyReturn -or $kind -ne 'native') {
+        if ($VerifyReturn -or ($kind -ne 'native' -and $kind -notlike 'reference-*')) {
             $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
             if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
@@ -107,6 +107,10 @@ foreach ($kind in $kinds) {
             throw 'Unexpected VHD layout'
         }
         $part = $part[0]
+        if ($kind -like 'reference-*') {
+            $allocation = [int]$kind.Substring(10)
+            Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize $allocation -NewFileSystemLabel REFERENCE -Force -Confirm:$false | Out-Null
+        }
         if (!$VerifyReturn -and $kind -eq 'native') {
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
         }
@@ -125,10 +129,19 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($kind -like 'large-*') {
-            $unit = [int]$kind.Substring(6)
+        if ($kind -like 'large-*' -or $kind -like 'reference-*') {
+            $unit = [int]($kind.Split('-')[1])
+            fsutil.exe fsinfo ntfsinfo $drive
             $actualUnit = (Get-Volume -DriveLetter $letter).AllocationUnitSize
-            if ($actualUnit -ne $unit) { throw "Windows reported $actualUnit for $kind" }
+            if ($LASTEXITCODE -ne 0 -or $actualUnit -ne $unit) { throw "Windows reported $actualUnit for $kind" }
+            if ($kind -like 'reference-*') {
+                $sampleFile = [IO.File]::Open("$drive\wide",'CreateNew','Write','None')
+                try {
+                    $sampleFile.Position = $unit-2
+                    $sampleFile.Write($ascii.GetBytes('abcd'),0,4)
+                    $sampleFile.Flush($true)
+                } finally { $sampleFile.Dispose() }
+            }
             $streamFile = [IO.File]::Open("$drive\wide",'Open','ReadWrite','None')
             try {
                 $streamFile.Position = $unit-3
@@ -476,6 +489,11 @@ foreach ($kind in $kinds) {
             Write-Output "CHKDSK failed for $kind with code $LASTEXITCODE"
             $failed = $true
         } else { Write-Output "Windows checked $kind" }
+    } catch {
+        # Preserve each independent size result. Any failure still fails the job.
+        if ($kind -notmatch '^(large|reference)-') { throw }
+        Write-Output "Qualification failure for $kind - $_"
+        $failed = $true
     } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
     if ($VerifyReturn -or $kind -in 'mft-512','mft-full-512','mft-external-512','efs') { continue }
     $src = [IO.File]::OpenRead($image)
