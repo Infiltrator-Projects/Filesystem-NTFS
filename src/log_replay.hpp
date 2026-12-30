@@ -211,7 +211,20 @@
                 TRY(restore(q,4096,"RCRD"));
                 if(r16(q+4)!=40||r64(q+32)>r64(q+8)||r64(q+8)>current||
                    r32(q+60)<ring||r32(q+60)>=log.size()||r32(q+60)%4096)return corrupt;
-                if(r64(q+8)>=start&&r64(q+32)<start)return unsupported;
+                if(r64(q+8)>=start&&r64(q+32)<start){
+                    // A large record can occupy this entire middle
+                    // page without ending here. No completed LSN or
+                    // prefix is available to compare. Require the full
+                    // decoded continuation, including the group position,
+                    // to match its physical primary. Ignore only the USA
+                    // and the bank's separate destination address.
+                    u32 k=0;while(k<total&&r32(q+60)!=pages[k].physical)++k;
+                    if(!k||k+1>=total||r64(q+32)||(r32(q+16)&1))return corrupt;
+                    const auto original=p+4096*k;
+                    if(!same(q,original,40)||!same(q+58,original+58,2)||
+                       !same(q+64,original+64,4096-64))return corrupt;
+                    continue;
+                }
             }
             // A split frame may start on this page and finish on the
             // next. Its last-start LSN can exceed its last-complete LSN.

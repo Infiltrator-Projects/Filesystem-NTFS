@@ -144,7 +144,7 @@
     int change_security(u32 id,const u8*value,u32 bytes){
         inherited[0]={};inherited[1]={};
         if(!valid_descriptor(value,bytes))return invalid;
-        if(id<27&&id!=5)return denied;
+        if(id<first_user&&id!=5)return denied;
         TRY(prepare_writer());
         auto old=rec(id);Attr info=attr(old,standard);
         if(!info||info.remote()||info.size()<48)return corrupt;
@@ -158,7 +158,7 @@
         }else{
             if(listed(id)||!attr(old,security))return unsupported;
             TRY(t.add(*this,id));
-            Builder b(t.record(0),g.R,id,r16(old+16),r16(old+22),r16(old+18));
+            auto b=build_record(t.record(0),id,r16(old+16),r16(old+22),r16(old+18));
             TRY(visit(old,g.R,[&](Attr a){
                 if(a.type()!=security)return b.copy(a);
                 TRY(retire(a,t.retired.p));

@@ -44,7 +44,7 @@
         *got=size;return ok;
     }
     int stream_edit(const Node&n,const char*name,u64 off,const void*data,u32 count,bool remove){
-        if(n.id<27||n.attrs&0x401||r64(rec(n.id)+32))return denied;
+        if(n.id<first_user||n.attrs&0x401||r64(rec(n.id)+32))return denied;
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
@@ -65,7 +65,7 @@
         if(!remove&&old&&old.remote()&&!old.mapped()&&off+count<=old.size())
             return overwrite(n.id,old,change,when);
         EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,n.id));
-        Builder b(t.record(0),g.R,n.id,r16(p+16),r16(p+22),r16(p+18));
+        auto b=build_record(t.record(0),n.id,r16(p+16),r16(p+22),r16(p+18));
         bool done=false;
         auto insert_stream=[&](u32 remaining){
             done=true;
@@ -93,7 +93,7 @@
         TRY(prepare_writer());
         if(equal(name,label))return ok;
         auto p=rec(3);Buffer image;TRY(image.alloc(h,g.R));
-        Builder b(image.p,g.R,3,r16(p+16),r16(p+22),r16(p+18));
+        auto b=build_record(image.p,3,r16(p+16),r16(p+22),r16(p+18));
         bool added=false;
         TRY(visit(p,g.R,[&](Attr a){
             if(!added&&a.type()>=volname){
@@ -126,7 +126,8 @@
         return ok;
     }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id<27||(n.attrs&0x400))return denied;
+        if(n.id<first_user||(n.attrs&0x400))return denied;
+        if(nt4&&(m.mask&IFS_FS_METADATA_ATTRIBUTES)&&((m.attributes^n.attrs)&0x6600))return unsupported;
         const bool policy=m.mask==IFS_FS_METADATA_ATTRIBUTES&&(m.attributes^n.attrs)==encrypted;
         if(policy&&n.type==file)return edit_efs(n.id,{Edit::write,nullptr},true,m.attributes&encrypted);
         if(policy){
@@ -165,7 +166,7 @@
         if(!links||links>g.R/88||r64(p+32))return unsupported;
         TRY(prepare_writer());
         EditSet t;TRY(t.prepare(*this,links+1));TRY(t.add(*this,n.id));
-        Builder b(t.record(0),g.R,n.id,r16(p+16),r16(p+22),links);
+        auto b=build_record(t.record(0),n.id,r16(p+16),r16(p+22),links);
         Buffer envelope;
         if(policy){
             EfsCipher temporary;

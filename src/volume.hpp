@@ -15,6 +15,11 @@ struct Volume : Session {
     }
     struct Geometry {u32 sector=0,C=0,R=0;u64 clusters=0,mft=0,mirror=0,bytes=0;};
     Geometry g{};
+    bool short_files=false,nt4=false;
+    u32 first_user=27;
+    Builder build_record(u8*p,u32 slot,u16 sequence,u16 flags=1,u16 links=1)const{
+        return Builder(p,g.R,slot,sequence,flags,links,short_files);
+    }
     Buffer records,used,bitmap;
     mutable Buffer uppercase;
     u32 count=0,loaded=0;
@@ -84,11 +89,8 @@ struct Volume : Session {
         if(!a||!a.size()||a.size()>limit)return unsupported;
         TRY(buf.alloc(h,a.size(),false));return transfer(a,0,buf.p,a.size());
     }
-    int validate(u8*p)const{
-        // The pre-XP header ends with the next attribute instance
-        // number at byte 40. Never interpret a fixup table inside it.
-        if(r16(p+4)<42)return corrupt;
-        TRY(restore(p,g.R,"FILE"));
+    int validate(u8*p,u32 slot)const{
+        TRY(decode_file(p,g.R,slot));
         if(!(r16(p+22)&1))return corrupt;
         u32 seen=0;
         bool segmented=r64(p+32)!=0;
@@ -143,7 +145,7 @@ struct Volume : Session {
             auto r=first;
             if(target){
                 if(target<12||target>=count||target>=mapped/g.R)return corrupt;
-                r=scratch.p;memcpy(r,rec(target),g.R);TRY(validate(r));
+                r=scratch.p;memcpy(r,rec(target),g.R);TRY(validate(r,target));
                 if(r64(r+32)!=(u64(r16(first+16))<<48)||r16(r+22)!=1)return corrupt;
             }
             if(r16(r+16)!=r16(key+22))return corrupt;
@@ -182,7 +184,7 @@ struct Volume : Session {
     int open(){
         TRY(geometry(h,g));
         Buffer first;TRY(first.alloc(h,g.R,false));TRY(read(g.mft*g.C,first.p,g.R));
-        TRY(validate(first.p));
+        TRY(validate(first.p,0));
         if(r64(first.p+32))return corrupt;
         Attr table=attr(first.p,stream),in_use=attr(first.p,bits),list=attr(first.p,attrlist);
         if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R)return corrupt;
@@ -197,7 +199,7 @@ struct Volume : Session {
             TRY(transfer(table,0,records.p,u64(loaded)*g.R));
         }
         for(u32 i=0;i<loaded;++i){
-            if(active(i)){TRY(validate(rec(i)));}
+            if(active(i)){TRY(validate(rec(i),i));}
             else if(i<11)return corrupt;
         }
         if(!same(rec(0),first.p,g.R))return corrupt;
@@ -209,19 +211,32 @@ struct Volume : Session {
             TRY(decode(l.value(),l.size()/2,label,sizeof(label)));
         }
         const auto major=v.value()[8],minor=v.value()[9];
-        const bool nt4=major==1&&minor==2;
+        nt4=major==1&&minor==2;
         if(!nt4&&(major!=3||minor>1))return unsupported;
         // Record 11 became $Extend with NTFS 3.0. NT 4.0 uses
         // per-file descriptors and the old, shorter FILE headers.
         if(!nt4&&!active(11))return corrupt;
         if(nt4&&(r16(rec(0)+4)!=42||r16(rec(3)+4)!=42))return unsupported;
-        if(!readonly(h)&&(nt4||minor!=1))return unsupported;
+        short_files=nt4||minor==0;
+        // Earlier volumes have no $Extend children. Protect them on
+        // partially converted volumes that still have the new catalogue.
+        first_user=nt4&&!attr(rec(9),stream,"$SDS")?16:27;
+        if(!readonly(h)){
+            if(short_files&&g.R<1024)return unsupported;
+            for(u32 i=0;i<loaded;i++)if(active(i)){
+                if(r16(rec(i)+4)!=(short_files?42:48))return unsupported;
+                if(nt4){
+                    auto si=attr(rec(i),standard);
+                    if(si&&(si.remote()||si.size()!=48||(r32(si.value()+32)&0x4600)))return unsupported;
+                }
+            }
+        }
         const u16 flags=r16(v.value()+10);
         // Preserve bit 7 on volumes returned by Windows. The writer
         // requires two matching clean restart areas before changing them.
         if(flags&~0x81u)return unsupported;
         dirty=flags&1;
-        if(dirty&&readonly(h))return unsupported;
+        if(dirty&&(readonly(h)||short_files))return unsupported;
         const Attr allocation=attr(rec(6),stream);
         if(!allocation||!allocation.remote()||allocation.size()<ceildiv(g.clusters,8))return corrupt;
         TRY(load(allocation,bitmap,512*MiB));

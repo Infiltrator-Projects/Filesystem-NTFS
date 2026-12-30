@@ -60,7 +60,7 @@
     // File and index changes share the volume's single reservation map.
     int stage_catalogs(EditSet&t,u32 id,Catalog**tables,u32 nt,Buffer*descriptors=nullptr){
         auto old=rec(id);TRY(t.add(*this,id));
-        Builder b(t.record(t.n-1),g.R,id,r16(old+16),r16(old+22),r16(old+18));
+        auto b=build_record(t.record(t.n-1),id,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
             if(descriptors&&a.type()==stream&&a.named("$SDS")){
                 TRY(retire(a,t.retired.p));return stage_bytes(t,b,stream,"$SDS",descriptors->p,descriptors->size);
@@ -141,6 +141,7 @@
         return reparse_key(t,reference(b.r),tag,false);
     }
     int attach_link(const Node&n,const u8*data,u32 bytes){
+        if(nt4)return unsupported;
         if(logical_attr(n.id,ea_info)||logical_attr(n.id,ea_data))return unsupported;
         if(n.id<27||n.attrs&0x4401||listed(n.id)||r16(rec(n.id)+18)!=1)return denied;
         const bool directory=n.type==dir;
@@ -153,7 +154,7 @@
         TRY(prepare_writer());
         EditSet t;TRY(t.prepare(*this,3));TRY(t.add(*this,n.id));
         auto old=rec(n.id);
-        Builder b(t.record(0),g.R,n.id,r16(old+16),r16(old+22),1);
+        auto b=build_record(t.record(0),n.id,r16(old+16),r16(old+22),1);
         TRY(visit(old,g.R,[&](Attr a){
             if(a.type()==reparse)return exists;
             return a.type()<reparse?b.copy(a):ok;

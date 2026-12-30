@@ -26,7 +26,7 @@
             bytes+=list_slot(a);packed+=r32(a.p+4);split|=low(a)!=0;
         }
         TRY(t.add(*this,id));
-        Builder b(t.record(t.n-1),g.R,id,r16(old+16),r16(old+22),links);
+        auto b=build_record(t.record(t.n-1),id,r16(old+16),r16(old+22),links);
         const bool external=split||packed+r32(b.r+24)>g.R;
         Buffer data;u64 at=0;
         if(external){
@@ -34,7 +34,7 @@
             at=take(t.map.p,data.size/g.C);if(!at)return full;
         }
         TRY(retire(attr(old,attrlist),t.retired.p));
-        u32 reuse=27,free=27,cursor=0;
+        u32 reuse=first_user,free=first_user,cursor=0;
         auto next_extent=[&](){
             while(reuse<count&&(!active(reuse)||r64(rec(reuse)+32)!=ref))++reuse;
             u32 slot;
@@ -45,7 +45,7 @@
                 slot=free++;TRY(load_through(slot+1));mark(t.mft_bits.p,slot,true);
             }
             TRY(t.add(*this,slot));const u16 seq=r16(rec(slot)+16);
-            b=Builder(t.record(t.n-1),g.R,slot,seq?seq:1,1,0);
+            b=build_record(t.record(t.n-1),slot,seq?seq:1,1,0);
             w64(b.r+32,ref);return ok;
         };
         for(u32 j=0;j<n;j++){
@@ -66,7 +66,7 @@
         }
         for(;reuse<count;reuse++)if(active(reuse)&&r64(rec(reuse)+32)==ref){
             TRY(t.add(*this,reuse));const u16 seq=r16(rec(reuse)+16);
-            Builder empty(t.record(t.n-1),g.R,reuse,seq==65535?1:seq+1,0,0);
+            build_record(t.record(t.n-1),reuse,seq==65535?1:seq+1,0,0);
             mark(t.mft_bits.p,reuse,false);
         }
         if(external){
@@ -78,13 +78,13 @@
     // Replace only the directory's $I30 triplet. Preserve every
     // alternate data stream, EA and utility attribute in list order.
     int parent_list(EditSet&t,u32 id,Keys&keys){
-        if(id<27||t.has(id))return unsupported;
+        if(id<first_user||t.has(id))return unsupported;
         u32 count=0;
         TRY(physical_visit(id,[&](Attr){++count;return ok;}));
         TRY(t.reserve_parent(*this,count+5));
         Buffer index_record,pages,ordered;
         TRY(index_record.alloc(h,g.R));TRY(ordered.alloc(h,u64(count+3)*sizeof(Attr)));
-        Builder b(index_record.p,g.R,0,1);
+        auto b=build_record(index_record.p,0,1);
         u32 blocks=0;
         TRY(index(b,keys,pages,blocks,keys.used>3));
         // The directory index carries the native inheritance flags.
@@ -130,7 +130,7 @@
             EditSet t;TRY(t.prepare(*this,2*count_items+links+4));
             Buffer value,order;TRY(value.alloc(h,g.R));
             TRY(order.alloc(h,(count_items+1)*sizeof(Attr)));
-            Builder tmp(value.p,g.R,0,1);
+            auto tmp=build_record(value.p,0,1);
             Attr fresh{};
             const u64 size=ch.op==Edit::shrink?ch.offset:max(previous?previous.size():0,ch.offset+ch.count);
             if(remove)TRY(retire(previous,t.retired.p));
@@ -183,14 +183,14 @@
             TRY(logical_visit(id,[&](Attr a){return retire(a,t.retired.p);}));
             TRY(retire(attr(rec(id),attrlist),t.retired.p));
             TRY(parent_edit(t,parent,id,nullptr));
-            for(u32 j=27;j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
+            for(u32 j=first_user;j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
                 TRY(t.add(*this,j));const u16 seq=r16(rec(j)+16);
-                Builder empty(t.record(t.n-1),g.R,j,seq==65535?1:seq+1,0,0);
+                build_record(t.record(t.n-1),j,seq==65535?1:seq+1,0,0);
                 mark(t.mft_bits.p,j,false);
             }
         }else{
             Buffer storage,entry;TRY(storage.alloc(h,(members+1)*sizeof(Attr)));TRY(entry.alloc(h,g.R));
-            Builder tmp(entry.p,g.R,0,1);
+            auto tmp=build_record(entry.p,0,1);
             u32 n=0;auto order=(Attr*)storage.p;
             const auto when=stamp(h);
             TRY(physical_visit(id,[&](Attr a){

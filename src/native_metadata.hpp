@@ -42,7 +42,7 @@
         return ok;
     }
     int mutable_metadata(u32 id){
-        if(id<27||!active(id)||!r16(rec(id)+18)||r64(rec(id)+32))return unsupported;
+        if(id<first_user||!active(id)||!r16(rec(id)+18)||r64(rec(id)+32))return unsupported;
         auto si=attr(rec(id),standard);
         if(!si||si.remote()||si.size()<36)return corrupt;
         if(r32(si.value()+32)&1)return denied;

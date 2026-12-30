@@ -141,7 +141,17 @@ static void legacy_read(Driver&drv,u32 sector){
         OK(c->read(v,file,507,read.data(),980));
         REQUIRE(!std::memcmp(read.data(),data.data()+507,980));
         OK(c->unmount(v));REQUIRE(writes==disk.io.writes&&!disk.allocated);
-        disk.image=source;
+        // Exercise the same credential binding on a writable short
+        // record and reread across a cipher sector boundary after reopen.
+        grant=2;OK(c->mount(&h,&v,&info));
+        OK(c->write(v,file,509,"earlier",7));OK(c->unmount(v));
+        grant=0;OK(c->mount(&earlier,&v,&info));
+        OK(c->read(v,file,507,read.data(),980));
+        REQUIRE(!std::memcmp(read.data(),data.data()+507,2));
+        REQUIRE(!std::memcmp(read.data()+2,"earlier",7));
+        REQUIRE(!std::memcmp(read.data()+9,data.data()+516,971));
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        disk.image=source;writes=disk.io.writes;
         // Existing import credentials are unchanged. An explicit
         // FILE_WRITE_DATA grant is bound to the same exact envelope.
         const auto a=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(drv.api,IFS_FS_GROUP_STREAMS);

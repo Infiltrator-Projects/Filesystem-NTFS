@@ -65,6 +65,7 @@ jobs:
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/efs.cpp -ldl -lcrypto -o build/efs
               build/efs "$so"
             fi
+            bash tests/historical-exchange.sh "$so"
             bash tests/native-clusters.sh "$so"
             bash tests/deep.sh "$so"
             bash tests/mapped.sh "$so"
@@ -261,7 +262,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. Checks both NTFS 3.1 log restart pages on read-only mounts, including Boot. Pending undo blocks access until recovery even if the volume dirty bit is clear. Includes extended attributes, short names and EFS conversion across FILE records. Recovery covers selected LFS 1.1 and 2.0 transactions. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. Edits compatible clean NTFS 1.2 and 3.0 short FILE records without upgrading them. Historical fixtures use controlled layouts. NTFS 3.1 recovery covers selected LFS 1.1 and 2.0 transactions, including three-page records with mirrored continuation pages. Other journal states and structural changes still require Windows recovery. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

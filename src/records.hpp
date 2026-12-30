@@ -15,6 +15,16 @@ inline int restore(u8*r,u32 n,const char*signature){
     }
     return ok;
 }
+// Pre-XP FILE records have no on-disk record number. In a decoded
+// record the first two saved sector tails are redundant, so those four
+// bytes can carry the actual slot for reference() until protect() copies
+// the sector tails back. No byte of the shorter disk header is extended.
+inline int decode_file(u8*r,u32 bytes,u32 slot){
+    if(r16(r+4)<42)return corrupt;
+    TRY(restore(r,bytes,"FILE"));
+    if(r16(r+4)==42&&bytes>=1024)w32(r+44,slot);
+    return ok;
+}
 inline void protect(u8*r){
     const u32 off=r16(r+4),slots=r16(r+6);
     u16 seq=r16(r+off)+1;if(!seq||seq==0xffff)seq=1;
@@ -141,9 +151,10 @@ inline Attr attr(u8*r,u32 kind,const char*name=""){
 struct Run {u64 at,count;};
 struct Builder {
     u8*r;u32 cap,next=0;
-    Builder(u8*p,u32 n,u32 index,u16 seq,u16 flags=1,u16 links=1):r(p),cap(n){
-        memset(p,0,n);memcpy(p,"FILE",4);w16(p+4,48);w16(p+6,n/512+1);
-        w16(p+16,seq);w16(p+18,links);w16(p+20,align(48+2*(n/512+1),8));w16(p+22,flags);
+    Builder(u8*p,u32 n,u32 index,u16 seq,u16 flags=1,u16 links=1,bool earlier=false):r(p),cap(n){
+        const u16 start=earlier?42:48;
+        memset(p,0,n);memcpy(p,"FILE",4);w16(p+4,start);w16(p+6,n/512+1);
+        w16(p+16,seq);w16(p+18,links);w16(p+20,align(start+2*(n/512+1),8));w16(p+22,flags);
         w32(p+28,n);w32(p+44,index);finish(r16(p+20));
     }
     void finish(u32 n){

@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.70
+## C++20 Common V2 provider 1.0.71
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -35,9 +35,13 @@ The host selects and confirms the device and must independently establish exclus
 
 The registry issues opaque session and plan tokens. A non-blocking gate prevents reentrant changes, including a callback attempting to unmount its own session. Up to 32 read-only sessions may coexist. A writer excludes other sessions in the module. Consumers must negotiate groups and respect error returns. Optional features without capability bits are unavailable.
 
-### Reading earlier NTFS layouts
+### Earlier NTFS layouts
 
-Read-only hosts can open compatible NTFS 1.2 and 3.0 volumes with short FILE headers, a supported clean log and a complete uppercase table. NTFS 1.2 requires the old 42-byte header on the MFT and volume record. Credential lookups use the actual record slot and sequence number because the older layout has no record number at byte 44. The contract tests use controlled headers and 48-byte information attributes on disposable media. They cover links, resident data, nonresident named data, access descriptors, torn records and unreadable logs. They do not establish original NT 4.0 or Windows 2000 compatibility. Formatting and writable access remain limited to NTFS 3.1.
+The driver reads compatible NTFS 1.2 and 3.0 volumes and can edit clean volumes with uniform short FILE headers, 1–4 KiB records, a complete uppercase table, a supported log, a nonresident MFT bitmap and a consistent mirror. Formatting still produces NTFS 3.1. Mixed headers and pending recovery on older volumes prevent write access. An ordinary edit leaves the volume version unchanged.
+
+For these versions, the update sequence array starts at byte 42. The driver obtains the FILE number from the physical record slot. It restores sector tails before using the decoded slot and regenerates every fixup from the sector contents before writing. Newly allocated records use the mounted layout, including extension records and records created by MFT growth. NTFS 1.2 creates a 48-byte STANDARD_INFORMATION value and a per-file SECURITY_DESCRIPTOR, without using a shared security ID. Creation of reparse points, EFS and sparse-file attributes is disabled on this version.
+
+The tests use controlled short-header images derived from the NTFS 3.1 formatter. They retain some later system files. Both sector widths exercise links, resident and nonresident data, ACLs, directory index growth, MFT expansion, slot reuse, torn records, inconsistent mirrors and unreadable logs. A separate exchange passes edited images to NTFS-3G for file and stream checks, changes one link with ntfscp, reopens and edits it through the driver, then rechecks the volume version, mirror and file contents. Original NT 4.0 and Windows 2000 media and operating-system qualification remain outstanding.
 
 ### NTFS 3.1
 
@@ -78,7 +82,7 @@ Explicit repair and defrag recovery handle sequential and interleaved transactio
 
 In LFS 2.0 the data ring starts at page 34. Two banks of sixteen pages retain the logical sequence and carry the original page address separately. The first slot of each bank receives the next single-page checkpoint. Recovery can reconstruct up to sixteen erased or torn active pages, including the checkpoint and the end of a split record. Each requires a unique corresponding pair in the banks, matching restart copies, consistent intact sectors and a complete, valid transaction history. The driver compares the original bank contents again before repair, then restores, flushes and reads back each damaged primary before changing a FILE. Tests cover all sixteen pairs, differing or missing copies, relocated evidence and interruption of each of eight barriers when two primaries need repair.
 
-The driver checks page groups, log sequences, restart copies, fixups, MFT mapping, allocation ownership and before and after data. It joins split records across protected pages and validates the continuation sequence. It handles resident DATA suffix changes including append, truncate and undo, the four timestamps in STANDARD_INFORMATION and omitted zero buffers. It can create and delete resident named DATA in an unlisted base FILE. Each update resolves its attribute at the corresponding log sequence number. For nonresident plain DATA it handles size changes retaining the allocation without increasing the valid-data length. An extended uninitialised tail reads as zeroes. Resident streams in validated extension records are eligible.
+The driver checks page groups, log sequences, restart copies, fixups, MFT mapping, allocation ownership and before and after data. It joins split records across protected pages and validates the continuation sequence. Where an LFS 2.0 page contains only the middle of a record, an active tail must match its entire decoded payload, group position, logical address and sequence. Tests use three-page records with a 4 KiB FILE, replay and undo, missing and torn middle pages, conflicting tails and a second cold restart. It handles resident DATA suffix changes including append, truncate and undo, the four timestamps in STANDARD_INFORMATION and omitted zero buffers. It can create and delete resident named DATA in an unlisted base FILE. Each update resolves its attribute at the corresponding log sequence number. For nonresident plain DATA it handles size changes retaining the allocation without increasing the valid-data length. An extended uninitialised tail reads as zeroes. Resident streams in validated extension records are eligible.
 
 Recovery checks each FILE against its on-disk log sequence number, follows the previous and undo chains separately for each transaction and checks the full history before retaining committed work and reversing incomplete updates. When a transaction commits after a pending update to the same FILE, fixed-size resident changes can be separated if the two sets of byte ranges are disjoint. A retry recognising an already recovered FILE must reproduce it byte for byte. Overlapping changes between these two sets, structural changes in that situation, nonempty restart tables, independent volume dirty flags, allocation changes and general index transactions still require native recovery. The checkpoint and both restart copies follow a durable flush of the recovered records. The tests interrupt all six checkpoint barriers in both layouts and check that the next recovery performs no further writes.
 
@@ -126,7 +130,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.70-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.71-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

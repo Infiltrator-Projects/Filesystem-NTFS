@@ -55,7 +55,7 @@ static void old_headers(Disk&d,bool nt4){
         if(j<4)std::memcpy(p+mirror+j*rs,r,rs);
     }
 }
-static inline void historical_read(Driver&driver,u32 sector){
+static inline void historical_read(Driver&driver,u32 sector,bool exchange=false){
     Disk disk(sector,16u<<20);auto rw=disk.host(),ro=disk.host(true);
     auto c=driver.c;
     const auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
@@ -67,10 +67,10 @@ static inline void historical_read(Driver&driver,u32 sector){
     std::vector<u8> src(8207),out(src.size());u32 actual=0;
     for(size_t i=0;i<src.size();i++)src[i]=u8(i*193+7);
     OK(streams->write(v,"/History","data",0,src.data(),src.size(),&actual));REQUIRE(actual==src.size());
-    OK(c->unmount(v));const auto clean=disk.image;const auto writes=disk.io.writes;
+    OK(c->unmount(v));const auto clean=disk.image;
     for(bool nt4:{false,true}){
         disk.image=clean;old_headers(disk,nt4);const auto before=disk.image;
-        REQUIRE(c->mount(&rw,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
+        const auto writes=disk.io.writes;
         OK(c->mount(&ro,&v,&info));
         OK(c->read(v,"/saved",0,out.data(),7));REQUIRE(!std::memcmp(out.data(),"archive",7));
         OK(streams->read(v,"/history","data",0,out.data(),out.size(),&actual));
@@ -92,7 +92,76 @@ static inline void historical_read(Driver&driver,u32 sector){
         OK(c->unmount(v));
         std::memcpy(disk.image.data()+location[0].physical_offset,"RSTR",4);
         REQUIRE(c->mount(&ro,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
-        std::printf("NTFS %s short FILE headers, links, named data, old fixups and log refusal %u PASS\n",
+        REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
+        disk.image=before;
+        // A short MFT cannot authorise new records in an otherwise
+        // different layout. Neither a torn fixup nor a stale mirror is
+        // a reason to rewrite or silently upgrade the volume.
+        const u32 rs=sector<1024?1024:sector;
+        std::memcpy(disk.image.data()+mft+27*rs,clean.data()+mft+27*rs,rs);
+        REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==writes);
+        disk.image=before;
+        const u64 mirror=old_field(before.data()+56,8)*sector*before[13];
+        disk.image[mirror+44]^=1;
+        REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==writes);
+        disk.image=before;
+        OK(c->mount(&rw,&v,&info));
+        if(nt4){
+            REQUIRE(meta->symlink(v,"/bad","/History")==IFS_FS_UNSUPPORTED);
+            REQUIRE(disk.io.writes==writes);
+        }
+        OK(c->write(v,"/Saved",2,"BCD",3));
+        OK(c->create(v,"/new",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->rename(v,"/History","/new/renamed"));
+        OK(c->create(v,"/new/item",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/new/item",0,src.data(),src.size()));
+        OK(meta->hardlink(v,"/new/item","/link"));
+        OK(meta->get_acl(v,"/link",security.data(),security.size(),&bytes));REQUIRE(bytes>=20);
+        // An ordinary self-relative descriptor with one Administrators SID.
+        const u8 sd[]={1,0,4,128,20,0,0,0,0,0,0,0,0,0,0,0,36,0,0,0,
+                       1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0,2,0,8,0,0,0,0,0};
+        OK(meta->set_acl(v,"/link",sd,sizeof sd));
+        OK(streams->write(v,"/new/item","history",0,src.data(),src.size(),&actual));REQUIRE(actual==src.size());
+        OK(driver.v->set_label(v,"EARLY"));
+        // Cross the initial 64-record boundary and force an external
+        // directory index. Several FILE records must be newly allocated.
+        for(unsigned n=0;n<53;n++){
+            char file[48];std::snprintf(file,sizeof file,"/new/file-%03u",n);
+            OK(c->create(v,file,IFS_FS_ENTRY_FILE));
+        }
+        OK(c->write(v,"/new/file-052",0,"newslot",7));
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        for(unsigned j:{0u,3u,5u,27u,28u,29u}){
+            const u8*r=disk.image.data()+mft+j*rs;
+            REQUIRE(old_field(r+4,2)==42&&old_field(r+6,2)==1+rs/512);
+            for(u32 n=1;n<=rs/512;n++)REQUIRE(!std::memcmp(r+42,r+n*512-2,2));
+            if(j<4)REQUIRE(!std::memcmp(r,disk.image.data()+mirror+j*rs,rs));
+            if(j==29){
+                auto si=r+old_field(r+20,2);
+                REQUIRE(old_field(si,4)==0x10&&old_field(si+16,4)==(nt4?48:72));
+            }
+        }
+        OK(c->mount(&ro,&v,&info));
+        OK(c->read(v,"/new/renamed",0,out.data(),7));REQUIRE(!std::memcmp(out.data(),"arBCDve",7));
+        OK(c->read(v,"/new/file-052",0,out.data(),7));REQUIRE(!std::memcmp(out.data(),"newslot",7));
+        OK(c->read(v,"/link",0,out.data(),out.size()));REQUIRE(out==src);
+        OK(meta->get_acl(v,"/new/item",security.data(),security.size(),&bytes));
+        REQUIRE(bytes==sizeof sd&&!std::memcmp(sd,security.data(),bytes));
+        out[3]^=1;OK(streams->read(v,"/link","history",0,out.data(),out.size(),&actual));
+        REQUIRE(actual==src.size()&&out==src);
+        u64 issues=1;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));
+        if(exchange){
+            char path[64];std::snprintf(path,sizeof path,"earlier-%s-%u.img",nt4?"1.2":"3.0",sector);
+            auto f=std::fopen(path,"wbx");REQUIRE(f);
+            REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
+        }
+        OK(c->mount(&rw,&v,&info));OK(c->truncate(v,"/link",3));
+        OK(c->remove(v,"/new/item"));OK(c->remove(v,"/new/file-052"));
+        OK(c->create(v,"/new/reused",IFS_FS_ENTRY_FILE));OK(c->unmount(v));
+        OK(c->mount(&ro,&v,&info));OK(c->read(v,"/link",0,out.data(),3));
+        REQUIRE(!std::memcmp(out.data(),src.data(),3));OK(driver.v->check(v,0,&issues));
+        REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
+        std::printf("NTFS %s short FILE headers, writes, MFT growth, links, named data, ACL, fixups and log refusal %u PASS\n",
                     nt4?"1.2":"3.0",sector);
     }
 }

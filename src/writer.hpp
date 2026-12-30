@@ -1,4 +1,5 @@
     int save(u32 i,u8*record){
+        if(i>=count||r16(record+4)!=(short_files?42:48))return corrupt;
         Buffer disk;TRY(disk.alloc(h,g.R,false));memcpy(disk.p,record,g.R);
         // Use the preceding update sequence even if this record was rebuilt.
         const u32 before=r16(rec(i)+4);
@@ -6,7 +7,7 @@
         protect(disk.p);
         TRY(transfer(attr(rec(0),stream),u64(i)*g.R,disk.p,g.R,true));
         if(i<mirror_slots())TRY(write(g.mirror*g.C+u64(i)*g.R,disk.p,g.R));
-        TRY(restore(disk.p,g.R,"FILE"));
+        TRY(decode_file(disk.p,g.R,i));
         memcpy(rec(i),disk.p,g.R);return ok;
     }
     int set_dirty(bool value){
@@ -100,7 +101,7 @@
         failed=false;recount();return t.repacked_parent?rebind():ok;
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement){
-        if(parent!=5&&parent<27)return denied;
+        if(parent!=5&&parent<first_user)return denied;
         if(logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
@@ -128,13 +129,13 @@
         }
         auto old=rec(parent);
         bool split=listed(parent);
-        if(!split&&parent>=27)TRY(visit(old,g.R,[&](Attr a){
+        if(!split&&parent>=first_user)TRY(visit(old,g.R,[&](Attr a){
             if(a.type()==stream)split=true;
             return ok;
         }));
         if(split)return parent_list(t,parent,keys);
         TRY(t.add(*this,parent));
-        Builder b(t.record(t.n-1),g.R,parent,r16(old+16),r16(old+22),r16(old+18));
+        auto b=build_record(t.record(t.n-1),parent,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
             if(a.named("$I30")&&(a.type()==rootkey||a.type()==indexdata||a.type()==bits))return retire(a,t.retired.p);
             if(a.type()>=rootkey&&a.type()<=bits)return unsupported;
@@ -356,6 +357,7 @@
         int status=lookup(parent,name,i);
         bool inherit_efs=false,inherit_compression=false;
         if(ch.op==Edit::create){
+            if(nt4&&ch.to)return unsupported;
             TRY(check_destination(parent,name));
             if(!status)return exists;
             if(status!=missing)return status;
@@ -374,13 +376,13 @@
                 if(h.structure_bytes<IFS_FS_HOST_V2_CREDENTIAL_BYTES||!h.credential)return denied;
                 if(!EfsCipher::available())return unsupported;
             }
-            // NTFS reserves file numbers 0..23. 24..26 are $Extend files.
-            for(i=27;i<count&&active(i);i++){}
+            // Keep the reserved system records for the mounted revision.
+            for(i=first_user;i<count&&active(i);i++){}
             if(i==count){TRY(grow_mft());}
             TRY(load_through(i+1));
         }else{
             if(status)return status;
-            if(i<27||!r16(rec(i)+18)||r64(rec(i)+32))return unsupported;
+            if(i<first_user||!r16(rec(i)+18)||r64(rec(i)+32))return unsupported;
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
             if(r32(si.value()+32)&1)return unsupported;
@@ -455,12 +457,12 @@
             }
             TRY(visit(p,g.R,[&](Attr a){return retire(a,t.retired.p);}));
             TRY(parent_edit(t,parent,i,nullptr));
-            Builder empty(t.record(0),g.R,i,sequence==65535?1:sequence+1,0,0);
+            build_record(t.record(0),i,sequence==65535?1:sequence+1,0,0);
             mark(t.mft_bits.p,i,false);
             return commit(t);
         }
         const u16 remaining=links+u32(link)-u32(ch.op==Edit::unlink)-pair;
-        Builder b(t.record(0),g.R,i,sequence,creating?(directory?3:1):r16(p+22),remaining);
+        auto b=build_record(t.record(0),i,sequence,creating?(directory?3:1):r16(p+22),remaining);
         u32 child_sid=257;
         if(creating){
             // Bind the fresh wrapped key to the new FILE sequence before
@@ -470,12 +472,20 @@
                 EfsCipher temporary;
                 TRY(efs_key(i,true,temporary,&envelope,reference(b.r)));
             }
-            TRY(inherit_security(t,parent,directory,child_sid));
+            Buffer descriptor;u32 length=0;
+            TRY(inherit_security(t,parent,directory,child_sid,descriptor,length));
             const u32 flags=(ch.to?0x420u:0x20u)|(inherit_efs?encrypted:0u)|(inherit_compression?0x800u:0u);
             TRY(attributes(b,when,flags,child_sid));
             // One long name with no paired DOS alias uses namespace 0.
             // Keep the same namespace in FILE_NAME and the parent index.
             TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,0));
+            if(nt4){
+                // NT 4 stores the actual descriptor between FILE_NAME
+                // and DATA/INDEX_ROOT. Never introduce a shared SID.
+                if(r32(b.r+24)+24+align(length,8)+128<=g.R)
+                    TRY(b.local(security,descriptor.p,length));
+                else TRY(stage_bytes(t,b,security,"",descriptor.p,length));
+            }
             if(directory){
                 Keys empty;Buffer buf;u32 blocks;TRY(index(b,empty,buf,blocks,false));
                 if(inherit_efs||inherit_compression)
@@ -539,7 +549,7 @@
         }
         TRY(refresh_names(t,i,b.r));
         TRY(commit(t));
-        if(creating)inherited[directory]={reference(rec(parent)),child_sid};
+        if(creating&&!nt4)inherited[directory]={reference(rec(parent)),child_sid};
         return ok;
     }
     // Grow the last segment in place. List keys describe the *first*
@@ -656,7 +666,7 @@
             if(!at||n==128)return full;
             runs[n++]={at,count};needed-=count;
         }
-        Builder extra(next.rec(tail),g.R,tail,r16(rec(tail)+16),1,0);
+        auto extra=build_record(next.rec(tail),tail,r16(rec(tail)+16),1,0);
         w64(extra.r+32,reference(rec(0)));
         TRY(extra.remote(stream,0,g.C,runs,n));
         auto part=attr(extra.r,stream);
@@ -684,7 +694,7 @@
             change.at=take(map,ceildiv(newbytes,g.C));
             if(!change.at)return full;
             Buffer scratch;TRY(scratch.alloc(h,g.R));
-            Builder temp(scratch.p,g.R,0,1);
+            auto temp=build_record(scratch.p,0,1);
             TRY(temp.extent(attrlist,newbytes,g.C,change.at));
             auto replacement=attr(temp.r,attrlist);
             const u32 length=r32(replacement.p+4);
@@ -709,12 +719,13 @@
         const u32 new_count=min(ceiling,align(count+64,64));
         const u64 bytes=u64(new_count)*g.R,mask=max(used.size,ceildiv(new_count,8));
         Volume next(h);next.g=g;next.count=next.loaded=new_count;
+        next.short_files=short_files;next.nt4=nt4;next.first_user=first_user;
         Buffer map;TRY(map.alloc(h,bitmap.size,false));memcpy(map.p,bitmap.p,map.size);
         TRY(next.records.alloc(h,bytes));TRY(next.used.alloc(h,mask));
         memcpy(next.records.p,records.p,records.size);memcpy(next.used.p,used.p,used.size);
         for(u32 j=count;j<new_count;j++){
             if(next.active(j))return corrupt;
-            Builder empty(next.rec(j),g.R,j,1,0,0);protect(empty.r);
+            auto empty=build_record(next.rec(j),j,1,0,0);protect(empty.r);
         }
         u32 tail=0,mask_tail=0;ListChange change;
         const int rc=extend_mft_value(next,table,bytes,map.p,tail);
