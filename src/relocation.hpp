@@ -272,7 +272,7 @@
     }
     int plan(const Node&target,u32 policy){
         if(target.id!=5&&((target.type!=file&&target.type!=dir)||target.id<27))return unsupported;
-        if(g.clusters>16777216)return unsupported;
+        if(g.clusters>UINT32_MAX)return unsupported;
         if(readonly(h))TRY(audit(false,false));
         else TRY(prepare_writer());
         auto file_id=[&](u32 i){const u64 ref=r64(rec(i)+32);return ref?u32(ref):i;};

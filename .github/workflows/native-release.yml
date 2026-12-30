@@ -42,6 +42,10 @@ jobs:
             build/test_contract "$so" ntfs
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/listed-recovery.cpp -ldl -o build/listed-recovery
             build/listed-recovery "$so"
+            if [ "$profile" = portable ]; then
+              g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
+              build/limits "$so"
+            fi
             for sector in 512 4096;do build/test_lifecycle "$so" ntfs "$sector";done
           done
       - name: Check cross-implementation file exchange and defrag interruption

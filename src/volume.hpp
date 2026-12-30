@@ -159,7 +159,7 @@ struct Volume : Session {
         if(!up||up.size()!=131072||up.initial()!=up.size())return unsupported;
         info={sizeof(Info),1,255,g.C,g.bytes,0};recount();
         if(!readonly(h)){
-            if(v.value()[9]!=1||g.R>4096||g.clusters>16777216||
+            if(v.value()[9]!=1||g.R>4096||g.clusters>UINT32_MAX||
                !in_use.remote())return unsupported;
             // A log restart requiring replay locks the lease even if the
             // independent volume dirty bit is clear.
