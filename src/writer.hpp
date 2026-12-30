@@ -133,6 +133,13 @@
             if(a.type()==stream)split=true;
             return ok;
         }));
+        // Each directory stores its own index geometry. Restore the
+        // default for the next edit, including a cross-directory move.
+        auto old_index=logical_attr(parent,rootkey,"$I30");
+        if(!old_index||old_index.remote()||old_index.size()<32)return corrupt;
+        RestorePage restore_page{directory_page,directory_page};
+        directory_page=r32(old_index.value()+8);
+        if(!power(directory_page)||directory_page<512||directory_page>65536)return corrupt;
         if(split)return parent_list(t,parent,keys);
         TRY(t.add(*this,parent));
         auto b=build_record(t.record(t.n-1),parent,r16(old+16),r16(old+22),r16(old+18));
@@ -144,8 +151,6 @@
         Buffer pages;u32 blocks;
         TRY(index(b,keys,pages,blocks,parent==5));
         // The directory index carries the native inheritance flags.
-        auto old_index=logical_attr(parent,rootkey,"$I30");
-        if(!old_index)return corrupt;
         w16(attr(b.r,rootkey,"$I30").p+12,r16(old_index.p+12));
         if(blocks)TRY(stage_index(t,b,pages,blocks));
         // Native Windows roots can carry a $TXF_DATA utility stream
@@ -157,12 +162,17 @@
 #include "pack.hpp"
     // Page VCNs describe the logical byte stream. Stage physical runs
     // in that same order, including a padded final cluster on large media.
+    int stage_bitmap(EditSet&t,Builder&b,u32 blocks,const char*name){
+        Buffer buf;TRY(make_index_map(buf,blocks));
+        if(buf.size<=g.R/3&&!b.local(bits,buf.p,buf.size,name))return ok;
+        return stage_bytes(t,b,bits,name,buf.p,buf.size);
+    }
     int stage_index(EditSet&t,Builder&b,const Buffer&pages,u32 blocks){
-        if(!blocks||blocks>max_pages||pages.size!=align(u64(blocks)*directory_page,g.C))return corrupt;
+        if(!blocks||pages.size!=align(u64(blocks)*directory_page,g.C))return corrupt;
         Spans runs;TRY(runs.init(h));
         TRY(allocate_runs(t.map.p,pages.size/g.C,runs));
         TRY(b.remote(indexdata,u64(blocks)*directory_page,g.C,runs.list,runs.count,"$I30"));
-        TRY(index_bitmap(b,blocks,"$I30"));
+        TRY(stage_bitmap(t,b,blocks,"$I30"));
         u64 pos=0;
         for(u32 k=0;k<runs.count;k++){
             if(cancelled(h))return busy;
@@ -716,12 +726,12 @@
         w64(updated.p+40,required*g.C);w64(updated.p+48,bytes);w64(updated.p+56,bytes);
         return ok;
     }
-    int grow_mft(){
+    int grow_mft(u32 additional=64){
         auto table=logical_attr(0,stream),slots=logical_attr(0,bits);
         const u64 ceiling=256*MiB/g.R;
         if(count>=ceiling||!table||!slots)return full;
         TRY(load_through(count));
-        const u32 new_count=min(ceiling,align(count+64,64));
+        const u32 new_count=min(ceiling,align(u64(count)+additional,64));
         const u64 bytes=u64(new_count)*g.R,mask=max(used.size,ceildiv(new_count,8));
         Volume next(h);next.g=g;next.count=next.loaded=new_count;
         next.original_revision=original_revision;next.middle_boot=middle_boot;next.directory_page=directory_page;

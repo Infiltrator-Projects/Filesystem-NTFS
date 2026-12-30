@@ -18,3 +18,12 @@ for sector in 512 4096;do
     python3 tests/deep.py "$work"
     ntfsfix -n "$i"
 done
+g++ -O2 -Iinclude -Imodule -std=c++20 -Wall -Wextra -Werror -Wno-missing-field-initializers tests/large-index.cpp -ldl -o "$work/large-index"
+"$work/large-index" "$1" "$work/many.img"
+test "$(ntfscat "$work/many.img" /many/added)" = present
+ntfsls -p /many "$work/many.img" > "$work/large-names"
+# Skip the self entry when ntfsls includes it.
+test "$(grep -cv '^\.$' "$work/large-names")" = 32768
+grep -qx renamed "$work/large-names"
+grep -qx added "$work/large-names"
+ntfsfix -n "$work/many.img"

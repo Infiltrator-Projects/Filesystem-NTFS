@@ -20,6 +20,7 @@ struct Volume : Session {
                a.size()==g.clusters*g.C;
     }
     u32 directory_page=4096;
+    struct RestorePage {u32&value;u32 saved;~RestorePage(){value=saved;}};
     static bool early(u32 version){return version>=ntfs10&&version<=ntfs12;}
     static bool format_version(u32 v){return v==ntfs11||v==ntfs12||v==ntfs30||v==ntfs31;}
     static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
@@ -301,10 +302,14 @@ struct Volume : Session {
         if(!nt4&&!active(11))return corrupt;
         if(nt4&&(r16(rec(0)+4)!=42||r16(rec(3)+4)!=42))return unsupported;
         short_files=nt4||minor==0;
-        if(nt4){
+        if(nt4||!readonly(h)){
             auto root=logical_attr(5,rootkey,"$I30");
             if(!root||root.remote()||root.size()<32)return corrupt;
-            if(r32(root.value()+8)==2048)directory_page=2048;
+            const u32 page=r32(root.value()+8);
+            if(!power(page)||page<512||page>65536)return corrupt;
+            directory_page=page;
+        }
+        if(nt4){
             middle_boot=g.bytes==h.volume_bytes&&g.C==512&&g.sector==512&&g.mirror==g.clusters/2+1;
         }
         // Earlier volumes have no $Extend children. Protect them on
@@ -429,12 +434,17 @@ struct Volume : Session {
         }
         return corrupt;
     }
+    u32 walk_budget(Attr nodes,u32 block)const{
+        // The resident root and at most the number of INDX pages
+        // actually addressable in this allocation.
+        return 1+u32(min(UINT32_MAX-1,nodes?min(nodes.size(),h.volume_bytes)/block:0));
+    }
     template<class Fn>int entries(u32 index,Fn fn)const{
         if(!active(index)||!(r16(rec(index)+22)&2))return invalid;
         Attr root=logical_attr(index,rootkey,"$I30");if(!root||root.remote()||root.size()<32)return corrupt;
         auto p=root.value();const u32 b=r32(p+8);
         if(r32(p)!=filename||!power(b)||b<512||b>65536)return corrupt;
-        auto a=logical_attr(index,indexdata,"$I30");u32 left=65536;
+        auto a=logical_attr(index,indexdata,"$I30");u32 left=walk_budget(a,b);
         auto entry=[&](u8*item,u32,u32 key){
             if(key<66||key!=66+2u*item[80]||!item[80])return corrupt;
             const u64 number=r64(item)&0xffffffffffffULL;

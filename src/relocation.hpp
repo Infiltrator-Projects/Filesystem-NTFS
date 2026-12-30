@@ -185,6 +185,7 @@
         }
         return record.p?ok:unsupported;
     }
+#include "checkpoint.hpp"
     // Early RSTR layouts keep the single client at offset 40 (1.0)
     // or 48 (1.1). The 64-byte client offset and clean bit became
     // conventional later. A free-list entry, no in-use client, matching
@@ -193,6 +194,7 @@
         const bool first=!r16(pages+26);
         if(r16(pages+28)!=1||r16(pages+26)>1||(!short_files&&!mixed_files))return unsupported;
         const u32 offset=first?40:48;
+        const bool active_pair=!first&&r16(pages+48+10)==0xffff&&r16(pages+48+12)==0;
         for(u32 i=0;i<2;i++){
             auto r=pages+i*4096+48;
             if(!r64(r)||r16(r+8)!=1||r32(r+16)!=3u+__builtin_clzll(log.size())||
@@ -201,9 +203,12 @@
             auto client=r+offset;
             if(r64(client)>r64(r)||r64(client+8)!=r64(r)||r16(client+16)!=0xffff||
                r16(client+18)!=0xffff||r32(client+28)!=8||!same(client+32,"N\0T\0F\0S\0",8))return corrupt;
-            if(r16(r+10)||r16(r+12)!=0xffff||r16(r+14)>1)return unsupported;
+            if(active_pair){
+                if(r16(r+10)!=0xffff||r16(r+12)||r16(r+14))return unsupported;
+            }else if(r16(r+10)||r16(r+12)!=0xffff||r16(r+14)>1)return unsupported;
         }
         auto r=pages+48;
+        if(active_pair)return metadata_checkpoint(log,r);
         if(!same(r,r+4096,160+offset))return unsupported;
         const auto lsn=r64(r);const auto shift=r32(r+16);
         const u64 pos=(lsn&(UINT64_MAX>>shift))*8;

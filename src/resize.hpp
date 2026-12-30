@@ -236,7 +236,7 @@
             edit.mirror=copy[0].to;w64(boot.p+56,edit.mirror);
         }
         for(u32 id=1;id<=2;id++)if(copy[id-1].blocks)TRY(edit.file_record(id,copy[id-1].record.p));
-        bool changed=false;u32 budget=65536,matches=0;
+        bool changed=false;u32 budget=walk_budget(attr(rec(5),indexdata,"$I30"),block),matches=0;
         TRY(size_index(edit,top.value()+16,top.size()-16,attr(rec(5),indexdata,"$I30"),
                        block,0,budget,length,matches,changed));
         if(matches!=1)return corrupt;

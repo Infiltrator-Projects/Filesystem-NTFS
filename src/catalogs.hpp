@@ -6,6 +6,7 @@
         void emit(u8*p)const{memcpy(p,bytes,slot());}
     };
     struct Catalog {
+        u32 page_size=0;
         const char*name;u32 rule,words,used=0,blocks=0;
         Buffer storage,pages;
         Catalog(const char*s,u32 r,u32 n):name(s),rule(r),words(n){}
@@ -30,8 +31,8 @@
             }
             if(matched)return corrupt;
             if(used==storage.size/sizeof(EntryKey)){
-                if(used>=max_keys)return full;
-                Buffer next;TRY(next.alloc(h,max(16,2*used)*sizeof(EntryKey),false));
+                if(used>=min(UINT32_MAX-1,h.volume_bytes/16))return full;
+                Buffer next;TRY(next.alloc(h,min(UINT32_MAX-1,max(16,2ull*used))*sizeof(EntryKey),false));
                 if(used)memcpy(next.p,storage.p,storage.size);
                 storage.reset();storage.owner=&h;storage.p=next.p;storage.size=next.size;next.p=nullptr;
             }
@@ -45,7 +46,8 @@
         if(!root||root.remote()||root.size()<48)return corrupt;
         auto p=root.value();const u32 block=r32(p+8);
         if(r32(p)||r32(p+4)!=table.rule||!power(block)||block<512||block>65536)return unsupported;
-        u32 left=max_pages+1;
+        table.page_size=block;
+        u32 left=walk_budget(pages,block);
         auto entry=[&](u8*item,u32 n,u32 key){
             const u32 value=table.rule==0x13?(table.words==4?56:0):20;
             if(key!=4*table.words||n>sizeof(EntryKey)||n!=align(16+key+value,8)||
@@ -70,34 +72,36 @@
             for(u32 j=0;j<nt;j++)if(a.named(tables[j]->name))return retire(a,t.retired.p);
             return unsupported;
         }));
-        u32 size=r32(b.r+24);
+        u64 size=r32(b.r+24);
         for(u32 j=0;j<nt;j++){
             auto&cat=*tables[j];size+=80;
             for(u32 k=0;k<cat.used;k++)size+=cat.data()[k].slot();
         }
         for(u32 j=0;j<nt;j++){
             auto&cat=*tables[j];
+            RestorePage restore_page{directory_page,directory_page};
+            if(!cat.page_size)cat.page_size=directory_page;
+            directory_page=cat.page_size;
             TRY(pack_index(b,cat,cat.pages,cat.blocks,size>g.R,cat.name,0,cat.rule));
         }
         for(u32 j=0;j<nt;j++){
             auto&cat=*tables[j];if(!cat.blocks)continue;
-            TRY(stage_bytes(t,b,indexdata,cat.name,cat.pages.p,4096*cat.blocks));
+            TRY(stage_bytes(t,b,indexdata,cat.name,cat.pages.p,u64(cat.page_size)*cat.blocks));
         }
         for(u32 j=0;j<nt;j++){
             auto&cat=*tables[j];if(!cat.blocks)continue;
-            u8 map[max_pages/8]{};
-            for(u32 k=0;k<cat.blocks;k++)mark(map,k,true);
-            TRY(b.local(bits,map,align(ceildiv(cat.blocks,8),8),cat.name));
+            TRY(stage_bitmap(t,b,cat.blocks,cat.name));
         }
         return visit(old,g.R,[&](Attr a){return a.type()>bits?b.copy(a):ok;});
     }
-    int stage_bytes(EditSet&t,Builder&b,u32 type,const char*name,const u8*p,u32 bytes){
+    int stage_bytes(EditSet&t,Builder&b,u32 type,const char*name,const u8*p,u64 bytes){
         const auto n=ceildiv(bytes,g.C);
+        if(n>g.clusters||n>UINT32_MAX)return full;
         Spans spans;TRY(spans.init(h));
         TRY(allocate_runs(t.map.p,n,spans));
         TRY(b.remote(type,bytes,g.C,spans.list,spans.count,name));
         Buffer block;TRY(block.alloc(h,g.C));
-        u32 k=0;
+        u64 k=0;
         for(u32 r=0;r<spans.count;r++)for(u64 j=0;j<spans.list[r].count;j++,k++){
             u64 at=spans.list[r].at+j;
             if(cancelled(h))return busy;

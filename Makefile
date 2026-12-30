@@ -34,7 +34,7 @@ clean:
 	rm -rf build
 
 .PHONY: benchmark exchange packages run
-$(B)/test_contract: tests/test_contract.cpp tests/bad-clusters.hpp tests/resize.hpp tests/historical.hpp tests/continuations.hpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp tests/mirror.hpp tests/boot-recovery.hpp tests/early-windows.hpp tests/objects.hpp tests/handles.hpp $(SO)
+$(B)/test_contract: tests/test_contract.cpp tests/bad-clusters.hpp tests/resize.hpp tests/historical.hpp tests/continuations.hpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp tests/mirror.hpp tests/boot-recovery.hpp tests/early-windows.hpp tests/checkpoint.hpp tests/objects.hpp tests/handles.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/vhd-exchange: tests/vhd-exchange.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"

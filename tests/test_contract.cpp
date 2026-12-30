@@ -10,6 +10,7 @@
 #include "mirror.hpp"
 #include "boot-recovery.hpp"
 #include "early-windows.hpp"
+#include "checkpoint.hpp"
 #include "objects.hpp"
 #include "handles.hpp"
 static constexpr char file[]="/PROOF.BIN";
@@ -375,6 +376,7 @@ int main(int argc,char**argv){
     }
     for(u32 s:{512u,4096u}){Disk disk(s);native_metadata(driver,disk);}
     early_windows(driver);
+    metadata_checkpoint_test(driver);
     for(u32 s:{512u,4096u}){run(driver,s);historical_read(driver,s);}
     for(u32 s:{512u,1024u,2048u,4096u})historical_read(driver,s,false,true);
     for(u32 s:{512u,1024u,2048u,4096u})for(u32 variant:{12u,30u,1u}){
