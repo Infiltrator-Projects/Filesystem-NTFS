@@ -90,6 +90,15 @@ static void large_units(Driver&d){
             OK(c->create(v,"/child",IFS_FS_ENTRY_DIRECTORY));OK(c->create(v,"/child/proof",IFS_FS_ENTRY_FILE));
             OK(c->write(v,"/child/proof",unit-2,"abcd",4));
             OK(ops->resize(v,h.volume_bytes,0));OK(c->unmount(v));
+            if(unit/record>27){
+                auto mirror=disk.image.data()+u64(number(disk.image.data()+56))*unit;
+                auto mft=disk.image.data()+u64(number(disk.image.data()+48))*unit;
+                REQUIRE(word(mft+27*record+22)&1);
+                for(u32 j=16;j<unit/record;j++){
+                    const auto slot=mirror+j*record;
+                    REQUIRE(!std::memcmp(slot,"FILE",4)&&!word(slot+18)&&!word(slot+22)&&number(slot+44)==j);
+                }
+            }
             OK(c->mount(&ro,&v,&info));char sample[5]{};
             OK(c->read(v,"/child/proof",unit-3,sample,5));REQUIRE(!std::memcmp(sample,"\0abcd",5));
             u64 errors=1;OK(ops->check(v,0,&errors));REQUIRE(!errors);

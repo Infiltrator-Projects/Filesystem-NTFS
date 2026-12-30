@@ -155,6 +155,11 @@
         TRY(write(0,scratch.p,sector));TRY(write(bytes,scratch.p,sector));TRY(flush());
         TRY(write(sector,boot.p+sector,boot_size-sector));TRY(write(2*cluster,used.p,used.size));
         TRY(write(g.mft*cluster,records.p,records.size));
+        // The primary has already been emitted. Reuse its scratch space
+        // to emit native inactive templates in the rest of the mirror.
+        for(u32 i=mirror_live_slots();i<mirror_slots();i++){
+            build_record(rec(i),i,1,0,0);protect(rec(i));
+        }
         TRY(write(g.mirror*cluster,records.p,mirror_size));
         TRY(write(defs*cluster,nt4?old_defs.p:tables::attrdef,definition_size));
         TRY(write(acl*cluster,tables::acl_dir,sizeof(tables::acl_dir)));

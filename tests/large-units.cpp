@@ -3,7 +3,7 @@
 #include "host.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==5);Driver d(argv[1],"ntfs");
-    const u32 unit=std::atoi(argv[3]);REQUIRE(unit==131072||unit==2097152);
+    const u32 unit=std::atoi(argv[3]);REQUIRE(unit==8192||unit==65536||unit==131072||unit==2097152);
     Disk disk(512,128ull<<20);auto h=disk.host(),ro=disk.host(true);auto c=d.c;
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
     if(!std::strcmp(argv[2],"create")){
@@ -17,6 +17,7 @@ int main(int argc,char**argv){
         REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&
                 std::fgetc(f)==EOF&&!std::ferror(f)&&!std::fclose(f));
     }
+    std::printf("Checking %s\n",argv[4]);
     OK(c->mount(&ro,&v,&info));REQUIRE(info.block_bytes==unit);
     const char*word=!std::strcmp(argv[2],"create")?"abcd":"WXYZ";
     char data[5]{};OK(c->read(v,"/wide",unit-3,data,5));

@@ -6,6 +6,11 @@
     // NTFS mirrors at least four FILE records or a complete cluster.
     // Check its physical run against the boot record before updating it.
     u32 mirror_slots()const{return max(4,g.C/g.R);}
+    // Windows maintains the system records within the first cluster.
+    // Additional space in a large 3.1 mirror contains unused FILE slots.
+    // Do not install live user files there. A later Windows edit would
+    // leave their copies stale even after a successful clean dismount.
+    u32 mirror_live_slots()const{return short_files?mirror_slots():min(16,mirror_slots());}
     struct MirrorPlan {
         Buffer before,after;
         u32 damaged=0;
@@ -58,7 +63,7 @@
                 // On large-cluster media, entries beyond the first
                 // system records can still be unused FILE templates.
                 // They cannot establish the contents of a live record.
-                if(g.C<=65536||i<16||r16(p+22)||r16(p+18)||r64(p+8)||
+                if(i<mirror_live_slots()||r16(p+22)||r16(p+18)||r64(p+8)||
                    r64(p+32)||r32(p+44)!=i||r16(p+4)!=48)return corrupt;
                 TRY(visit(p,g.R,[](Attr a){return a.remote()?corrupt:ok;}));
             }

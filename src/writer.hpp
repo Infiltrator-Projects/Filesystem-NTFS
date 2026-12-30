@@ -6,7 +6,7 @@
         if(before>=8&&before<=508)w16(disk.p+r16(disk.p+4),r16(rec(i)+before));
         protect(disk.p);
         TRY(transfer(attr(rec(0),stream),u64(i)*g.R,disk.p,g.R,true));
-        if(i<mirror_slots())TRY(write(g.mirror*g.C+u64(i)*g.R,disk.p,g.R));
+        if(i<mirror_live_slots())TRY(write(g.mirror*g.C+u64(i)*g.R,disk.p,g.R));
         TRY(decode_file(disk.p,g.R,i));
         memcpy(rec(i),disk.p,g.R);return ok;
     }
@@ -758,7 +758,7 @@
         }
         // Write only previously unused space until all new FILEs are durable.
         TRY(next.transfer(data,records.size,next.rec(count),bytes-records.size,true));
-        const u64 mirrored=min(new_count,mirror_slots())*g.R;
+        const u64 mirrored=min(new_count,mirror_live_slots())*g.R;
         if(mirrored>records.size)
             TRY(write(g.mirror*g.C+records.size,next.rec(count),mirrored-records.size));
         TRY(flush());failed=true;TRY(set_dirty(true));TRY(store_map(map.p));TRY(flush());

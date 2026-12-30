@@ -25,7 +25,7 @@
         int file_record(u32 id,u8*decoded){
             if(decoded)protect(decoded);
             TRY(stage(attr(v.rec(0),stream),u64(id)*v.g.R,decoded,v.g.R));
-            if(id<v.mirror_slots())TRY(stage({},mirror*v.g.C+u64(id)*v.g.R,decoded,v.g.R));
+            if(id<v.mirror_live_slots())TRY(stage({},mirror*v.g.C+u64(id)*v.g.R,decoded,v.g.R));
             return ok;
         }
         int put_part(Part&p,Buffer&data){

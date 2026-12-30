@@ -97,7 +97,7 @@ jobs:
           mkdir media
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/large-units.cpp -ldl -o build/large
-          for unit in 131072 2097152; do
+          for unit in 8192 65536 131072 2097152; do
             build/large build/NTFS.so create "$unit" "media/large-$unit.img"
           done
           build/exchange build/NTFS.so create media/provider.img
@@ -159,7 +159,7 @@ jobs:
           make PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/windows-exchange.cpp -ldl -o build/exchange
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/large-units.cpp -ldl -o build/large
-          for unit in 131072 2097152; do
+          for unit in 8192 65536 131072 2097152; do
             build/large build/NTFS.so returned "$unit" "media/large-$unit-return.img"
             build/large build/native/NTFS.so returned "$unit" "media/large-$unit-return.img"
             build/large build/NTFS.so returned "$unit" "media/reference-$unit-return.img"

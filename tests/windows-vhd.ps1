@@ -62,7 +62,7 @@ $bytes = 128MB
 $failed = $false
 $kinds = @('native','provider','early-30','early-12')
 $hasEfs = $false
-if (!$VerifyReturn) { $kinds += @('reference-131072','reference-2097152','large-131072','large-2097152','mft-512','mft-full-512','mft-external-512','efs') }
+if (!$VerifyReturn) { $kinds += @('reference-8192','reference-65536','reference-131072','reference-2097152','large-8192','large-65536','large-131072','large-2097152','mft-512','mft-full-512','mft-external-512','efs') }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
