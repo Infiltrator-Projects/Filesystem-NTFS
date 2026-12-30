@@ -4,6 +4,13 @@ set -euo pipefail
 export LC_ALL=C
 module=$1
 readelf -hW "$module" | grep -F "DYN (Shared object file)" >/dev/null
+# The Common V2 firmware loader accepts the base amd64 ELF profile.
+# Some host toolchains enable a GNU property segment by default.
+headers=$(readelf -lW "$module")
+if grep -Eq '^[[:space:]]*GNU_PROPERTY[[:space:]]' <<<"$headers"; then
+    echo "Unexpected GNU property segment in the firmware module" >&2
+    exit 1
+fi
 imports=$(nm -Du "$module")
 dynamic=$(readelf -dW "$module")
 sections=$(readelf -SW "$module")

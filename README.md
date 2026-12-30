@@ -100,6 +100,8 @@ The release installer requires Git, the build tools listed above and a writable 
 
 ## Signed UEFI boot tests
 
+The freestanding amd64 target uses the base instruction set for portable builds. The module explicitly disables the build host’s default CET code generation because Boot rejects the extra GNU property segment. The build checks for that segment after linking. The existing RELRO, non-executable stack and immediate binding options remain in force.
+
 The release workflow extracts this revision's portable DEB and tests its single driver with the [pinned BOOT loader](https://github.com/Infiltrator-Projects/Boot/tree/81c8f77bf41bf36a36dcf314245d27d1740d4639). Each job uses a fresh QEMU guest and disposable OVMF variables. The test creates a filesystem, writes a signed EFI payload, boots it and requires successful exit from Boot Services. A second boot loads a distribution kernel and RAM disk from the filesystem and checks the kernel release and early userspace result. Both tests verify Common V2 selection and compare the data volume byte for byte afterwards.
 
 The matrix covers 512 and 4096-byte logical sectors. Check the two signed boot jobs for the exact commit. These tests do not mount the volume as the kernel's root filesystem. They do not install packages or enrol keys on a user's computer.

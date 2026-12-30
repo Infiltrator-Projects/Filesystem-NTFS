@@ -7,7 +7,7 @@ B ?= $(if $(filter aggressive,$(PROFILE)),build/native,build)
 PROFILE ?= portable
 INCLUDES := -Iinclude -Imodule
 WARN := -Wall -Wextra -Wpedantic -Werror -Wno-missing-field-initializers
-FLAGS := -std=c++20 $(WARN) $(INCLUDES) -ffreestanding -mno-red-zone -fPIC -fno-stack-protector -fno-tree-loop-distribute-patterns -fno-builtin -fvisibility=hidden -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fno-unwind-tables
+FLAGS := -std=c++20 $(WARN) $(INCLUDES) -ffreestanding -fcf-protection=none -mno-red-zone -fPIC -fno-stack-protector -fno-tree-loop-distribute-patterns -fno-builtin -fvisibility=hidden -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fno-unwind-tables
 LINK := -shared -nostdlib -Wl,--version-script=module/v2-only.map,-z,defs,-z,now,-z,relro,-z,noexecstack,--gc-sections
 ifeq ($(PROFILE),portable)
 OPT := -O2 -march=x86-64 -mtune=generic
