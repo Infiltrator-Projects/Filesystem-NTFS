@@ -9,7 +9,12 @@ struct Gate {
     bool entered=!__atomic_test_and_set(&held,__ATOMIC_ACQUIRE);
     ~Gate(){if(entered)__atomic_clear(&held,__ATOMIC_RELEASE);}
 };
-struct Slot {uintptr_t id;Volume*v;};
+struct OpenFile {
+    static void* operator new(size_t,void*storage) noexcept{return storage;}
+    OpenFile*next;uintptr_t token;u64 ref;
+    u32 flags,position;bool directory;
+};
+struct Slot {uintptr_t id;Volume*v;OpenFile*first=nullptr;};
 static Slot slots[32];
 static uintptr_t next_id;
 static Slot*find(void*handle){
@@ -54,6 +59,7 @@ static int mount(const Host*h,void**out,Info*info){
 }
 static int unmount(void*handle){
     LEASE;
+    if(slot->first)return busy;
     const Host h=v.h;int rc=v.failed?io:ok;
     *slot={};v.~Volume();h.release(h.context,&v);return rc;
 }
@@ -86,6 +92,12 @@ static int edit(void*handle,const Change&ch){
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!ch.path||!ch.path[0]||(ch.op==Edit::write&&((!ch.data&&ch.count)||ch.offset>UINT64_MAX-ch.count)))return invalid;
+    // The portable flags have no share-delete request. Retain the
+    // referenced object until every local handle has closed.
+    if(ch.op==Edit::unlink&&slot->first){
+        Node n;TRY(v.find(ch.path,n));
+        for(auto f=slot->first;f;f=f->next)if(f->ref==reference(v.rec(n.id)))return busy;
+    }
     return v.change(ch);
 }
 static int write(void*h,const char*p,u64 at,const void*data,u32 count){return edit(h,{Edit::write,p,nullptr,at,data,count});}
@@ -344,6 +356,11 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,"system.ntfs_file_reference")){
+        if(!v.user_record(n.id))return denied;
+        *size=8;if(cap<8)return full;
+        w64((u8*)out,reference(v.rec(n.id)));return ok;
+    }
     if(equal(key,"system.ntfs_object_id"))return v.read_object(n.id,false,out,cap,size);
     if(equal(key,"system.ntfs_object_id_extended"))return v.read_object(n.id,true,out,cap,size);
     if(equal(key,"system.ntfs_dos_name"))return v.read_alias(path,n.id,out,cap,size);
@@ -395,7 +412,8 @@ constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
     IFS_FS_META_GET_ACL|IFS_FS_META_SET_ACL|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR},
     get_times,set_times,symlink,readlink,hardlink,get_property,set_property,get_acl,set_acl};
 constexpr IfsFsStreamsOpsV2 streams{{2,sizeof(streams),5,0,IFS_FS_STREAM_ALL},list_stream,read_stream,write_stream,remove_stream};
-constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
+#include "handles.hpp"
+constexpr const Group*groups[]={&core.header,&handles.header,&volume.header,&defrag.header,&space.header,&geometry.header,
                                  &metadata.header,&streams.header};
 constexpr u64 mask(){
     u64 m=0;for(auto*g:groups)m|=IFS_FS_GROUP_BIT(g->group_id);return m;

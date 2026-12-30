@@ -5,8 +5,8 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | Native | 21 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
-| Tested | 65 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 35 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Tested | 66 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Partial | 34 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 11 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
@@ -107,11 +107,11 @@ Cover $FILE_NAME, $UpCase, $INDEX_ROOT and $INDEX_ALLOCATION. Distinguish physic
 | D-07 | Tested | Index shrink | Rebuild parent entries and reclaim surplus pages as keys disappear. Check ordered walks after changes. | [deep.py](../tests/deep.py), [deep.cpp](../tests/deep.cpp) |
 | D-08 | Partial | Index limits | The builder caps keys at 16384 and pages at 4096. Full large-directory support and arbitrary external page sizes remain open. | [index.hpp](../src/index.hpp) |
 | D-09 | Native | Hard-link identity | Mutations through one name remain visible through other aliases and named streams on both sides of a Windows exchange. | [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
-| D-10 | Partial | Link ceiling and open deletion | Same-inode updates work. Every Windows link-count boundary, delete-pending handle and rename-replacement case remains unqualified. | [writer.hpp](../src/writer.hpp), [expansion.hpp](../src/expansion.hpp) |
+| D-10 | Partial | Link ceiling and open deletion | Local open handles block unlink through any hard link. Renames and writes retain the same identity. Windows share-delete, pending deletion, every link boundary and replacement remain open. | [writer.hpp](../src/writer.hpp), [handles.hpp](../src/handles.hpp), [handles.hpp](../tests/handles.hpp) |
 | D-11 | Native | 8.3 and paired names | Verify explicit aliases, shared long and short names and retention after linked edits on current Windows. | [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 | D-12 | Partial | DOS alias generation | The setter accepts printable ASCII 8.3 names. OEM conversion, automatic hashed aliases and all collision cycles remain open. | [native_metadata.hpp](../src/native_metadata.hpp) |
 | D-13 | Tested | Directory operations | Create nested paths, reject nonempty removal and cycles, and update both parents in moves. | [test_contract.cpp](../tests/test_contract.cpp), [writer.hpp](../src/writer.hpp) |
-| D-14 | Partial | Lookup by native identifier | The driver validates internal FILE references. A general open-by-ID facility and complete NT namespace paths are absent. | [volume.hpp](../src/volume.hpp) |
+| D-14 | Tested | Lookup by native identifier | Open live user files and directories by sequence-qualified 64-bit reference and 3.x object ID. Verify the directory link, reject stale slots and retain handles across moves. ID locators are private to this provider. Full Win32 namespace policy is tracked by D-04. | [handles.hpp](../src/handles.hpp), [object_id.hpp](../src/object_id.hpp), [handles.hpp](../tests/handles.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 
 ## File attributes, streams and storage
 
@@ -211,7 +211,7 @@ Use the Windows functionality table sections on limits and quotas and [change jo
 | Q-08 | Tested | Scrub, trim and synchronisation | Use host barriers and a freshly audited free map for discard. Scrub checks structure and readability, without a general data checksum. | [maintenance.hpp](../tests/maintenance.hpp) |
 | Q-09 | Partial | Native file-system check | Mirror, object association and ownership checks are implemented. General CHKDSK-equivalent recovery for lost clusters, orphan records, indexes and security descriptors is outstanding. | [relocation.hpp](../src/relocation.hpp) |
 | Q-10 | Partial | Volume expansion and shrink | Grow and shrink offline, move the allocation map, MFT mirror and clean log when needed, resize the bad-cluster stream and update the root index and both boot copies. Refuse other occupied tail clusters. Moving arbitrary data, online changes and power failure recovery remain open. | [resize.hpp](../src/resize.hpp), [resize.hpp](../tests/resize.hpp), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
-| Q-11 | Partial | Online operating-system semantics | Offline exclusive writes cannot establish native cache, oplock, share-mode, section mapping or live-open semantics. | [provider.cpp](../src/provider.cpp) |
+| Q-11 | Partial | Online operating-system semantics | Positioned handles and directory cursors work within a mounted session. Offline exclusive writes cannot establish native cache, oplock, share-mode, mapping or concurrent open semantics. | [provider.cpp](../src/provider.cpp), [handles.hpp](../src/handles.hpp), [handles.hpp](../tests/handles.hpp) |
 | Q-12 | Open | Physical system qualification | No complete original Windows system boot, real firmware or physical power-loss qualification across all revisions. | [uefi.sh](../tests/uefi.sh) |
 | Q-13 | Tested | Partition boundaries | Verify host GPT planning and backup-before-primary publication separately from the original NTFS structures. | [gpt.hpp](../src/gpt.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
 

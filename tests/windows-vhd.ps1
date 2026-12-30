@@ -16,6 +16,17 @@ public static class NativeEA {
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input,
         uint inputLength, [Out] byte[] output, uint capacity, out uint actual, IntPtr asyncState);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, [Out] byte[] info);
+    public static ulong FileReference(string path) {
+        using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+            // BY_HANDLE_FILE_INFORMATION ends with nFileIndexHigh, nFileIndexLow.
+            var info = new byte[52];
+            if (!GetFileInformationByHandle(file.SafeFileHandle, info))
+                throw new IOException("GetFileInformationByHandle failed on " + path);
+            return ((ulong)BitConverter.ToUInt32(info,44)<<32) | BitConverter.ToUInt32(info,48);
+        }
+    }
     public static byte[] ObjectId(string path) {
         using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
             var result = new byte[64];
@@ -165,6 +176,10 @@ foreach ($kind in $kinds) {
                 [IO.File]::ReadAllText("$drive\lab\f-54") -cne 'grown' -or
                 [IO.File]::ReadAllText("$drive\new-link") -cne $linked -or
                 [IO.File]::Exists($aliasPath)) { throw "Mixed FILE edits failed on $kind" }
+            $refBytes = [IO.File]::ReadAllBytes("$drive\lab\reference")
+            if ($refBytes.Length -ne 8 -or [BitConverter]::ToUInt64($refBytes,0) -ne
+                [NativeEA]::FileReference("$drive\lab\f-54")) { throw "Native FILE reference mismatch on $kind" }
+            Write-Output "Windows verified the sequence-qualified FILE reference on $kind"
             $autoId = [NativeEA]::ObjectId("$drive\lab\f-54")
             if (($autoId[7] -band 240) -ne 64 -or ($autoId[8] -band 192) -ne 128) { throw "GUID layout on $kind" }
             for ($i = 0; $i -lt 16; $i++) {

@@ -135,6 +135,12 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     constexpr char key[]="system.ntfs_object_id";
     u8 original[64]{},assigned[64]{},observed[64]{};
     OK(m->get_xattr(v,"/alias",key,original,64,&n));REQUIRE(n==64);
+    auto handles=(const IfsFsHandlesV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_HANDLES);
+    char locator[42]="objectid:",native[6]{};
+    for(u32 j=0;j<16;j++)std::snprintf(locator+9+2*j,3,"%02x",unsigned(original[j]));
+    void*opened=nullptr;OK(handles->open(v,locator,IFS_FS_OPEN_READ,&opened));
+    OK(handles->pread(v,opened,0,native,sizeof native,&n));
+    REQUIRE(n==6&&!std::memcmp(native,"native",6));OK(handles->close(v,opened));
     OK(c->write(v,"/alias",0,"edited",6));
     OK(c->write(v,"/lab/proof.bin",0,"checked!",8));
     OK(a->write(v,"/lab/proof.bin","test",0,"mixed",5,&n));REQUIRE(n==5);
@@ -152,7 +158,11 @@ static void migrated(Driver&driver,Disk&disk,const char*output){
     constexpr char ensure[]="system.ntfs_object_id_ensure";
     OK(m->set_xattr(v,"/lab/f-54",ensure,nullptr,0,0));
     auto saved=disk.io.writes;OK(m->set_xattr(v,"/lab/f-54",ensure,nullptr,0,0));
-    REQUIRE(saved==disk.io.writes);OK(c->unmount(v));
+    REQUIRE(saved==disk.io.writes);
+    u64 ref=0;OK(m->get_xattr(v,"/lab/f-54","system.ntfs_file_reference",&ref,8,&n));
+    REQUIRE(n==8);OK(c->create(v,"/lab/reference",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/lab/reference",0,&ref,8));
+    OK(c->unmount(v));
     for(u32 slot:{0u,3u,5u,first,first+1,first+2})check_header(slot,42);
     check_header(modern,48);
     OK(c->mount(&ro,&v,&info));REQUIRE(info.variant==version);

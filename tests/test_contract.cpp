@@ -9,6 +9,7 @@
 #include "mirror.hpp"
 #include "boot-recovery.hpp"
 #include "objects.hpp"
+#include "handles.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -334,9 +335,9 @@ int main(int argc,char**argv){
     const u64 groups=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
-        IFS_FS_GROUP_BIT(IFS_FS_GROUP_STREAMS);
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_STREAMS)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_HANDLES);
     REQUIRE(driver.api->group_mask==groups);
-    REQUIRE(!driver.api->query_group(IFS_FS_GROUP_HANDLES,2,2));
+    for(u32 s:{512u,4096u})for(u32 v:{1u,30u,12u})handle_exchange(driver,s,v);
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_SNAPSHOTS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
     test_resize(driver);

@@ -133,3 +133,47 @@
         }
         return exists;
     }
+
+    int live_node(u64 ref,Node&n)const{
+        const u64 slot=ref&0xffffffffffffULL;
+        if(!active(slot)||reference(rec(slot))!=ref||r64(rec(slot)+32)||!r16(rec(slot)+18))return missing;
+        return node(slot,"",n);
+    }
+    // Re-resolve one real directory entry from the current FILE_NAME.
+    // Locate by parent sequence as well as child sequence, including
+    // after a rename, new hard link or attribute-list repack.
+    int reference_name(u64 ref,u32&parent,char*name)const{
+        Node n;TRY(live_node(ref,n));
+        if(!user_record(n.id))return denied;
+        const auto a=logical_attr(n.id,filename);if(!valid_name(a))return corrupt;
+        const auto p=a.value();const u64 owner_ref=r64(p),slot=owner_ref&0xffffffffffffULL;
+        if(!active(slot)||reference(rec(slot))!=owner_ref||!(r16(rec(slot)+22)&2))return corrupt;
+        if(logical_attr(slot,reparse))return unsupported;
+        parent=slot;return decode(p+66,p[64],name,768);
+    }
+    // The handle interface carries a string locator. Absolute paths keep
+    // their ordinary interpretation. Only a handle open accepts an ID.
+    int by_id(const char*path,Node&n)const{
+        const auto size=len(path);
+        const bool object=size==41&&same(path,"objectid:",9);
+        if(!object&&(size!=23||!same(path,"fileid:",7)))return invalid;
+        const auto digits=path+(object?9:7);u8 bytes[16]{};u64 ref=0;
+        for(u32 i=0;i<(object?32u:16u);i++){
+            const char c=digits[i];
+            const u8 value=c>='0'&&c<='9'?c-'0':c>='A'&&c<='F'?c-'A'+10:c>='a'&&c<='f'?c-'a'+10:16;
+            if(value>15)return invalid;
+            if(object)bytes[i/2]=u8((bytes[i/2]<<4)|value);
+            else ref=(ref<<4)|value;
+        }
+        if(object){
+            u32 catalog;Catalog table("$O",0x13,4);TRY(object_table(table,catalog));
+            for(u32 j=0;j<table.used;j++){
+                auto p=table.data()[j].bytes;
+                if(same(bytes,p+16,16)){ref=r64(p+32);break;}
+            }
+            if(!ref)return missing;
+        }
+        u32 parent,i;char name[768];TRY(reference_name(ref,parent,name));
+        TRY(lookup(parent,name,i));if(reference(rec(i))!=ref)return missing;
+        return node(i,name,n);
+    }

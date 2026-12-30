@@ -339,10 +339,10 @@
         });
     }
     bool parent_needs_slots=false;
-    int change(const Change&ch){
+    int change(const Change&ch,u64 open_ref=0){
         for(;;){
             parent_needs_slots=false;
-            int rc=change_once(ch);
+            int rc=change_once(ch,open_ref);
             if(rc!=full||!parent_needs_slots||failed)return rc;
             // Discard the unswitched plan before MFT growth invalidates
             // its record pointers. Then resolve both parents afresh.
@@ -350,11 +350,15 @@
             TRY(grow_mft());
         }
     }
-    int change_once(const Change&ch){
+    int change_once(const Change&ch,u64 open_ref){
         u32 parent,i;char name[768];
-        TRY(resolve(ch.path,parent,name));TRY(editable_name(name));
-        TRY(prepare_writer());
+        if(open_ref){
+            if(ch.op!=Edit::write&&ch.op!=Edit::shrink)return invalid;
+            TRY(reference_name(open_ref,parent,name));
+        }else TRY(resolve(ch.path,parent,name));
+        TRY(editable_name(name));TRY(prepare_writer());
         int status=lookup(parent,name,i);
+        if(open_ref&&!status&&reference(rec(i))!=open_ref)return missing;
         bool inherit_efs=false,inherit_compression=false;
         if(ch.op==Edit::create){
             if(nt4&&ch.to)return unsupported;
