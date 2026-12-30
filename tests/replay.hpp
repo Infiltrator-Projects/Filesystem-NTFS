@@ -90,4 +90,80 @@ static void active_log(Driver&d,Disk&disk){
         OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::puts("LFS 1.1 Windows checkpoint, packed transaction undo, redo, torn log and remount PASS");
+    // Two transactions change the same bytes. Issue the second page
+    // both adjacent to the first and across the circular log boundary.
+    // Observe the original FILE, its intermediate and its final image.
+    for(u32 trial=0;trial<9;trial++){
+        std::memcpy(disk.image.data(),prior.data(),prior.size());
+        const auto size=get(head+72);
+        const bool wrap=trial>=4,undo=trial==3||trial==5;
+        const u64 block=wrap?size-4096:16384,next=wrap?16384:block+4096;
+        auto a=locate(block),b=locate(next);
+        auto original=prior.data()+(page-disk.image.data());
+        std::memcpy(a,original,4096);std::memcpy(b,original,4096);
+        fix(a,false);fix(b,false);std::memset(a+328,0,4096-328);std::memset(b+64,0,4096-64);
+        const u64 sequence=(checkpoint|mask)+1;
+        const u64 first=sequence+(block+64)/8;
+        const u64 second=sequence+(wrap?mask+1:0)+(next+64)/8;
+        put(a+64,first);put(a+168,first+13);put(a+224,first);put(a+320,first);
+        auto transaction=[&](u8*pt,u64 lsn,const char*newvalue,const char*oldvalue,bool done){
+            auto frame=[&](u32 offset,u32 size,u32 op,u64 prev){
+                u8*p=pt+offset;put(p,lsn+offset/8);put(p+8,prev);
+                put(p+24,size,4);put(p+28,get(head+132,2),2);
+                put(p+32,1,4);put(p+36,24,4);
+                auto q=p+48;put(q,op,2);put(q+4,40,2);put(q+12,24,2);put(q+32,UINT64_MAX);
+                return q;
+            };
+            auto opened=frame(0,80,28,0);
+            put(opened+6,40,2);put(opened+8,80,2);put(opened+40,UINT32_MAX,4);put(opened+48,0x80,4);
+            put(opened+56,get(disk.image.data()+mft[0].physical_offset+16,2)<<48);
+            auto edit=frame(128,56,7,lsn);
+            put(edit+2,7,2);put(edit+6,8,2);put(edit+8,48,2);put(edit+10,8,2);put(edit+14,1,2);
+            put(edit+16,attr,2);put(edit+18,data-attr,2);put(edit+20,(relative%4096)/512,2);
+            put(edit+22,2,2);put(edit+24,relative/4096);put(edit+32,slot/4096);
+            std::memcpy(edit+40,newvalue,8);std::memcpy(edit+48,oldvalue,8);
+            if(done){
+                auto finish=frame(232,40,27,lsn+16);
+                put(finish+2,1,2);put(finish+8,40,2);
+            }
+        };
+        transaction(a+328,first+33,"external","previous",true);
+        transaction(b+64,second,"verified","external",!undo);
+        const u64 tip=second+(undo?16:29);
+        put(a+8,first+62);put(a+32,first+62);put(a+24,648,2);
+        put(b+8,tip);put(b+32,tip);put(b+24,undo?296:384,2);
+        put(a+20,2,2);put(a+22,1,2);put(b+20,2,2);put(b+22,2,2);
+        if(trial==0)b[192+48+48]^=1; // Broken chain of before-images.
+        if(trial==1)put(b+22,1,2); // Missing second page in the group.
+        if(trial==2)put(b+192+8,first+49); // Cross-transaction pointer.
+        fix(a,true);fix(b,true);
+        if(trial==4)a[510]^=1;
+        if(undo||trial==6||trial==7){
+            fix(file,false);std::memcpy(file+data,trial==6?"external":"verified",8);
+            put(file+8,trial==6?first+49:second+16);fix(file,true);
+        }
+        for(u32 j=0;j<2;j++){
+            auto copy=locate(j*4096);fix(copy,false);auto r=copy+48;
+            put(r,tip);put(r+14,0,2);put(r+32,undo?56:40,4);put(r+64,first);put(r+72,first+13);
+            fix(copy,true);
+        }
+        auto writes=disk.io.writes;
+        if(trial<3||trial==4){
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
+            continue;
+        }
+        OK(c->mount(&rw,&v,&info));REQUIRE(writes==disk.io.writes);
+        u64 repaired=0;
+        if(trial==6){
+            b[192+48+40]^=1;
+            REQUIRE(d.v->repair(v,0,&repaired)!=0&&writes==disk.io.writes);
+            b[192+48+40]^=1;OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+        }
+        OK(d.v->repair(v,0,&repaired));REQUIRE(repaired==1);
+        writes=disk.io.writes;OK(d.df->recover(v,0,&repaired));REQUIRE(!repaired&&disk.io.writes==writes);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        char actual[8];OK(c->read(v,name,0,actual,8));REQUIRE(!std::memcmp(actual,undo?"external":"verified",8));
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("LFS 1.1 two pages, circular wrap, overlapping transactions, partial commit and changed media PASS");
 }
