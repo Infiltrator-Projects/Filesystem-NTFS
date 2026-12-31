@@ -10,6 +10,7 @@
 #include "mirror.hpp"
 #include "namespace.hpp"
 #include "windows-names.hpp"
+#include "point-edits.hpp"
 #include "boot-recovery.hpp"
 #include "early-windows.hpp"
 #include "checkpoint.hpp"
@@ -459,6 +460,7 @@ int main(int argc,char**argv){
         boot_repair(driver,disk,variant);
         lost_key(driver,disk);
         windows_names(driver,disk,variant);
+        if(variant!=12)point_edits(driver,disk);
     }
     continuation_history(driver);
     for(u32 s:{512u,1024u,2048u,4096u}){

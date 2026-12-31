@@ -455,7 +455,8 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     const bool object=equal(key,"system.ntfs_object_id"),extended=equal(key,"system.ntfs_object_id_extended");
     const bool ensure=equal(key,"system.ntfs_object_id_ensure"),patch=equal(key,"system.ntfs_ea_update");
     const bool reserve=equal(key,"system.ntfs_allocation_size"),zero=equal(key,"system.ntfs_zero_data");
-    if(flags||(!reserve&&!zero&&!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
+    const bool detach=equal(key,"system.ntfs_reparse_remove");
+    if(flags||(!detach&&!reserve&&!zero&&!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
     if(ensure&&bytes)return invalid;
     if(!ensure&&!dos&&!ea&&!object&&!extended&&!data)return invalid;
     ACTIVE;
@@ -476,7 +477,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(object||extended)return v.write_object(n,(const u8*)data,bytes,extended);
     if(dos)return v.write_alias(path,n.id,(const u8*)data,bytes);
     if(ea)return v.write_eas(n.id,(const u8*)data,bytes);
-    return v.attach_link(n,(const u8*)data,bytes);
+    return v.attach_link(n,(const u8*)data,bytes,detach);
 }
 static int get_acl(void*handle,const char*path,void*out,u32 cap,u32*size){
     if(!size||(!out&&cap))return invalid;

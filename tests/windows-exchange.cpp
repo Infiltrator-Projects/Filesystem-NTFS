@@ -16,6 +16,7 @@
 #include "mirror.hpp"
 #include "namespace.hpp"
 #include "windows-names.hpp"
+#include "point-edits.hpp"
 #include "boot-recovery.hpp"
 #include "bad-clusters.hpp"
 // Build a controlled FILE_NAME namespace pair inside a dedicated
@@ -465,6 +466,7 @@ int main(int argc,char**argv){
         if(argc==6&&(!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea"))){
             lost_key(driver,disk);
             windows_names(driver,disk,1);
+            point_edits(driver,disk);
             paired_names(driver,disk);
             active_log(driver,disk);
             log_write(driver,disk);

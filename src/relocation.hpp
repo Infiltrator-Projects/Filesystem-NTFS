@@ -91,7 +91,7 @@
         if(dirty||log_active)return corrupt;
         if(!nt4){
             u32 slot;Catalog ids("$O",0x13,4);
-            TRY(object_table(ids,slot));
+            TRY(object_table(ids,slot));TRY(check_points());
         }
         dirty=true;return ok;
     }
@@ -332,7 +332,9 @@
     int prepare_writer(){
         if(readonly(h))return denied;
         if(!write_ready){
-            TRY(audit(false,true));TRY(check_names());TRY(locate_journal(journal_slot));TRY(locate_quota());write_ready=true;
+            TRY(audit(false,true));TRY(check_names());
+            if(!nt4)TRY(check_points());
+            TRY(locate_journal(journal_slot));TRY(locate_quota());write_ready=true;
         }
         return ok;
     }
@@ -437,7 +439,7 @@
         Volume fresh(ro);TRY(fresh.open());TRY(fresh.audit(false,false));TRY(fresh.check_names());
         if(!fresh.nt4){
             u32 slot;Catalog ids("$O",0x13,4);
-            TRY(fresh.object_table(ids,slot));
+            TRY(fresh.object_table(ids,slot));TRY(fresh.check_points());
         }
         return ok;
     }

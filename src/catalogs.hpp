@@ -122,6 +122,36 @@
         }
         return ok;
     }
+    // Check the tag and file reference without following links or
+    // interpreting the payload of a third-party reparse point.
+    int check_points()const{
+        Buffer seen;TRY(seen.alloc(h,ceildiv(loaded,8)));
+        u32 slot;const int rc=lookup(11,"$Reparse",slot);
+        if(rc!=ok&&rc!=missing)return rc;
+        if(rc==ok){
+            Catalog table("$R",0x13,3);TRY(read_catalog(slot,table));
+            for(u32 j=0;j<table.used;j++){
+                if(cancelled(h))return busy;
+                const auto key=table.data()[j].bytes+16;
+                const u64 ref=r64(key+4),id=ref&0xffffffffffffULL;
+                if(id>=loaded||!active(id)||reference(rec(id))!=ref||
+                   r64(rec(id)+32)||bit(seen.p,id))return corrupt;
+                auto a=logical_attr(id,reparse);
+                if(!a||a.size()<8||a.size()>16384||a.initial()!=a.size())return corrupt;
+                u8 header[8];TRY(transfer(a,0,header,sizeof header));
+                if(r32(header)!=r32(key))return corrupt;
+                mark(seen.p,id,true);
+            }
+        }
+        for(u32 i=scan_start();i<loaded;i++)if(active(i)&&!r64(rec(i)+32)&&user_record(i)){
+            if(cancelled(h))return busy;
+            const auto si=attr(rec(i),standard);
+            if(!si||si.remote()||si.size()<36)return corrupt;
+            const bool flagged=(r32(si.value()+32)&0x400)!=0;
+            if(flagged!=bool(logical_attr(i,reparse))||flagged!=bit(seen.p,i))return corrupt;
+        }
+        return ok;
+    }
     int reparse_key(EditSet&t,u64 ref,u32 tag,bool remove){
         u32 id;TRY(lookup(11,"$Reparse",id));
         Catalog table("$R",0x13,3);TRY(read_catalog(id,table));
@@ -154,31 +184,86 @@
         if(b.local(reparse,p,total))TRY(stage_bytes(t,b,reparse,"",p,total));
         return reparse_key(t,reference(b.r),tag,false);
     }
-    int attach_link(const Node&n,const u8*data,u32 bytes){
-        if(nt4)return unsupported;
-        if(logical_attr(n.id,ea_info)||logical_attr(n.id,ea_data))return unsupported;
-        if(!user_record(n.id)||n.attrs&0x4401||listed(n.id)||r16(rec(n.id)+18)!=1)return denied;
-        const bool directory=n.type==dir;
-        if(!directory&&(n.type!=file||n.size))return invalid;
+    // Windows uses the eight-byte header for symlinks and junctions.
+    // Third-party metadata uses REPARSE_GUID_DATA_BUFFER instead. Limit
+    // opaque support to ordinary low-word IDs with no name-surrogate bit.
+    // Preserve the owner's GUID and never interpret or follow its data.
+    static bool point_guid(u32 tag){return tag>2&&tag<=0xffff;}
+    int validate_point(const u8*data,u32 bytes,bool directory,bool remove=false)const{
+        if(!data||bytes<8||bytes>16384)return invalid;
+        const u32 tag=r32(data);
+        const bool opaque=point_guid(tag);
+        if(!opaque&&tag!=0xa0000003&&tag!=0xa000000c)return unsupported;
+        const u32 head=opaque?24:8;
+        if(bytes<head||bytes-head!=r16(data+4))return corrupt;
+        if(remove&&(bytes!=head||r16(data+6)))return invalid;
+        if(opaque){
+            bool nonzero=false;
+            for(u32 j=8;j<24;j++)nonzero|=data[j]!=0;
+            return nonzero&&!directory?ok:invalid;
+        }
+        if(remove)return ok;
         Buffer name;TRY(name.alloc(h,24577));u32 size=0;
         TRY(decode_link(data,bytes,directory,(char*)name.p,name.size,&size));
-        const u32 tag=r32(data);
         if(tag==0xa0000003&&(size<5||!same(name.p,"\\??\\",4)))return invalid;
+        return ok;
+    }
+    int current_point(u32 id,Buffer&raw)const{
+        const auto a=attr(rec(id),reparse);
+        if(!a||a.size()<8||a.size()>16384||a.initial()!=a.size()||r16(a.p+12))return corrupt;
+        TRY(load(a,raw,16384));
+        return validate_point(raw.p,raw.size,r16(rec(id)+22)&2);
+    }
+    int attach_link(const Node&n,const u8*data,u32 bytes,bool remove=false){
+        if(nt4)return unsupported;
+        if(logical_attr(n.id,ea_info)||logical_attr(n.id,ea_data))return unsupported;
+        if(!user_record(n.id)||n.attrs&0x4001||listed(n.id)||r16(rec(n.id)+18)!=1)return denied;
+        const bool directory=r16(rec(n.id)+22)&2,replace=n.attrs&0x400;
+        if(!directory&&((!replace&&n.type!=file)||n.size))return invalid;
+        if(handles)for(auto f=*handles;f;f=f->next)if(f->ref==reference(rec(n.id)))return busy;
+        TRY(validate_point(data,bytes,directory,remove));
+        const u32 tag=r32(data);
+        auto old=rec(n.id);
+        if(remove&&!replace)return missing;
         if(directory)TRY(entries(n.id,[](u32,const u8*){return busy;}));
         TRY(prepare_writer());
+        Buffer prior;
+        if(replace){
+            TRY(current_point(n.id,prior));
+            if(tag!=r32(prior.p)||(point_guid(tag)&&!same(data+8,prior.p+8,16)))return denied;
+            auto name=attr(old,filename);
+            if(!valid_name(name)||r32(name.value()+60)!=tag)return corrupt;
+            // Replacement keeps the same $R key. Prove the association
+            // before retiring a single block of the old value.
+            u32 slot;TRY(lookup(11,"$Reparse",slot));
+            Catalog index("$R",0x13,3);TRY(read_catalog(slot,index));
+            u32 found=0;
+            for(u32 i=0;i<index.used;i++){
+                const auto key=index.data()[i].bytes+16;
+                if(r64(key+4)!=reference(old))continue;
+                if(r32(key)!=tag||found++)return corrupt;
+            }
+            if(!found)return corrupt;
+            if(!remove&&prior.size==bytes&&same(prior.p,data,bytes))return ok;
+        }
         EditSet t;TRY(t.prepare(*this,3));TRY(t.add(*this,n.id));
-        auto old=rec(n.id);
         auto b=build_record(t.record(0),n.id,r16(old+16),r16(old+22),1);
+        bool seen=false;
         TRY(visit(old,g.R,[&](Attr a){
-            if(a.type()==reparse)return exists;
+            if(a.type()==reparse){
+                if(!replace||seen||a.p[9])return corrupt;
+                seen=true;return retire(a,t.retired.p);
+            }
             return a.type()<reparse?b.copy(a):ok;
         }));
+        if(seen!=replace)return corrupt;
         auto fn=attr(b.r,filename);
         if(!valid_name(fn))return corrupt;
-        w32(fn.value()+56,r32(fn.value()+56)|0x400);w32(fn.value()+60,tag);
-        auto si=attr(b.r,standard).value();w32(si+32,n.attrs|0x400);w64(si+16,stamp(h));
-        if(b.local(reparse,data,bytes))TRY(stage_bytes(t,b,reparse,"",data,bytes));
+        const u32 flags=remove?0:0x400;
+        w32(fn.value()+56,(r32(fn.value()+56)&~0x400u)|flags);w32(fn.value()+60,remove?0:tag);
+        auto si=attr(b.r,standard).value();w32(si+32,(n.attrs&~0x400u)|flags);w64(si+16,stamp(h));
+        if(!remove&&b.local(reparse,data,bytes))TRY(stage_bytes(t,b,reparse,"",data,bytes));
         TRY(visit(old,g.R,[&](Attr a){return a.type()>reparse?b.copy(a):ok;}));
-        TRY(reparse_key(t,reference(b.r),tag,false));TRY(refresh_names(t,n.id,b.r));
-        return commit(t);
+        if(!replace||remove)TRY(reparse_key(t,reference(b.r),tag,remove));
+        TRY(refresh_names(t,n.id,b.r));return commit(t);
     }

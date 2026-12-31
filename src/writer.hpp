@@ -447,10 +447,7 @@
             if(r32(si.value()+32)&0x400){
                 if(ch.op!=Edit::unlink&&ch.op!=Edit::rename)return unsupported;
                 if(listed(i)||r16(rec(i)+18)!=1)return unsupported;
-                Attr a=attr(rec(i),reparse);if(!a||a.size()<8||a.size()>16384)return corrupt;
-                u8 raw[8];TRY(transfer(a,0,raw,8));
-                if(r32(raw)!=0xa0000003&&r32(raw)!=0xa000000c)return unsupported;
-                if(8u+r16(raw+4)!=a.size())return corrupt;
+                Buffer raw;TRY(current_point(i,raw));
             }else if(!nt4&&attr(rec(i),reparse))return corrupt;
             if(ch.op==Edit::reserve||ch.op==Edit::zero){
                 if(r16(rec(i)+22)&2)return invalid;

@@ -65,7 +65,7 @@
            !same(bitmap.p,mounted.bitmap.p,bitmap.size))return corrupt;
         for(u32 i=0;i<loaded;i++)if(active(i)&&!same(rec(i),mounted.rec(i),g.R))return corrupt;
         TRY(audit(false,true));TRY(load_case());
-        if(!nt4){u32 slot;Catalog ids("$O",0x13,4);TRY(object_table(ids,slot));}
+        if(!nt4){u32 slot;Catalog ids("$O",0x13,4);TRY(object_table(ids,slot));TRY(check_points());}
         LostKey lost;TRY(check_names(&lost));
         if(!lost.name)return ok;
         const u32 parent=lost.parent,child=lost.child;

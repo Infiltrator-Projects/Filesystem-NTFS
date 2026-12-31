@@ -34,7 +34,7 @@ clean:
 	rm -rf build
 
 .PHONY: benchmark exchange packages run
-$(B)/test_contract: tests/test_contract.cpp tests/log-write.hpp tests/log-eof.hpp tests/log-allocation.hpp tests/bad-clusters.hpp tests/resize.hpp tests/historical.hpp tests/continuations.hpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp tests/mirror.hpp tests/namespace.hpp tests/windows-names.hpp tests/mirror-extended.hpp tests/boot-recovery.hpp tests/early-windows.hpp tests/checkpoint.hpp tests/log_v10.hpp tests/space.hpp tests/shortnames.hpp tests/usn.hpp tests/quotas.hpp tests/creator.hpp tests/legacy_attrs.hpp tests/objects.hpp tests/handles.hpp tests/share-delete.hpp $(SO)
+$(B)/test_contract: tests/test_contract.cpp tests/log-write.hpp tests/log-eof.hpp tests/log-allocation.hpp tests/bad-clusters.hpp tests/resize.hpp tests/historical.hpp tests/continuations.hpp tests/native_metadata.hpp tests/maintenance.hpp tests/host.hpp tests/encoding.hpp tests/mirror.hpp tests/namespace.hpp tests/windows-names.hpp tests/point-edits.hpp tests/mirror-extended.hpp tests/boot-recovery.hpp tests/early-windows.hpp tests/checkpoint.hpp tests/log_v10.hpp tests/space.hpp tests/shortnames.hpp tests/usn.hpp tests/quotas.hpp tests/creator.hpp tests/legacy_attrs.hpp tests/objects.hpp tests/handles.hpp tests/share-delete.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/vhd-exchange: tests/vhd-exchange.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"

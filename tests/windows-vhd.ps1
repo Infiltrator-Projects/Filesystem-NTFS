@@ -451,6 +451,19 @@ foreach ($kind in $kinds) {
             }
             [IO.File]::SetAttributes("$drive\names\control", [IO.FileAttributes]::Archive)
             if ([IO.File]::ReadAllText("$drive\names\companion") -cne 'flags') { throw 'Flag update changed file content' }
+            if ([IO.File]::ReadAllText("$drive\point-live") -cne 'target' -or
+                [IO.File]::ReadAllText("$drive\point-plain") -cne 'ordinary' -or
+                [IO.File]::ReadAllText("$drive\opaque-renamed") -cne 'back' -or
+                ![IO.File]::Exists("$drive\point-dir\normal")) { throw "Reparse conversion failed on $kind" }
+            foreach ($name in @('point-live','point-plain','point-dir','opaque-renamed')) {
+                $attrs = [int][IO.File]::GetAttributes("$drive\$name")
+                if ((($attrs -band 0x400) -ne 0) -ne ($name -eq 'point-live')) {
+                    throw "Reparse attribute mismatch on $kind $name"
+                }
+            }
+            [IO.File]::AppendAllText("$drive\point-plain","!")
+            if ([IO.File]::ReadAllText("$drive\point-plain") -cne 'ordinary!') { throw 'Write after detach failed' }
+            Write-Output "Windows verified reparse retargeting, detach and ordinary writes on $kind"
             Write-Output "Windows verified recovered index key, 255 UTF-16 units, temporary and offline flags on $kind"
             Write-Output "Windows verified deferred deletion, the replacement and 1024 live links on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
