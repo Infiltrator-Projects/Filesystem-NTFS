@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "host.hpp"
+#include "mirror-extended.hpp"
 static void shrink_occupied_tail(Driver&driver){
     constexpr u64 MB=1u<<20,initial=16*MB,smaller=8*MB;
     auto c=driver.c;auto ops=driver.v;
@@ -153,6 +154,7 @@ static void large_units(Driver&d){
                 }
             }
             REQUIRE(roots==8);
+            if(unit==8192||unit==65536||unit==2097152)extended_mirror(d,disk,unit);
             OK(c->mount(&h,&v,&info));REQUIRE(info.block_bytes==unit);
             OK(c->create(v,"/child",IFS_FS_ENTRY_DIRECTORY));OK(c->create(v,"/child/proof",IFS_FS_ENTRY_FILE));
             OK(c->write(v,"/child/proof",unit-2,"abcd",4));

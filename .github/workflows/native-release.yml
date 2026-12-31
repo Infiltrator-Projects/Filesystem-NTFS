@@ -320,7 +320,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Optionally initialise an LFS 1.1 checkpoint at format time. Log creation, extension and deletion of supported resident named streams. Verify recovery following interrupted transactions. Protect Windows maintenance files and read native TxF metadata and repair configuration. The specification audit lists the remaining recovery and interoperability limits."
+              --notes "Freestanding Common V2 driver and offline installer. Recover up to sixteen mirrored MFT system records according to cluster size. Restore a missing FILE signature only when every remaining protected byte agrees. Exercise recovery on both Windows media origins and verify cold restarts at two native log wrap boundaries."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

@@ -20,10 +20,18 @@
         u32 damaged=0;
         bool full_cluster=false;
     } backup,primary;
-    // Only a failed update sequence permits replacing a primary FILE.
-    // The survivor must match all 510 header bytes (including LSN and
-    // fixup array). Contradictory surviving sector payloads are fatal.
+    // Limit recovery to the mandatory system prefix, even if a third
+    // party has filled the rest of a large mirror with live records.
+    u32 recovery_slots()const{return min(16,mirror_slots());}
+    static bool lost_signature(const u8*p){
+        return !r32(p)||r32(p)==UINT32_MAX||same(p,"BAAD",4);
+    }
+    // A missing FILE signature requires exact agreement on all other
+    // bytes. Never combine that inference with an unrelated torn sector.
+    // For a failed update sequence the complete header must survive.
     int compatible_copy(const u8*before,const u8*source)const{
+        if(lost_signature(before))
+            return same(source,"FILE",4)&&same(before+4,source+4,g.R-4)?ok:corrupt;
         if(!same(before,source,510))return corrupt;
         for(u32 at=512;at<g.R;at+=512){
             if(same(before+at,source+at,510))continue;
@@ -34,18 +42,19 @@
         return ok;
     }
     int open_record(u8*p,u32 slot,bool maintenance){
-        if(!maintenance||readonly(h)||slot>=4||g.R<g.sector||g.R>4096)return validate(p,slot);
+        if(!maintenance||readonly(h)||slot>=recovery_slots()||g.R<g.sector||g.R>4096)return validate(p,slot);
         const auto off=r16(p+4);
         if((off!=42&&off!=48)||r16(p+6)!=1+g.R/512)return validate(p,slot);
         bool torn=false;
         for(u32 end=512;end<=g.R;end+=512)if(r16(p+end-2)!=r16(p+off))torn=true;
-        if(!torn)return validate(p,slot);
+        if(!torn&&!lost_signature(p))return validate(p,slot);
         if(boot_repair.before.p)return corrupt;
         // FILE zero must be validated before its mapping pairs are used.
         // Recheck the physical location after the full MFT has been bound.
         auto&plan=primary;
         if(!plan.before.p){
-            TRY(plan.before.alloc(h,4*g.R,false));TRY(plan.after.alloc(h,4*g.R,false));
+            const u32 region=recovery_slots()*g.R;
+            TRY(plan.before.alloc(h,region,false));TRY(plan.after.alloc(h,region,false));
             TRY(read(g.mft*g.C,plan.before.p,plan.before.size));
             memcpy(plan.after.p,plan.before.p,plan.before.size);
         }

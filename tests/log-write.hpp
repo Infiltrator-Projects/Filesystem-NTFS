@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "host.hpp"
-// Start from a real Windows checkpoint. Keep the final image for the
+// Start from a new or Windows checkpoint. Keep the final image for the
 // independent native remount and file-content checks in windows-vhd.ps1.
 static void log_write(Driver&d,Disk&disk){
     auto c=d.c;auto rw=disk.host(),ro=disk.host(true),logged=disk.host();

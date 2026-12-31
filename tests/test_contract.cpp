@@ -347,6 +347,42 @@ static void run(Driver& mod,u32 s){
     std::printf("%s %u Contract, partitions, mapping, edits, defrag, recovery, damaged media PASS\n",mod.api->format_id,s);
 }
 #include "resize.hpp"
+static void log_wrap(Driver&d){
+    auto c=d.c;
+    for(u32 sector:{512u,4096u}){
+        Disk disk(sector,32u<<20);auto h=disk.host(),rw=h,ro=disk.host(true);
+        h.options_format_id="ntfs";h.options_data="logresident";h.options_bytes=11;
+        OK(d.v->format(&h,1,"LOGGED",0));
+        Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+        u64 expected=0;
+        OK(c->mount(&rw,&v,&info));OK(c->create(v,"/data",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/data",0,&expected,8));OK(c->unmount(v));
+        // The 2 MB LFS 1.1 log has 508 usable pages. Exercise two
+        // sequence changes and interrupt each of the nine barriers
+        // while the writer is replacing the first data page.
+        for(u64 i=1;i<=1100;++i){
+            if(i%508==0){
+                auto prior=disk.image;
+                for(u64 fail=1;fail<=9;++fail){
+                    disk.image=prior;OK(c->mount(&h,&v,&info));
+                    disk.fail_flush=disk.io.flushes+fail;
+                    REQUIRE(c->write(v,"/data",0,&i,8)==IFS_FS_IO_ERROR);
+                    REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR);disk.fail_flush=0;
+                    OK(c->mount(&rw,&v,&info));u64 done=0;OK(d.v->repair(v,0,&done));OK(c->unmount(v));
+                    OK(c->mount(&ro,&v,&info));u64 actual=0;OK(c->read(v,"/data",0,&actual,8));
+                    REQUIRE(actual==(fail==1?expected:i));OK(c->unmount(v));
+                }
+                disk.image=prior;
+                std::printf("%u-byte sectors: failed flush recovery at %llu PASS\n",sector,(unsigned long long)i);
+            }
+            OK(c->mount(&h,&v,&info));OK(c->write(v,"/data",0,&i,8));
+            OK(c->unmount(v));expected=i;
+            OK(c->mount(&ro,&v,&info));u64 actual=0;OK(c->read(v,"/data",0,&actual,8));
+            OK(c->unmount(v));REQUIRE(actual==expected&&!disk.allocated);
+        }
+        std::printf("1100 committed transactions and cold remounts, sector %u PASS\n",sector);
+    }
+}
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
@@ -368,6 +404,7 @@ int main(int argc,char**argv){
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_SNAPSHOTS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
     test_resize(driver);
+    log_wrap(driver);
     large_units(driver);
     auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);
     REQUIRE(meta_group&&meta_group->capabilities==(IFS_FS_META_ALL&~(IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE)));

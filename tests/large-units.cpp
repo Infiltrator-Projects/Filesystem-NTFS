@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Windows job copies each exact partition into a disposable VHD.
 #include "host.hpp"
+#include "mirror-extended.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==5);Driver d(argv[1],"ntfs");
     const u32 unit=std::atoi(argv[3]);REQUIRE(unit==8192||unit==65536||unit==131072||unit==2097152);
@@ -17,6 +18,7 @@ int main(int argc,char**argv){
         REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&
                 std::fgetc(f)==EOF&&!std::ferror(f)&&!std::fclose(f));
     }
+    extended_mirror(d,disk,unit);
     std::printf("Checking %s\n",argv[4]);
     OK(c->mount(&ro,&v,&info));REQUIRE(info.block_bytes==unit);
     const char*word=!std::strcmp(argv[2],"create")?"abcd":"WXYZ";
