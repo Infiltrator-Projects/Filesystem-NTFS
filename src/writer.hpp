@@ -308,10 +308,12 @@
     }
     int check_destination(u32 parent,const char*name)const{
         if(!nt4&&reserved_ref(parent))return denied;
+        u8 x[510]{};u32 n;TRY(encode(name,x,255,n));
+        if((creation.win32_names||creation.page)&&device_stem(x,n))return invalid;
         if(parent!=5)return ok;
         constexpr char reserved[]="hiberfil.sys";
-        u8 x[510],y[sizeof(reserved)*2];u32 n,m;
-        TRY(encode(name,x,255,n));TRY(encode(reserved,y,sizeof reserved,m));
+        u8 y[sizeof(reserved)*2];u32 m;
+        TRY(encode(reserved,y,sizeof reserved,m));
         return compare(x,n,y,m)==0?denied:ok;
     }
     static bool valid_name(Attr a){
@@ -792,7 +794,7 @@
     }
     int grow_mft(u32 additional=64){
         auto table=logical_attr(0,stream),slots=logical_attr(0,bits);
-        const u64 ceiling=256*MiB/g.R;
+        const u64 ceiling=(min(g.bytes,UINT32_MAX)/g.R)&~63ull;
         if(count>=ceiling||!table||!slots)return full;
         TRY(load_through(count));
         const u32 new_count=min(ceiling,align(u64(count)+additional,64));

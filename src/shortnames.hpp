@@ -1,7 +1,7 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // The input namespace stays UTF-8. OEM tables are used
     // only when the host explicitly selects a short-name policy.
-    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;bool resident_log=false,share_delete=false;};
+    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;bool resident_log=false,share_delete=false,win32_names=false;};
     static bool creation_policy(const Host&host,CreationPolicy&policy){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return true;
         if(!host.options_data||!ifs_fs_format_id_equal(host.options_format_id,id))return false;
@@ -14,6 +14,11 @@
         }
         if(n-pos>=11&&same(p+pos,"sharedelete",11)){
             policy.share_delete=true;pos+=11;
+            if(n==pos)return true;
+            if(p[pos++]!=',')return false;
+        }
+        if(n-pos>=10&&same(p+pos,"win32names",10)){
+            policy.win32_names=true;pos+=10;
             if(n==pos)return true;
             if(p[pos++]!=',')return false;
         }
@@ -41,6 +46,24 @@
     }
     CreationPolicy creation{};
 #include "oem.hpp"
+    // Match the device stem before the first extension. This policy
+    // governs new names only. Existing names must remain removable.
+    static bool device_stem(const u8*utf,u32 units){
+        u32 n=0;
+        while(n<units&&r16(utf+2*n)!='.')++n;
+        while(n&&r16(utf+2*n-2)==' ')--n;
+        if(n!=3&&n!=4)return false;
+        char stem[4]{};
+        for(u32 i=0;i<3;i++){
+            auto c=r16(utf+2*i);
+            if(c>=128)return false;
+            stem[i]=char(c>='a'&&c<='z'?c-32:c);
+        }
+        if(n==3)return equal(stem,"CON")||equal(stem,"PRN")||equal(stem,"AUX")||equal(stem,"NUL");
+        const u16 c=r16(utf+6);
+        return (equal(stem,"COM")||equal(stem,"LPT"))&&
+               ((c>='1'&&c<='9')||c==0xb9||c==0xb2||c==0xb3);
+    }
     static u8 oem_byte(const u16*table,u16 c){
         if(c<128)return c;
         if(table)for(u32 j=0;j<128;j++)if(table[j]==c)return 128+j;
@@ -89,11 +112,6 @@
             else if(suffix<3)ext[suffix++]=upper;
         }
         if(simple&&count){
-            char plain[9]{};
-            for(u32 j=0;j<count;j++)plain[j]=body[j]<128?body[j]:'_';
-            if(equal(plain,"CON")||equal(plain,"AUX")||equal(plain,"PRN")||equal(plain,"NUL")||
-               (count==4&&(same(plain,"COM",3)||same(plain,"LPT",3))&&plain[3]>='1'&&plain[3]<='9'))
-                return invalid;
             out.space=3;return ok;
         }
         // Do not create a second ambiguous pair in the same directory

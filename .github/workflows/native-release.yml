@@ -21,8 +21,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils ntfs-3g ntfs-3g-dev libssl-dev
+          opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::Languages=none)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils ntfs-3g ntfs-3g-dev libssl-dev
       - name: Verify portable and native drivers and upgrade paths
         run: |
           set -euo pipefail
@@ -46,6 +47,10 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
+            for test in pending-group log-wrap mft-capacity; do
+              g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule "tests/$test.cpp" -ldl -o "build/$test"
+              "build/$test" "$so"
+            done
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/listed-recovery.cpp -ldl -o build/listed-recovery
             build/listed-recovery "$so"
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
@@ -320,7 +325,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Enable sharedelete for mount-wide deletion of open files. Preserve active handles until last close, resolve moved parents by FILE reference and handle paired DOS aliases. Check the 1024-name link limit, reuse and Windows kernel updates through distant names."
+              --notes "Freestanding Common V2 driver and offline installer. Audit file names against directory entries, restore one missing resident key with repair flag 8 and reconstruct uniform mirrored header loss. Grow the MFT past 256 MB, reduce memory for readers, support optional win32names and update 3.x temporary and offline flags."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

@@ -14,6 +14,8 @@
 #include "native_metadata.hpp"
 #include "shortnames.hpp"
 #include "mirror.hpp"
+#include "namespace.hpp"
+#include "windows-names.hpp"
 #include "boot-recovery.hpp"
 #include "bad-clusters.hpp"
 // Build a controlled FILE_NAME namespace pair inside a dedicated
@@ -461,6 +463,8 @@ int main(int argc,char**argv){
             std::puts("Windows EFS envelope preserved and access without credentials denied PASS");
         }
         if(argc==6&&(!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea"))){
+            lost_key(driver,disk);
+            windows_names(driver,disk,1);
             paired_names(driver,disk);
             active_log(driver,disk);
             log_write(driver,disk);

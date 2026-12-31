@@ -26,12 +26,22 @@
     static bool lost_signature(const u8*p){
         return !r32(p)||r32(p)==UINT32_MAX||same(p,"BAAD",4);
     }
-    // A missing FILE signature requires exact agreement on all other
-    // bytes. Never combine that inference with an unrelated torn sector.
+    // Only a uniform erased prefix can extend past the signature.
+    // Preserve the sequence, record body and every protected sector
+    // trailer as independent evidence. Never combine with a torn sector.
+    static bool erased_prefix(const u8*p,u32 n){
+        if(*p&&*p!=255)return false;
+        for(u32 i=1;i<n;i++)if(p[i]!=*p)return false;
+        return true;
+    }
     // For a failed update sequence the complete header must survive.
     int compatible_copy(const u8*before,const u8*source)const{
-        if(lost_signature(before))
-            return same(source,"FILE",4)&&same(before+4,source+4,g.R-4)?ok:corrupt;
+        if(lost_signature(before)){
+            if(!same(source,"FILE",4))return corrupt;
+            for(u32 n=4;n<=16;n*=2)
+                if((n==4||erased_prefix(before,n))&&same(before+n,source+n,g.R-n))return ok;
+            return corrupt;
+        }
         if(!same(before,source,510))return corrupt;
         for(u32 at=512;at<g.R;at+=512){
             if(same(before+at,source+at,510))continue;
@@ -44,9 +54,10 @@
     int open_record(u8*p,u32 slot,bool maintenance){
         if(!maintenance||readonly(h)||slot>=recovery_slots()||g.R<g.sector||g.R>4096)return validate(p,slot);
         const auto off=r16(p+4);
-        if((off!=42&&off!=48)||r16(p+6)!=1+g.R/512)return validate(p,slot);
+        const bool prefix=erased_prefix(p,8);
+        if(!prefix&&((off!=42&&off!=48)||r16(p+6)!=1+g.R/512))return validate(p,slot);
         bool torn=false;
-        for(u32 end=512;end<=g.R;end+=512)if(r16(p+end-2)!=r16(p+off))torn=true;
+        if(!prefix)for(u32 end=512;end<=g.R;end+=512)if(r16(p+end-2)!=r16(p+off))torn=true;
         if(!torn&&!lost_signature(p))return validate(p,slot);
         if(boot_repair.before.p)return corrupt;
         // FILE zero must be validated before its mapping pairs are used.
@@ -321,7 +332,7 @@
     int prepare_writer(){
         if(readonly(h))return denied;
         if(!write_ready){
-            TRY(audit(false,true));TRY(locate_journal(journal_slot));TRY(locate_quota());write_ready=true;
+            TRY(audit(false,true));TRY(check_names());TRY(locate_journal(journal_slot));TRY(locate_quota());write_ready=true;
         }
         return ok;
     }
@@ -423,7 +434,7 @@
     int check(){
         Host ro=h;ro.capabilities=(h.capabilities&~(IFS_FS_HOST_DURABLE|IFS_FS_HOST_DISCARD))|IFS_FS_HOST_READ_ONLY;
         ro.write_at=nullptr;ro.flush=nullptr;ro.discard=nullptr;
-        Volume fresh(ro);TRY(fresh.open());TRY(fresh.audit(false,false));
+        Volume fresh(ro);TRY(fresh.open());TRY(fresh.audit(false,false));TRY(fresh.check_names());
         if(!fresh.nt4){
             u32 slot;Catalog ids("$O",0x13,4);
             TRY(fresh.object_table(ids,slot));

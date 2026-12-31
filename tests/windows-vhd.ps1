@@ -434,6 +434,24 @@ foreach ($kind in $kinds) {
                     throw "Hard-link update failed on $kind through $linkedName"
                 }
             }
+            $restoredName = "$drive\recovered\kept"
+            if ([IO.File]::ReadAllText($restoredName) -cne 'survived' -or
+                ![IO.File]::Exists("$drive\recovered\a") -or ![IO.File]::Exists("$drive\recovered\z")) {
+                throw "Recovered resident index is incomplete on $kind"
+            }
+            [IO.File]::WriteAllText($restoredName, 'reopened')
+            if ([IO.File]::ReadAllText($restoredName) -cne 'reopened') { throw 'Recovered file write failed' }
+            $boundaryName = ([string][char]0x6587 * 253) + [char]::ConvertFromUtf32(0x1f30f)
+            if ($boundaryName.Length -ne 255 -or [IO.File]::ReadAllText("\\?\$drive\names\$boundaryName") -cne 'edge') {
+                throw "Wrong 255-unit component on $kind"
+            }
+            foreach ($alias in @("control","companion")) {
+                $flags = [int][IO.File]::GetAttributes("$drive\names\$alias")
+                if (($flags -band 0x1100) -ne 0x1100) { throw "Temporary or offline flag missing on $alias" }
+            }
+            [IO.File]::SetAttributes("$drive\names\control", [IO.FileAttributes]::Archive)
+            if ([IO.File]::ReadAllText("$drive\names\companion") -cne 'flags') { throw 'Flag update changed file content' }
+            Write-Output "Windows verified recovered index key, 255 UTF-16 units, temporary and offline flags on $kind"
             Write-Output "Windows verified deferred deletion, the replacement and 1024 live links on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {

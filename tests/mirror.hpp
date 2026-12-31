@@ -14,6 +14,17 @@ static void mirror_repair(Driver&driver,Disk&disk,u32 variant){
     const u32 rs=clean[64]>=128?1u<<(256-clean[64]):cluster*clean[64];
     REQUIRE(rs>=1024&&rs<=4096&&rs>=sector&&mirror+4*rs<=clean.size());
     auto restore=[&](){std::memcpy(disk.image.data(),clean.data(),clean.size());};
+    // Uniform loss of the signature, update array location and LSN.
+    // Never reconstruct a changed sequence number or divergent payload.
+    for(u64 pos:{mft,mirror})for(u32 n:{8u,16u})for(u8 fill:{0,255}){
+        auto start=disk.io.writes;
+        std::memset(disk.image.data()+pos,fill,n);disk.image[pos+16]^=1;
+        REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
+        disk.image[pos+16]^=1;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+        REQUIRE(fixes==1&&disk.io.writes==start+1&&disk.image==clean);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
     auto damage=[&](){
         disk.image[mirror+510]^=1;
         std::memset(disk.image.data()+mirror+4*rs-512,255,512);

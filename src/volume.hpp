@@ -88,7 +88,7 @@ struct Volume : Session {
     // read each reused slot, including its native sequence, before changing it.
     int load_through(u32 slots){
         if(slots<=loaded)return ok;
-        if(slots>count||!loaded)return corrupt;
+        if(slots>count||!loaded||u64(slots)*g.R>records.size)return corrupt;
         TRY(transfer(attr(rec(0),stream),u64(loaded)*g.R,rec(loaded),u64(slots-loaded)*g.R));
         loaded=slots;return ok;
     }
@@ -283,15 +283,22 @@ struct Volume : Session {
         if(r64(first.p+32))return corrupt;
         Attr table=attr(first.p,stream),in_use=attr(first.p,bits),list=attr(first.p,attrlist);
         if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R)return corrupt;
-        if(table.size()>256*MiB)return unsupported;
-        TRY(records.alloc(h,table.size(),false));
-        count=records.size/g.R;loaded=count;
-        if(list)TRY(bootstrap_mft(first.p,list));
-        else{
+        // Attribute-list members are byte offsets in a 32-bit table.
+        // Ordinary read-only mounts need only its active prefix. Writers
+        // keep space for reuse and validate a free slot before changing it.
+        if(table.size()>g.bytes)return corrupt;
+        if(table.size()>UINT32_MAX)return unsupported;
+        count=table.size()/g.R;loaded=count;
+        if(list){
+            TRY(records.alloc(h,table.size(),false));
+            TRY(bootstrap_mft(first.p,list));
+        }else{
             if(!in_use||in_use.size()<ceildiv(count,8))return corrupt;
             TRY(load(in_use,used,MiB));
             while(loaded>16&&!active(loaded-1))--loaded;
-            TRY(transfer(table,0,records.p,u64(loaded)*g.R));
+            const u64 bytes=u64(loaded)*g.R;
+            TRY(records.alloc(h,readonly(h)?bytes:table.size(),false));
+            TRY(transfer(table,0,records.p,bytes));
         }
         for(u32 i=0;i<loaded;++i){
             if(active(i)){
@@ -339,6 +346,11 @@ struct Volume : Session {
         // Earlier volumes have no $Extend children. Protect them on
         // partially converted volumes that still have the new catalogue.
         first_user=nt4&&!attr(rec(9),stream,"$SDS")?16:27;
+        // A cold read-only audit must traverse retained NT 4 directories
+        // in slots 16..23 too. Otherwise a modern child appears detached.
+        if(readonly(h)&&converted_bootstrap){
+            for(u32 i=0;i<loaded;i++)if(active(i)&&r16(rec(i)+4)==48){mixed_files=true;break;}
+        }
         if(!readonly(h)){
             bool earlier=false,later=false;
             for(u32 i=0;i<loaded;i++)if(active(i)){
@@ -492,8 +504,15 @@ struct Volume : Session {
     int resolve(const char*path,u32&parent,char*name,u32 avoid=0)const{
         if(!path||path[0]!='/'||!path[1])return invalid;
         parent=5;
+        u32 length=0;
         while(*path){
-            TRY(component(path,name));if(!*path)return ok;
+            TRY(component(path,name));
+            if(creation.win32_names){
+                u8 utf[510];u32 units=0;TRY(encode(name,utf,255,units));
+                length+=1+units;
+                if(length>=32767)return invalid;
+            }
+            if(!*path)return ok;
             u32 i;TRY(lookup(parent,name,i));if(i==avoid)return invalid;
             if(!(r16(rec(i)+22)&2))return invalid;
             // A junction or a directory symlink has its own FILE record.
@@ -609,6 +628,7 @@ struct Volume : Session {
 #include "log_writer.hpp"
 #include "resource_manager.hpp"
 #include "boot_recovery.hpp"
+#include "namespace.hpp"
 #include "relocation.hpp"
 };
 }

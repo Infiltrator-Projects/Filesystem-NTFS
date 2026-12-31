@@ -29,9 +29,9 @@ static void extended_mirror(Driver&d,Disk&disk,u32 unit){
     REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);restore();
     REQUIRE(!disk.allocated&&disk.io.writes==writes);
     for(u64 pos:{a,b}){
-        for(u32 kind=0;kind<3;kind++){
+        for(u32 kind=0;kind<7;kind++){
             if(!kind)std::memcpy(raw+pos,"BAAD",4);
-            else std::memset(raw+pos,kind==1?0:255,4);
+            else std::memset(raw+pos,kind%2?0:255,4u<<((kind-1)/2));
             const auto start=disk.io.writes;
             OK(c->mount(&rw,&v,&info));
             REQUIRE(start==disk.io.writes);

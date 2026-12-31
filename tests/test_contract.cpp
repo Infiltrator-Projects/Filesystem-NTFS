@@ -8,6 +8,8 @@
 #include "historical.hpp"
 #include "continuations.hpp"
 #include "mirror.hpp"
+#include "namespace.hpp"
+#include "windows-names.hpp"
 #include "boot-recovery.hpp"
 #include "early-windows.hpp"
 #include "checkpoint.hpp"
@@ -455,6 +457,8 @@ int main(int argc,char**argv){
         Disk disk(s,8ull<<20);auto h=disk.host();
         OK(driver.v->format(&h,variant,"Mirror",0));mirror_repair(driver,disk,variant);
         boot_repair(driver,disk,variant);
+        lost_key(driver,disk);
+        windows_names(driver,disk,variant);
     }
     continuation_history(driver);
     for(u32 s:{512u,1024u,2048u,4096u}){

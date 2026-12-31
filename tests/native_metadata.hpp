@@ -34,7 +34,7 @@ static void native_metadata(Driver&driver,Disk&disk,bool exchange=false,bool win
     if(!exchange){
         OK(m->hardlink(v,path,"/archive"));expect("/archive",nullptr);
         for(int j=0;j<26;j++){
-            char name[16];std::snprintf(name,sizeof name,"data-%02d",j);
+            char name[32];std::snprintf(name,sizeof name,"data-%02d",j);
             u32 put=0;OK(streams->write(v,path,name,0,"value",5,&put));REQUIRE(put==5);
         }
     }

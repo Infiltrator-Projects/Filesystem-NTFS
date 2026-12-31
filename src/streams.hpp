@@ -154,9 +154,10 @@
         auto p=rec(n.id);
         const u32 flags=(m.mask&IFS_FS_METADATA_ATTRIBUTES)?m.attributes:n.attrs;
         const u32 delta=flags^n.attrs;
-        // Read-only, hidden, system, archive, sparse, compressed and
-        // not-content-indexed. All other native bits are preserved.
-        if(!policy&&(delta&~0x2a27u))return unsupported;
+        // Temporary and offline are file metadata, independent of DATA
+        // encoding. Keep legacy and directory policy unchanged.
+        if((delta&0x1100u)&&(nt4||n.type!=file))return unsupported;
+        if(!policy&&(delta&~0x3b27u))return unsupported;
         if((n.attrs&1)&&(delta!=1||m.mask!=IFS_FS_METADATA_ATTRIBUTES))return denied;
         const bool compression_policy=n.type==dir&&(delta&0x800);
         if(compression_policy){
