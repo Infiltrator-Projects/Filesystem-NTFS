@@ -172,6 +172,11 @@ foreach ($kind in $kinds) {
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
         if ($kind -eq 'provider') {
+            if ([IO.File]::ReadAllText("$drive\bootstrap") -cne 'initial' -or
+                [IO.File]::ReadAllText("$drive\bootstrap:origin") -cne 'ntfs') {
+                throw 'Windows could not read transactions on a provider-initialised log'
+            }
+            Write-Output 'Windows verified the first two transactions from the initial LFS 1.1 checkpoint'
             $retained = "$drive\lab\shrunk.txt"
             if ([IO.File]::ReadAllText($retained) -cne ('S' * 32768) -or
                 [IO.File]::ReadAllText("$retained`:proof") -cne ('P' * 32768)) {
@@ -376,6 +381,10 @@ foreach ($kind in $kinds) {
             if ([IO.File]::ReadAllText("$drive\ledger") -cne 'journal.' -or
                 [IO.File]::ReadAllText("$drive\ledger:detail") -cne 'recorded') {
                 throw "Native foreground transaction mismatch on $kind"
+            }
+            if ([IO.File]::ReadAllText("$drive\ledger:born") -cne 'logged-stream' -or
+                (Get-Item -LiteralPath "$drive\ledger" -Stream * | Where-Object { $_.Stream -eq 'retired' })) {
+                throw "Logged stream creation, extension or removal mismatch on $kind"
             }
             Write-Output "Windows verified logged unnamed and named stream overwrites on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or

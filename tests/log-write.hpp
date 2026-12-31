@@ -17,7 +17,7 @@ static void log_write(Driver&d,Disk&disk){
     OK(c->mount(&logged,&v,&info));
     auto writes=disk.io.writes,flushed=disk.io.flushes;
     REQUIRE(c->write(v,name,8,"x",1)==IFS_FS_UNSUPPORTED);
-    REQUIRE(streams->write(v,name,"absent",0,"a",1,&got)==IFS_FS_UNSUPPORTED&&!got);
+    REQUIRE(streams->write(v,name,"absent",8192,"a",1,&got)==IFS_FS_UNSUPPORTED&&!got);
     REQUIRE(disk.io.writes==writes);
     OK(c->write(v,name,0,"journal!",8));
     auto barriers=disk.io.flushes-flushed,total=disk.io.writes-writes;
@@ -41,9 +41,29 @@ static void log_write(Driver&d,Disk&disk){
         REQUIRE(!std::memcmp(value,committed?"journal!":"before!!",8));
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    for(u32 kind=0;kind<3;kind++)for(u64 fail=1;fail<=barriers;fail++){
+        disk.image=prior;OK(c->mount(&logged,&v,&info));disk.fail_flush=disk.io.flushes+fail;
+        const char *stream=kind?"detail":"born";
+        const auto rc=kind==2?streams->remove(v,name,stream):
+            streams->write(v,name,stream,kind?10:2,"new",3,&got);
+        REQUIRE(rc==IFS_FS_IO_ERROR&&c->unmount(v)==IFS_FS_IO_ERROR);
+        disk.fail_flush=0;OK(c->mount(&rw,&v,&info));u64 done=0;
+        OK(d.v->repair(v,0,&done));REQUIRE(done==u64(fail!=1&&fail!=barriers));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));char buf[16]{};
+        const int read=streams->read(v,name,stream,0,buf,sizeof buf,&got);
+        if((!kind&&fail==1)||(kind==2&&fail!=1))REQUIRE(read==IFS_FS_NOT_FOUND);
+        else if(fail==1)REQUIRE(!read&&got==8&&!std::memcmp(buf,"previous",8));
+        else if(kind==1)REQUIRE(!read&&got==13&&!std::memcmp(buf,"previous\0\0new",13));
+        else REQUIRE(!read&&got==5&&!std::memcmp(buf,"\0\0new",5));
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("Logged stream create, zero-gap extension, deletion and 27 cold restarts PASS");
     disk.image=prior;OK(c->mount(&logged,&v,&info));
     OK(c->write(v,name,0,"journal!",8));
     OK(streams->write(v,name,"detail",0,"recorded",8,&got));REQUIRE(got==8);
+    OK(streams->write(v,name,"born",0,"logged",6,&got));REQUIRE(got==6);
+    OK(streams->write(v,name,"born",6,"-stream",7,&got));REQUIRE(got==7);
+    OK(streams->write(v,name,"retired",0,"old",3,&got));OK(streams->remove(v,name,"retired"));
     OK(c->write(v,name,7,".",1));OK(c->unmount(v));
     OK(c->mount(&ro,&v,&info));char out[8]{};
     OK(c->read(v,name,0,out,8));REQUIRE(!std::memcmp(out,"journal.",8));

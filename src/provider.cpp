@@ -170,7 +170,10 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(flags&&(variant!=Volume::ntfs31||flags<4096||flags>2*MiB||!power(flags)))return unsupported;
     const bool nt351=variant==Volume::ntfs12&&h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&
         h->options_bytes==5&&ifs_fs_format_id_equal(h->options_format_id,Volume::id)&&same(h->options_data,"nt351",5);
-    if((h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes&&!nt351)||ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS)||
+    const bool logged=variant==Volume::ntfs31&&h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&
+        h->options_bytes==11&&ifs_fs_format_id_equal(h->options_format_id,Volume::id)&&
+        h->options_data&&same(h->options_data,"logresident",11);
+    if((h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes&&!nt351&&!logged)||ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS)||
        !Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
     if((variant==Volume::ntfs11||nt351)&&h->logical_sector_bytes!=512)return unsupported;
     if(cancelled(*h))return busy;
@@ -389,6 +392,8 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,Volume::manager_key)||equal(key,Volume::txf_key)||equal(key,Volume::repair_key))
+        return v.maintenance_info(n,key,out,cap,size);
     if(auto type=Volume::historical_type(key))return v.read_historical(n.id,type,out,cap,size);
     if(equal(key,Volume::quota_policy)||equal(key,Volume::quota_rows)||equal(key,Volume::quota_file))
         return v.quota_query(n,key,out,cap,size);

@@ -48,9 +48,9 @@
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
-        if(creation.resident_log&&!remove){
+        if(creation.resident_log){
             TRY(prepare_writer());
-            return log_resident(n.id,old,off,data,count);
+            return log_resident(n.id,old,off,data,count,&key,remove);
         }
         UsnScope reason(usn_reason,remove?0x40:(!old||off+count>old.size())?0x20:0x10);
         if(n.attrs&encrypted)

@@ -11,6 +11,7 @@
 #include "boot-recovery.hpp"
 #include "early-windows.hpp"
 #include "checkpoint.hpp"
+#include "log-write.hpp"
 #include "log_v10.hpp"
 #include "space.hpp"
 #include "shortnames.hpp"
@@ -355,6 +356,14 @@ int main(int argc,char**argv){
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_STREAMS)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_HANDLES);
     REQUIRE(driver.api->group_mask==groups);
+    for(u32 sector:{512u,4096u}){
+        Disk disk(sector,32u<<20);auto h=disk.host();
+        h.options_format_id="ntfs";h.options_data="logresident";h.options_bytes=11;
+        REQUIRE(driver.v->format(&h,30,"OLD",0)==IFS_FS_UNSUPPORTED);
+        REQUIRE(driver.v->format(&h,1,"LARGE",8192)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+        OK(driver.v->format(&h,1,"LOGGED",0));
+        log_write(driver,disk);
+    }
     for(u32 s:{512u,4096u})for(u32 v:{1u,30u,12u})handle_exchange(driver,s,v);
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_SNAPSHOTS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));

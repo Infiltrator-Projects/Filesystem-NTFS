@@ -46,7 +46,9 @@ struct Volume : Session {
     bool user_record(u32 slot)const{
         if(slot>=count)return false;
         if(slot>=first_user){
-            if(slot==journal_slot)return false;
+            if(slot==journal_slot||reserved_ref(slot))return false;
+            if(!nt4&&slot<loaded&&active(slot)&&r64(rec(slot)+32)&&
+               reserved_ref(u32(r64(rec(slot)+32))))return false;
             if(!nt4&&slot<loaded&&active(slot)&&!r64(rec(slot)+32)){
                 auto name=logical_attr(slot,filename);
                 if(valid_name(name)&&(r64(name.value())&0xffffffffffffULL)==11)return false;
@@ -307,6 +309,7 @@ struct Volume : Session {
         // Record 11 became $Extend with NTFS 3.0. NT 4.0 uses
         // per-file descriptors and the old, shorter FILE headers.
         if(!nt4&&!active(11))return corrupt;
+        TRY(reserve_metadata());
         if(nt4&&(r16(rec(0)+4)!=42||r16(rec(3)+4)!=42))return unsupported;
         short_files=nt4||minor==0;
         if(nt4||!readonly(h)){
@@ -589,6 +592,7 @@ struct Volume : Session {
 #include "efs.hpp"
 #include "log_replay.hpp"
 #include "log_writer.hpp"
+#include "resource_manager.hpp"
 #include "boot_recovery.hpp"
 #include "relocation.hpp"
 };

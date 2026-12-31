@@ -1,15 +1,93 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
+    // Initialise the LFS 1.1 restart pair and first empty NTFS
+    // checkpoint before the formatter makes either boot sector live.
+    // The first sequence is one. There is no preceding transaction,
+    // open attribute list, dirty page table or previous checkpoint.
+    int initial_log(u64 start,u32 size,u32 cluster){
+        constexpr u32 page=4096,base=4*page;
+        const u32 shift=3+__builtin_clzll(size);
+        const u64 first=(1ull<<(64-shift))+(base+64)/8;
+        Buffer raw;TRY(raw.alloc(h,2*page));
+        auto header=raw.p,p=header+page;
+        memcpy(header,"RSTR",4);w16(header+4,30);w16(header+6,9);
+        w32(header+16,page);w32(header+20,page);w16(header+24,48);
+        w16(header+26,1);w16(header+28,1);
+        auto area=header+48;
+        w16(area+8,1);w16(area+10,UINT16_MAX);w32(area+16,shift);
+        w16(area+20,224);w16(area+22,64);w64(area+24,size);
+        w16(area+36,48);w16(area+38,64);w32(area+40,1);
+        w32(area+80,UINT32_MAX);w32(area+92,8);memcpy(area+96,"N\0T\0F\0S\0",8);
+        finish_restart(area,first);protect(header);
+        memcpy(p,"RCRD",4);w16(p+4,40);w16(p+6,9);w32(p+16,3);
+        w32(p+88,56);w32(p+96,1);w32(p+100,24);
+        w32(p+192,112);w32(p+200,2);w32(p+216,1);w32(p+296,cluster);
+        finish_page(p,first);protect(p);
+        auto put=[&](u32 at,u8*data){
+            if(cancelled(h))return busy;
+            TRY(write(start+at,data,page));return verify(start+at,data,page);
+        };
+        TRY(put(base,p));TRY(restore(p,page,"RCRD"));w64(p+8,base);protect(p);
+        TRY(put(2*page,p));TRY(put(3*page,p));TRY(flush());
+        TRY(put(page,header));return put(0,header);
+    }
     // Append to the page immediately following a closed LFS checkpoint.
     // Keep that checkpoint and its restart client intact until the redo
     // and undo images are durable. Nothing is stored outside $LogFile.
-    int log_resident(u32 id,Attr a,u64 offset,const void*data,u32 bytes){
-        if(!a||a.remote()||a.type()!=stream||r16(a.p+12)||offset>a.size()||
-           bytes>a.size()-offset||id<27||r16(rec(id)+22)!=1||nt4||
+    struct LogChange {
+        u32 op,slot,attr_offset,within;
+        const void*after;
+        u32 bytes;
+        const void*before;
+        u32 original;
+    };
+    int log_resident(u32 id,Attr a,u64 offset,const void*data,u32 bytes,
+                     const StreamKey*key=nullptr,bool remove=false){
+        if(id<27||!user_record(id)||r16(rec(id)+22)!=1||nt4||
            g.R>g.C||g.C>4096||journal_slot||dirty||log_active)return unsupported;
-        if(!bytes)return ok;
+        if(a&&(a.remote()||a.type()!=stream||r16(a.p+12)))return unsupported;
+        if(!key&&(!a||remove||offset>a.size()||bytes>a.size()-offset))return unsupported;
+        if(a&&!remove&&!bytes)return ok;
+        if(offset>g.R||bytes>g.R-offset)return unsupported;
         TRY(load_through(count));
         auto si=attr(rec(id),standard);
         if(!si||si.remote()||si.size()<36||r32(si.value()+32)&0x4401)return unsupported;
+        LogChange change{};Buffer payload;
+        if(!a||remove||offset+bytes>a.size()){
+            // A named stream can change size without changing any $I30
+            // entry. Do not bypass live quota or list bookkeeping.
+            if(!key||tracking||short_files||mixed_files||listed(id)||r32(si.value()+32)&0xa00)
+                return unsupported;
+            auto file=rec(id);
+            const u32 slack=g.R-r32(file+24);
+            if(remove){
+                if(!a||!a.p[9])return missing;
+                change={6,id,u32(a.p-file),0,nullptr,0,a.p,r32(a.p+4)};
+            }else if(!a){
+                const u32 value=align(24+key->units*2,8),size=align(value+offset+bytes,8);
+                if(size>slack||r16(file+40)==UINT16_MAX)return full;
+                u32 insert=r32(file+24)-8;
+                TRY(visit(file,g.R,[&](Attr item){
+                    if(item.type()>stream||(item.type()==stream&&compare_stream(item,*key)>0))
+                        insert=min(insert,u32(item.p-file));
+                    return ok;
+                }));
+                TRY(payload.alloc(h,size));auto raw=payload.p;
+                w32(raw,stream);w32(raw+4,size);raw[9]=key->units;w16(raw+10,24);
+                w16(raw+14,r16(file+40));w32(raw+16,offset+bytes);w16(raw+20,value);
+                memcpy(raw+24,key->name,key->units*2);
+                if(bytes)memcpy(raw+value+offset,data,bytes);
+                change={5,id,insert,0,raw,size,nullptr,0};
+            }else{
+                const u32 value=r16(a.p+20),old=a.size(),begin=min(offset,old);
+                if(align(value+offset+bytes,8)>r32(a.p+4)+slack)return full;
+                const u32 length=offset+bytes-begin;
+                TRY(payload.alloc(h,length));memcpy(payload.p+offset-begin,data,bytes);
+                change={7,id,u32(a.p-file),value+begin,payload.p,length,a.value()+begin,old-begin};
+            }
+        }else{
+            const auto slot=owner(a);
+            change={7,slot,u32(a.p-rec(slot)),u32(r16(a.p+20)+offset),data,bytes,a.value()+offset,bytes};
+        }
         const auto log=attr(rec(2),stream);
         if(!log||!log.remote()||log.initial()!=log.size()||r16(log.p+12)||
            log.size()>256*MiB||log.size()<65536||log.size()%4096)return unsupported;
@@ -51,30 +129,32 @@
         auto opened=frame(28,80);
         w16(opened+6,40);w16(opened+8,80);w32(opened+40,UINT32_MAX);
         w32(opened+48,stream);w64(opened+56,reference(rec(0)));w64(opened+64,first);
-        auto update=[&](Attr value,u32 start,const void*after,u32 n){
-            const u32 slot=owner(value);
-            if(slot>=count||slot<27||slot<mirror_live_slots()||r64(rec(slot)+8)>client||
-               start>value.size()||n>value.size()-start)return unsupported;
-            const u32 size=40+2*align(n,8);
+        auto update=[&](const LogChange&op){
+            const auto slot=op.slot;
+            if(slot>=count||slot<27||slot<mirror_live_slots()||r64(rec(slot)+8)>client)return unsupported;
+            const u32 back=40+align(op.bytes,8),size=back+align(op.original,8);
             if(size+48+88>4096-at)return full;
             const u64 logical=u64(slot)*g.R;u64 address;TRY(physical(logical,address));
             Buffer live;TRY(live.alloc(h,g.R,false));
             TRY(transfer(attr(rec(0),stream),logical,live.p,g.R));
             TRY(decode_file(live.p,g.R,slot));
             if(!same(live.p,rec(slot),g.R))return corrupt;
-            auto q=frame(7,size);
+            auto q=frame(op.op,size);
             w64(q-32,undo);undo=previous;
-            w16(q+2,7);w16(q+6,n);w16(q+8,40+align(n,8));w16(q+10,n);
-            w16(q+14,1);w16(q+16,value.p-rec(slot));w16(q+18,r16(value.p+20)+start);
+            w16(q+2,op.op==7?7:11-op.op);w16(q+6,op.bytes);w16(q+8,back);w16(q+10,op.original);
+            w16(q+14,1);w16(q+16,op.attr_offset);w16(q+18,op.within);
             w16(q+20,(logical%g.C)/512);w16(q+22,g.R/512);
             w64(q+24,logical/g.C);w64(q+32,address/g.C);
-            memcpy(q+40,after,n);memcpy(q+40+align(n,8),value.value()+start,n);
+            if(op.bytes)memcpy(q+40,op.after,op.bytes);
+            if(op.original)memcpy(q+back,op.before,op.original);
             return ok;
         };
-        TRY(update(a,offset,data,bytes));
+        TRY(update(change));
         if(h.realtime_ns){
             const u64 now=stamp(h);u8 times[16];w64(times,now);w64(times+8,now);
-            TRY(update(si,8,times,16));
+            const LogChange stamp_edit{7,id,u32(si.p-rec(id)),u32(r16(si.p+20)+8),
+                                       times,16,si.value()+8,16};
+            TRY(update(stamp_edit));
         }
         auto finish=frame(27,40);w16(finish+2,1);
         w64(p+8,previous);w64(p+32,previous);w16(p+24,at);protect(p);

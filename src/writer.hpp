@@ -307,6 +307,7 @@
         TRY(flush());TRY(set_dirty(false));failed=false;return ok;
     }
     int check_destination(u32 parent,const char*name)const{
+        if(!nt4&&reserved_ref(parent))return denied;
         if(parent!=5)return ok;
         constexpr char reserved[]="hiberfil.sys";
         u8 x[510],y[sizeof(reserved)*2];u32 n,m;

@@ -7,6 +7,7 @@
 #include "deep.hpp"
 #include "replay.hpp"
 #include "log-write.hpp"
+#include "resource-manager.hpp"
 #include "native_metadata.hpp"
 #include "shortnames.hpp"
 #include "mirror.hpp"
@@ -222,7 +223,11 @@ int main(int argc,char**argv){
     if(!std::strcmp(argv[2],"create")){
         const u32 variant=argc==4?1:!std::strcmp(argv[4],"1.2")?12:!std::strcmp(argv[4],"3.0")?30:0;
         REQUIRE(variant);
-        auto h=disk.host(),small=h;small.volume_bytes=96ull<<20;OK(driver.v->format(&small,variant,"COMMON",0));OK(c->mount(&h,&v,&info));
+        auto h=disk.host(),small=h;small.volume_bytes=96ull<<20;
+        if(variant==1){
+            small.options_format_id="ntfs";small.options_data="logresident";small.options_bytes=11;
+        }
+        OK(driver.v->format(&small,variant,"COMMON",0));OK(c->mount(&h,&v,&info));
         REQUIRE(info.variant==variant);
         OK(c->create(v,"/dir",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(v,"/dir/proof.bin",IFS_FS_ENTRY_FILE));
@@ -270,7 +275,16 @@ int main(int argc,char**argv){
         OK(c->unmount(v));
         // Present Windows with the actual updated sparse runs and allocation
         // map. Only the in-memory qualification host synthesises read errors.
-        if(variant==1)exercise_defects(driver,disk,variant,false);
+        if(variant==1){
+            exercise_defects(driver,disk,variant,false);
+            OK(c->mount(&h,&v,&info));OK(c->create(v,"/bootstrap",IFS_FS_ENTRY_FILE));
+            OK(c->write(v,"/bootstrap",0,"pending",7));OK(c->unmount(v));
+            h.options_format_id="ntfs";h.options_data="logresident";h.options_bytes=11;
+            OK(c->mount(&h,&v,&info));OK(c->write(v,"/bootstrap",0,"initial",7));
+            OK(a->write(v,"/bootstrap","origin",0,"ntfs",4,&count));REQUIRE(count==4);
+            OK(c->unmount(v));
+            std::puts("Initial LFS 1.1 checkpoint and first two logged edits before Windows PASS");
+        }
         auto f=std::fopen(argv[3],"wbx");REQUIRE(f);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
     }else{
@@ -307,6 +321,7 @@ int main(int argc,char**argv){
     if(returned&&argc>=5)OK(driver.df->map(v,"/$LogFile",0,ext,128,&used));
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(returned&&argc>=5){
+        Maintenance saved_manager;saved_manager.read(driver,disk);
         auto rw=disk.host();
         // Both Windows volumes have an LFS restart pair. Reject a dirty
         // client or an inconsistent sequence without any media write.
@@ -449,6 +464,7 @@ int main(int argc,char**argv){
             native_metadata(driver,disk,true,!std::strcmp(argv[5],"reparse-ea"));
             generated_names(driver,disk,1,true);
         }
+        saved_manager.match(driver,disk);
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);
         REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
     }

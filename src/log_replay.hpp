@@ -342,8 +342,11 @@
             if(r64(frame+8)!=tx->previous)return corrupt;
             u32 redo=r16(op+4),newlen=r16(op+6),back=r16(op+8),oldlen=r16(op+10);
             const u32 operation=r16(op);
-            if((staged||activating)&&(transaction!=24||
-               operation!=(lsn==current?27u:(completed==client?28u:7u))))return unsupported;
+            if(staged||activating){
+                const bool change=operation==5||operation==6||operation==7;
+                if(transaction!=24||(lsn==current?operation!=27:completed==client?operation!=28:!change))
+                    return unsupported;
+            }
             const bool zr=r16(frame+40)&2,zu=r16(frame+40)&4;
             if(redo%8||back%8||redo>length||back>length||
                (!zr&&newlen&&(redo<40||newlen>length-redo))||(!zu&&oldlen>length-back))return corrupt;
@@ -377,7 +380,7 @@
                 }
                 const u64 ref=r64(rec(id)+32);
                 const u64 base_id=ref?(ref&0xffffffffffffULL):id;
-                if(base_id<27||!active(base_id)||r16(rec(base_id)+22)!=1||
+                if(base_id<27||!active(base_id)||!user_record(base_id)||r16(rec(base_id)+22)!=1||
                    (ref&&(reference(rec(base_id))!=ref||!listed(base_id))))return unsupported;
                 u64 lcn=0;TRY(physical(pos,lcn));
                 if(lcn/g.C!=r64(op+32))return corrupt;

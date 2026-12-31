@@ -203,7 +203,9 @@
                 if(!si||si.remote()||si.size()<72)return corrupt;
                 w64(si.value()+64,0);
             }
-            TRY(commit(t,false,true));journal_slot=0;return ok;
+            TRY(commit(t,false,true));
+            if(reserved_ref(id))mark(reserved_refs.p,id,false);
+            journal_slot=0;return ok;
         }
         if(!id){
             if(logical_attr(11,reparse)||listed(11))return unsupported;

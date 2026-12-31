@@ -8,6 +8,8 @@
     static int format(const Host&host,const char*label,u32 variant,u32 allocation,bool nt351=false){
         Volume v(host);u8 name[256];u32 units=0;
         v.original_revision=variant;
+        v.creation.resident_log=variant==ntfs31&&host.structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&
+            host.options_bytes==11&&same(host.options_data,"logresident",11);
         v.middle_boot=variant==ntfs11||nt351;
         if(v.middle_boot)v.directory_page=2048;
         v.nt4=early(variant);v.short_files=variant!=ntfs31;
@@ -43,6 +45,7 @@
         u32 cluster=middle_boot?512:allocation?allocation:4096;
         if(!allocation&&!middle_boot)while(bytes/cluster>UINT32_MAX&&cluster<(short_files?65536u:2*MiB))cluster*=2;
         if(bytes/cluster>UINT32_MAX||bytes/cluster<32)return unsupported;
+        if(creation.resident_log&&cluster!=4096)return unsupported;
         const u32 rs=max(1024,sector);const u64 n=bytes/cluster;
         const u32 boot_size=max(8192,cluster);
         // NT 3.x accounts for the backup in the last run of $Boot.
@@ -208,6 +211,7 @@
             if(cancelled(h))return busy;
             TRY(write(log*cluster+k,scratch.p,scratch.size));
         }
+        if(creation.resident_log)TRY(initial_log(log*cluster,log_size,cluster));
         TRY(flush());
         TRY(write(backup_at,p,sector));TRY(flush());TRY(verify(backup_at,p,sector));
         TRY(write(0,p,sector));TRY(flush());return verify(0,p,sector);
