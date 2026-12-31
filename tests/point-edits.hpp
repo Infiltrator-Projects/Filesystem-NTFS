@@ -175,6 +175,33 @@ static void point_edits(Driver&d,Disk&disk){
     REQUIRE(attach(path,old.data(),old.size())==IFS_FS_ACCESS);
     REQUIRE(detach(path,now.data(),8)==IFS_FS_ACCESS);
     REQUIRE(disk.io.writes==start);
+    // NTFS-3G updates the parent $I30 key and leaves an empty tag
+    // in the FILE copy. A different nonzero tag is never a cache miss.
+    OK(c->unmount(v));u8*cached=nullptr;
+    const u32 stride=disk.image[64]>=128?1u<<(256-disk.image[64]):disk.image[64]*disk.image[13]*disk.sector;
+    REQUIRE(stride>=1024&&stride<=4096);
+    for(u64 off=0;off+stride<=disk.image.size();off+=stride){
+        auto r=disk.image.data()+off;
+        if(std::memcmp(r,"FILE",4)||!(r[22]&1))continue;
+        auto word=[](const u8*q,u32 count=4){u32 x=0;std::memcpy(&x,q,count);return x;};
+        for(u32 at=word(r+20,2);at+24<=stride;){
+            auto a=r+at;const u32 length=word(a+4);
+            if(word(a)==UINT32_MAX||length<24||length>stride-at)break;
+            const u32 value=word(a+20,2);
+            if(word(a)==48&&value+80<=length){
+                auto fn=a+value;
+                if(word(fn+60)==0xa000001d&&fn[64]==7&&!std::memcmp(fn+66,u"lx-test",14)){
+                    REQUIRE(!cached&&(at+value+56)%512<503);cached=fn;
+                }
+            }
+            at+=length;
+        }
+    }
+    REQUIRE(cached);cached[60]=12;
+    OK(c->mount(&h,&v,&info));start=disk.io.writes;
+    REQUIRE(change("new",3)==IFS_FS_CORRUPT&&disk.io.writes==start);OK(c->unmount(v));
+    cached[57]&=~4u;std::memset(cached+60,0,4);
+    OK(c->mount(&h,&v,&info));
     OK(change(large.data(),large.size()));OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     confirm(path,large.data(),large.size());
     REQUIRE(change(target,sizeof target-1)==IFS_FS_ACCESS);

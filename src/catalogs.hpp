@@ -226,6 +226,27 @@
         memcpy(value.p+12,target,bytes);
         return attach_link(n,value.p,value.size);
     }
+    // NTFS-3G inode.c updates the directory index copy of FILE_NAME.
+    // The copy inside the FILE can still have its pre-link zero tag.
+    // Accept that specific case only with an exact, live parent entry.
+    int point_name(u32 id,Attr name,u32 tag)const{
+        if(!valid_name(name))return corrupt;
+        auto fn=name.value();
+        const u32 stored=r32(fn+60);
+        if(stored==tag)return ok;
+        if(stored||r32(fn+56)&0x400)return corrupt;
+        const u64 parent=r64(fn)&0xffffffffffffULL;
+        if(!active(parent)||reference(rec(parent))!=r64(fn))return corrupt;
+        bool found=false;
+        TRY(entries(u32(parent),[&](u32 child,const u8*key){
+            if(child!=id)return ok;
+            if(found||r64(key)!=r64(fn)||key[64]!=fn[64]||
+               !same(key+65,fn+65,1+2*fn[64])||
+               !(r32(key+56)&0x400)||r32(key+60)!=tag)return corrupt;
+            found=true;return ok;
+        }));
+        return found?ok:corrupt;
+    }
     int attach_link(const Node&n,const u8*data,u32 bytes,bool remove=false){
         if(nt4)return unsupported;
         if(logical_attr(n.id,ea_info)||logical_attr(n.id,ea_data))return unsupported;
@@ -243,8 +264,7 @@
         if(replace){
             TRY(current_point(n.id,prior));
             if(tag!=r32(prior.p)||(point_guid(tag)&&!same(data+8,prior.p+8,16)))return denied;
-            auto name=attr(old,filename);
-            if(!valid_name(name)||r32(name.value()+60)!=tag)return corrupt;
+            TRY(point_name(n.id,attr(old,filename),tag));
             // Replacement keeps the same $R key. Prove the association
             // before retiring a single block of the old value.
             u32 slot;TRY(lookup(11,"$Reparse",slot));
