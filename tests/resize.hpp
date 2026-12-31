@@ -1,7 +1,74 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "host.hpp"
+static void shrink_occupied_tail(Driver&driver){
+    constexpr u64 MB=1u<<20,initial=16*MB,smaller=8*MB;
+    auto c=driver.c;auto ops=driver.v;
+    auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
+    auto ads=(const IfsFsStreamsOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_STREAMS);
+    for(u32 variant:{1u,12u,30u})for(u32 sector:{512u,4096u}){
+        Disk disk(sector,initial);auto h=disk.host(),ro=disk.host(true);
+        Info info{sizeof(Info)};void*v=nullptr;
+        OK(ops->format(&h,variant,"Retain",0));OK(c->mount(&h,&v,&info));
+        OK(c->create(v,"/pad",IFS_FS_ENTRY_FILE));
+        char path[24];const u32 files=variant==1?17:3;
+        auto name=[&](u32 i){std::snprintf(path,sizeof path,"/file-%u",i);return path;};
+        for(u32 i=0;i<files;i++)OK(c->create(v,name(i),IFS_FS_ENTRY_FILE));
+        OK(meta->hardlink(v,name(0),"/saved"));
+        u64 allocation=9*MB;
+        OK(meta->set_xattr(v,"/pad","system.ntfs_allocation_size",&allocation,8,0));
+        std::vector<u8> expected(49161),actual(expected.size());u32 done=0;
+        for(u32 i=0;i<expected.size();i++)expected[i]=u8(i*137+19);
+        for(u32 i=0;i<files;i++){
+            expected[0]=u8(i+1);
+            if(variant==1&&(i==1||i==2)){
+                IfsFsMetadataV2 policy{sizeof(IfsFsMetadataV2)};
+                policy.mask=IFS_FS_METADATA_ATTRIBUTES;policy.attributes=i==1?0x220:0x820;
+                OK(meta->set(v,name(i),&policy));
+            }
+            OK(c->write(v,name(i),i==1?65536:0,expected.data(),expected.size()));
+        }
+        OK(ads->write(v,"/saved","other",0,expected.data(),expected.size(),&done));
+        REQUIRE(done==expected.size());
+        // Check that the exercise really requires moving live user bytes.
+        bool beyond=false;
+        for(u64 j=smaller;j+4096<=initial;j+=4096)
+            if(!std::memcmp(disk.image.data()+j,expected.data(),4096))beyond=true;
+        REQUIRE(beyond);
+        const auto before=disk.io.writes;
+        const int denied=ops->resize(v,smaller,0);
+        REQUIRE((denied==IFS_FS_ACCESS||denied==IFS_FS_NO_SPACE)&&before==disk.io.writes);
+        OK(c->remove(v,"/pad"));OK(c->unmount(v));
+        const auto original=disk.image;
+        auto verify=[&](u64 size){
+            ro.volume_bytes=size;OK(c->mount(&ro,&v,&info));
+            REQUIRE(info.total_bytes==size-sector&&info.variant==variant);
+            for(u32 i=0;i<files;i++){
+                expected[0]=u8(i+1);const auto key=i?name(i):"/saved";
+                OK(c->read(v,key,i==1?65536:0,actual.data(),actual.size()));REQUIRE(actual==expected);
+                if(i==1){u8 hole=1;OK(c->read(v,key,8192,&hole,1));REQUIRE(!hole);}
+            }
+            actual[17]^=1;
+            OK(ads->read(v,name(0),"other",0,actual.data(),actual.size(),&done));
+            REQUIRE(done==expected.size()&&actual==expected);
+            u64 errors=1;OK(ops->check(v,0,&errors));REQUIRE(!errors);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        };
+        OK(c->mount(&h,&v,&info));disk.io={};
+        OK(ops->resize(v,smaller,0));const auto counts=disk.io;
+        OK(c->unmount(v));verify(smaller);
+        for(bool write:{false,true})for(u64 j=1;j<=(write?counts.writes:counts.flushes);j++){
+            disk.image=original;OK(c->mount(&h,&v,&info));disk.io={};
+            (write?disk.fail_write:disk.fail_flush)=j;
+            REQUIRE(ops->resize(v,smaller,0)==IFS_FS_IO_ERROR);
+            disk.fail_write=disk.fail_flush=0;OK(c->unmount(v));verify(initial);
+        }
+        std::printf("NTFS %u sector %u shrink %u files, alias, stream and %llu failures PASS\n",
+                    variant,sector,files,(unsigned long long)(counts.writes+counts.flushes));
+    }
+}
 static void test_resize(Driver&driver){
+    shrink_occupied_tail(driver);
     constexpr u64 MB=1ull<<20,initial=16*MB,grown=27*MB,smaller=8*MB;
     auto c=driver.c;auto ops=driver.v;
     for(u32 variant:{1u,12u,30u})for(u32 sector:{512u,4096u}){

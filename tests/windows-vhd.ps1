@@ -171,6 +171,14 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
+        if ($kind -eq 'provider') {
+            $retained = "$drive\lab\shrunk.txt"
+            if ([IO.File]::ReadAllText($retained) -cne ('S' * 32768) -or
+                [IO.File]::ReadAllText("$retained`:proof") -cne ('P' * 32768)) {
+                throw 'Windows could not read both streams relocated during shrink'
+            }
+            Write-Output 'Windows verified both streams relocated during NTFS shrink'
+        }
         if ($kind -in 'quota','quota-native') {
             if (!$VerifyReturn) {
                 if ($kind -eq 'quota-native') {

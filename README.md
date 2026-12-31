@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.86
+## C++20 Common V2 provider 1.0.87
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -138,7 +138,7 @@ On NTFS 3.x, both read-only and writable mounts inspect the first 8 KiB of the n
 
 The exclusive host describes the containing partition. The resize byte count includes the alternate boot sector. The BPB and volume query count bytes before that sector. Both copies must agree before starting. The driver checks the native log, mirror, hibernation state, allocation ownership and system records.
 
-A new bitmap is staged in previously free space. Shrink can move the clean log and MFT mirror, and refuses to discard any other live or defective cluster. The driver adjusts the sparse bad-cluster tail, the cached directory sizes and the primary and alternate boot sectors. It needs contiguous scratch space for each replacement, unlisted system streams and a supported clean volume. Shrink does not move the enclosing partition boundary.
+A new bitmap is staged in previously free space. Shrink can move the clean log, MFT mirror, root and user directory indexes, and user DATA extents including named streams. It copies allocated clusters, keeps holes and compression units intact, and checks the copy before publishing each FILE. It refuses to discard any pinned owner or defective cluster. The driver adjusts the sparse bad-cluster tail, the cached directory sizes and the primary and alternate boot sectors. It needs contiguous scratch space for each replacement, unlisted system streams and a supported clean volume. Shrink does not move the enclosing partition boundary.
 
 An in-memory undo set covers the metadata switch. The fault suite injects individual write and flush errors, then checks the original size and data on a new mount. This requires a responsive device during rollback. Sudden power loss, torn sectors and multiple simultaneous I/O errors remain unqualified.
 
@@ -218,7 +218,7 @@ The [format data provenance](docs/provenance/README.md) describes the static sys
 
 Scrub checks native metadata, then reads the full partition in bounded transfers. It stops on the first read or structure error. Ordinary file data has no general content checksum, so a successful scan cannot establish that its bytes have never changed.
 
-Repair verifies a clean volume without writing. It shares the defrag recovery path for interrupted relocation and the supported log cases, then rechecks the result. Unsupported dirty states still require native recovery. Both operations take flags 0. Resize is unavailable.
+Repair verifies a clean volume without writing. It shares the defrag recovery path for interrupted relocation and the supported log cases, then rechecks the result. Unsupported dirty states still require native recovery. Scrub takes flags 0. Repair also supports the explicit case-table migration described above.
 
 Trim requires the host discard callback, an exclusive durable session and a newly audited allocation map that agrees with the mounted map. It rounds the requested range inward to whole physical sectors, skips live and reserved storage and respects the host transfer limit. A discard failure or cancellation can leave a partially trimmed range. The tests use only disposable memory and do not issue hardware discards.
 
@@ -252,7 +252,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.86-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.87-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

@@ -3,16 +3,40 @@
     // includes the secondary boot sector, unlike the BPB sector count.
     // No persistent private header is required.
     struct SizeChange {
+        // A shrink can change an arbitrary number of FILEs. Keep
+        // individual undo images in publication order and release them
+        // without recursion, even when planning aborts half way through.
         struct Part {
-            Attr file{};u64 offset=0;
+            static void*operator new(size_t,void*p) noexcept{return p;}
+            Part*prev=nullptr,*next=nullptr;
+            Attr file{};u64 offset=0,blocks=0;
             Buffer before,after;
-        } parts[16];
+        };
+        Part*first=nullptr,*last=nullptr;
         Volume&v;
-        u64 mirror;u32 used=0;
+        u64 mirror;
         explicit SizeChange(Volume&source):v(source),mirror(v.g.mirror){}
+        ~SizeChange(){
+            while(first){
+                auto p=first;first=p->next;p->~Part();v.h.release(v.h.context,p);
+            }
+        }
+        int add(Attr file,u64 pos,u64 blocks=0){
+            auto storage=v.h.allocate(v.h.context,sizeof(Part));if(!storage)return nomem;
+            auto p=new(storage)Part;
+            p->prev=last;p->file=file;p->offset=pos;p->blocks=blocks;
+            if(last)last->next=p;else first=p;
+            last=p;return ok;
+        }
         int stage(Attr file,u64 pos,const u8*next,u32 length){
-            if(used==sizeof(parts)/sizeof(*parts))return full;
-            auto&p=parts[used++];p.file=file;p.offset=pos;
+            // The root index is read from its old allocation during
+            // planning. Apply the cached $Bitmap length to the new copy.
+            if(file&&file.type()==indexdata)for(auto part=first;part;part=part->next){
+                if(!part->blocks||part->file.p!=file.p)continue;
+                if(pos>part->blocks*v.g.C||length>part->blocks*v.g.C-pos)return corrupt;
+                pos+=part->offset*v.g.C;file={};break;
+            }
+            TRY(add(file,pos));auto&p=*last;
             TRY(p.before.alloc(v.h,length,false));
             if(file)TRY(v.transfer(file,pos,p.before.p,length));
             else TRY(v.read(pos,p.before.p,length));
@@ -32,15 +56,41 @@
             return p.file?v.transfer(p.file,p.offset,data.p,data.size,true):
                           v.write(p.offset,data.p,data.size);
         }
+        // Move raw allocated clusters only. Do not expand sparse
+        // holes or translate compressed data. Each destination was
+        // free on the old disk and is distinct from the new system files.
+        int copy_tail(){
+            Buffer data;
+            for(auto p=first;p;p=p->next)if(p->blocks){
+                const u32 batch=max(v.g.C,MiB);
+                if(!data.p)TRY(data.alloc(v.h,batch,false));
+                u64 moved=0;
+                TRY(p->file.runs(v.g.clusters,v.nt4,[&](u64,u64 l,u64 n,bool hole){
+                    if(hole)return ok;
+                    if(n>p->blocks-moved)return corrupt;
+                    for(u64 k=0;k<n;){
+                        if(cancelled(v.h))return busy;
+                        const u32 blocks=min(n-k,batch/v.g.C),bytes=blocks*v.g.C;
+                        const u64 dest=(p->offset+moved)*v.g.C;
+                        TRY(v.read((l+k)*v.g.C,data.p,bytes));
+                        TRY(v.write(dest,data.p,bytes));TRY(v.verify(dest,data.p,bytes));
+                        moved+=blocks;k+=blocks;
+                    }
+                    return ok;
+                }));
+                if(moved!=p->blocks)return corrupt;
+            }
+            return ok;
+        }
         // Keep the dirty indication until both copies of the boot sector,
         // both system FILEs, the directory cache and their mirrors agree.
         int commit(){
             TRY(v.set_dirty(true));
-            for(u32 i=0;i<used;i++){
-                auto&p=parts[i];if(!p.after.p)continue;
+            for(auto part=first;part;part=part->next){
+                auto&p=*part;if(!p.after.p)continue;
                 TRY(put_part(p,p.after));
                 // The alternate is the penultimate staged update.
-                if(i+2==used){TRY(v.flush());TRY(v.verify(p.offset,p.after.p,p.after.size));}
+                if(p.next==last){TRY(v.flush());TRY(v.verify(p.offset,p.after.p,p.after.size));}
             }
             TRY(v.flush());v.g.mirror=mirror;
             TRY(v.set_dirty(false));return v.check();
@@ -48,9 +98,9 @@
         int undo(){
             // Restore the original dirty flag and its update sequence last.
             // A second I/O failure leaves the session closed to writes.
-            for(u32 j=used;j-->0;){
-                if(j==1)TRY(v.flush());
-                TRY(put_part(parts[j],parts[j].before));
+            for(auto p=last;p;p=p->prev){
+                if(p->prev==first)TRY(v.flush());
+                if(p->before.p)TRY(put_part(*p,p->before));
             }
             return v.flush();
         }
@@ -136,6 +186,63 @@
         }
         return corrupt;
     }
+    // Remap an entire physical attribute extent if any part crosses
+    // the new boundary. Keep type, name, instance, list offsets, VCNs,
+    // valid length and FILE sequence intact. A stream can have several
+    // extents in different FILEs. Stage each affected FILE exactly once.
+    template<class Reserve>int shrink_tail(Volume&live,SizeChange&edit,u64 target,
+                                           u8*remaining,u8*next,Reserve reserve,
+                                           u8*root,bool&root_changed){
+        Buffer preview;TRY(preview.alloc(h,g.R,false));
+        for(u32 id=5;id<loaded;id=id==5?scan_start():id+1){
+            if(!active(id)||(id!=5&&!user_record(id)))continue;
+            if(cancelled(h))return busy;
+            auto record=rec(id);const u64 parent=r64(record+32);
+            if(parent&&!user_record(u32(parent)))continue;
+            bool changed=false;
+            TRY(visit(record,g.R,[&](Attr a){
+                const bool directory=(a.type()==indexdata||a.type()==bits)&&a.named("$I30");
+                if(!a.remote()||(!directory&&(id==5||a.type()!=stream)))return ok;
+                if(r16(a.p+12)&&!a.mapped()&&r16(a.p+12)!=encrypted)return ok;
+                if(r64(a.p+24)==UINT64_MAX)return ok;
+                // This driver also bounds the logical run span on open.
+                if(r64(a.p+24)>=target)return denied;
+                bool crosses=false;u64 physical=0;
+                TRY(a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
+                    if(hole)return a.mapped()?ok:corrupt;
+                    if(!l)return corrupt;
+                    if(l+n>target)crosses=true;
+                    physical+=n;return ok;
+                }));
+                if(!crosses)return ok;
+                if(!changed){
+                    if(!live.active(id)||id>=live.loaded||!same(record,live.rec(id),g.R))return busy;
+                    memcpy(preview.p,record,g.R);changed=true;
+                }
+                u64 dest=0;int rc=reserve(physical,dest);
+                if(rc)return rc==full?denied:rc;
+                const Move move{id,0,u32(dest),u32(physical),0};
+                TRY(remap_extent(a,move,preview.p+(a.p-record)));
+                TRY(edit.add(a,dest,physical));
+                return a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
+                    if(!hole)for(u64 j=l;j<l+n;j++){
+                        if(!bit(remaining,j))return corrupt;
+                        mark(remaining,j,false);
+                        if(j<target)mark(next,j,false);
+                    }
+                    return ok;
+                });
+            }));
+            if(changed){
+                if(id==5){memcpy(root,preview.p,g.R);root_changed=true;}
+                else TRY(edit.file_record(id,preview.p));
+            }
+        }
+        // System attributes, bad sectors and all unhandled owners stay
+        // pinned. No writes have taken place if a single bit is left.
+        for(u64 j=target;j<g.clusters;j++)if(bit(remaining,j))return denied;
+        return ok;
+    }
     int resize_volume(Volume&live,u64 bytes){
         if(!fits(bytes,g.sector)||g.bytes>h.volume_bytes-g.sector)return invalid;
         const u64 end=bytes-g.sector,target=end/g.C;
@@ -164,8 +271,8 @@
         Buffer remaining,next;
         TRY(remaining.alloc(h,bitmap.size,false));memcpy(remaining.p,bitmap.p,bitmap.size);
         // The old map, mirror and log remain live until the switch. Only
-        // retire runs that will actually be replaced. All other owners
-        // in the tail, including user data and bad clusters, block shrink.
+        // retire runs that will actually be replaced. User extents
+        // are checked after the system destinations have been reserved.
         auto retire=[&](Attr file){
             return file.runs(g.clusters,nt4,[&](u64,u64 pos,u64 blocks,bool hole){
                 if(hole||!pos)return corrupt;
@@ -191,7 +298,6 @@
                 part.blocks=ceildiv(part.data.size(),g.C);TRY(retire(part.data));
             }
         }
-        for(u64 j=target;j<g.clusters;j++)if(bit(remaining.p,j))return denied;
         TRY(next.alloc(h,align(length,g.C)));
         const u64 keep=min(target,g.clusters);memcpy(next.p,remaining.p,ceildiv(keep,8));
         for(u64 j=keep;j<align(keep,8);j++)mark(next.p,j,false);
@@ -236,7 +342,9 @@
             edit.mirror=copy[0].to;w64(boot.p+56,edit.mirror);
         }
         for(u32 id=1;id<=2;id++)if(copy[id-1].blocks)TRY(edit.file_record(id,copy[id-1].record.p));
-        bool changed=false;u32 budget=walk_budget(attr(rec(5),indexdata,"$I30"),block),matches=0;
+        bool changed=false;
+        if(target<g.clusters)TRY(shrink_tail(live,edit,target,remaining.p,next.p,reserve,root.p,changed));
+        u32 budget=walk_budget(attr(rec(5),indexdata,"$I30"),block),matches=0;
         TRY(size_index(edit,top.value()+16,top.size()-16,attr(rec(5),indexdata,"$I30"),
                        block,0,budget,length,matches,changed));
         if(matches!=1)return corrupt;
@@ -245,6 +353,7 @@
         w64(boot.p+40,end/g.sector);
         TRY(edit.stage({},end,boot.p,g.sector));TRY(edit.stage({},0,boot.p,g.sector));
         if(cancelled(h))return busy;
+        TRY(edit.copy_tail());
         for(auto&part:copy)if(part.blocks){
             const u64 capacity=part.blocks*g.C;
             Buffer data_copy;TRY(data_copy.alloc(h,min(1*MiB,capacity)));

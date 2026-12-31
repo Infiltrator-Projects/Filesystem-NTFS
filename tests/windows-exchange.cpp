@@ -239,7 +239,31 @@ int main(int argc,char**argv){
             OK(driver.v->repair(v,4,&migrated));REQUIRE(!migrated);
             std::puts("NTFS 1.2 case table prepared for Windows upgrade");
         }
-        OK(driver.v->resize(v,88ull<<20,0));OK(driver.v->resize(v,h.volume_bytes,0));
+        const char*relocated="/lab/shrunk.txt";
+        if(variant==1){
+            // Prove this file actually occupied the discarded region.
+            const u64 bytes=89ull<<20;
+            OK(c->create(v,"/padding",IFS_FS_ENTRY_FILE));
+            OK(c->create(v,relocated,IFS_FS_ENTRY_FILE));
+            OK(m->set_xattr(v,"/padding","system.ntfs_allocation_size",&bytes,8,0));
+            std::vector<u8> payload(32768,'S');
+            OK(c->write(v,relocated,0,payload.data(),payload.size()));
+            std::memset(payload.data(),'P',payload.size());
+            OK(a->write(v,relocated,"proof",0,payload.data(),payload.size(),&count));
+            REQUIRE(count==payload.size());
+            IfsFsExtentV2 where[8]{};u32 n=0;
+            OK(driver.df->map(v,relocated,0,where,8,&n));
+            REQUIRE(n==1&&where[0].physical_offset>=88ull<<20);
+            OK(c->remove(v,"/padding"));
+        }
+        OK(driver.v->resize(v,88ull<<20,0));
+        if(variant==1){
+            IfsFsExtentV2 where[8]{};u32 n=0;
+            OK(driver.df->map(v,relocated,0,where,8,&n));
+            REQUIRE(n==1&&where[0].physical_offset+where[0].length<88ull<<20);
+            std::puts("NTFS user stream moved below 88 MB PASS");
+        }
+        OK(driver.v->resize(v,h.volume_bytes,0));
         OK(driver.v->query(v,&info));REQUIRE(info.total_bytes==h.volume_bytes-disk.sector);
         std::printf("NTFS %u populated partition resized 96 to 88 to 128 MB for Windows\n",variant);
         OK(c->unmount(v));
@@ -262,6 +286,14 @@ int main(int argc,char**argv){
     OK(a->read(v,path,"test",0,buf,sizeof buf,&count));
     REQUIRE(count==5&&!std::memcmp(buf,returned?"reply":"named",5));
     IfsFsExtentV2 ext[128]{};u32 used=0;
+    if(returned&&!mixed&&std::strstr(argv[3],"provider-return.img")){
+        std::vector<u8> expected(32768,'S'),result(expected.size());
+        OK(c->read(v,"/lab/shrunk.txt",0,result.data(),result.size()));REQUIRE(result==expected);
+        std::memset(expected.data(),'P',expected.size());
+        OK(a->read(v,"/lab/shrunk.txt","proof",0,result.data(),result.size(),&count));
+        REQUIRE(count==expected.size()&&result==expected);
+        std::puts("Windows returned both relocated streams intact PASS");
+    }
     if(returned&&(mixed||argc==4)){
         OK(c->read(v,"/alias",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));
         OK(c->read(v,"/lab/source",0,buf,6));REQUIRE(!std::memcmp(buf,"native",6));

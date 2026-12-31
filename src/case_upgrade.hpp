@@ -42,7 +42,7 @@
         // until the replacement has been durably written and reread.
         SizeChange saved(*this);TRY(saved.file_record(3,nullptr));
         TRY(saved.stage(up,0,nullptr,bytes));
-        if(!same(saved.parts[saved.used-1].before.p,prior.p,bytes))return busy;
+        if(!same(saved.last->before.p,prior.p,bytes))return busy;
         if(cancelled(h))return busy;
         auto apply=[&](){
             TRY(set_dirty(true));TRY(transfer(up,0,target.p,bytes,true));TRY(flush());
