@@ -19,6 +19,14 @@ static void change_journal(Driver&d,u32 sector,u32 variant){
     REQUIRE(m->set_xattr(v,"/",key,limits,8,0)==IFS_FS_INVALID);
     limits[1]=0;REQUIRE(configure()==IFS_FS_INVALID&&writes==disk.io.writes);limits[1]=4096;
     OK(configure());OK(query());REQUIRE(used==56&&j[0]&&j[1]==0&&j[2]==0&&j[5]==8192&&j[6]==4096);
+    // The fresh journal is the first user-range slot, 27. CHKDSK
+    // requires the extension flag in addition to FILE_RECORD_IN_USE.
+    u64 mft=0;std::memcpy(&mft,disk.image.data()+48,8);
+    const auto cluster=sector*disk.image[13];
+    const auto sizing=int8_t(disk.image[64]);
+    const u32 record=sizing<0?1u<<(-sizing):sizing*cluster;
+    const u64 flags=mft*cluster+27ull*record+22;
+    REQUIRE(flags+1<disk.image.size()&&disk.image[flags]==5&&!disk.image[flags+1]);
     const auto serial=j[0];
     REQUIRE(ads->write(v,fn,"$J",0,"H",1,&used)==IFS_FS_ACCESS);
     auto check=[&](){u64 issues=7;OK(d.v->check(v,0,&issues));REQUIRE(!issues);};

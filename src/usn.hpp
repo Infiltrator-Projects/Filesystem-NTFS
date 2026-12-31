@@ -148,18 +148,19 @@
         }
         TRY(t.reserve_parent(*this,2));TRY(t.add(*this,id));
         auto old=rec(id);auto seq=r16(old+16);
-        auto b=build_record(t.record(t.n-1),id,seq?seq:1,fresh?1:r16(old+22));
+        auto b=build_record(t.record(t.n-1),id,seq?seq:1,fresh?5:r16(old+22));
         if(fresh){
             const auto when=stamp(h);
-            TRY(attributes(b,when,0x226,257));
-            TRY(file_name(b,reference(rec(11)),"$UsnJrnl",0x226,when,0,0,3));
-            TRY(b.local(stream,nullptr,0));
+            // A named child of $Extend has the FILE extension flag.
+            // Only $J and $Max are present on a Windows-created journal.
+            TRY(attributes(b,when,0x206,257));
+            TRY(file_name(b,reference(rec(11)),"$UsnJrnl",6,when,0,0,0));
         }else{
             TRY(visit(old,g.R,[&](Attr a){
                 return a.type()<stream||(a.type()==stream&&!a.p[9])?b.copy(a):ok;
             }));
         }
-        TRY(b.remote(stream,tail,g.C,spans.list,spans.count,"$J",false,0x8000,0));
+        TRY(b.remote(stream,tail,g.C,spans.list,spans.count,"$J",false,0x8000,4));
         u8 raw[32];w64(raw,j.limit);w64(raw+8,j.delta);w64(raw+16,j.serial);w64(raw+24,j.low);
         TRY(b.local(stream,raw,sizeof raw,"$Max"));
         if(!fresh)return visit(old,g.R,[&](Attr a){return a.type()>stream?b.copy(a):ok;});
@@ -220,9 +221,16 @@
     int journal_edit(EditSet&t){
         if(!journal_slot||!t.n)return ok;
         if(t.has(journal_slot))return denied;
-        const auto id=t.id(0);
-        if(id<first_user||id==journal_slot)return ok;
-        auto before=rec(id),after=t.record(0);
+        // $Secure or another catalog can be staged before the base file.
+        u32 index=0;
+        for(;index<t.n;index++){
+            const u32 slot=t.id(index);
+            if(slot<first_user||!user_record(slot))continue;
+            if(!r64((bit(t.mft_bits.p,slot)?t.record(index):rec(slot))+32))break;
+        }
+        if(index==t.n)return ok;
+        const auto id=t.id(index);
+        auto before=rec(id),after=t.record(index);
         const bool created=!active(id),removed=!bit(t.mft_bits.p,id);
         if(r64((removed?before:after)+32))return unsupported;
         Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j));
