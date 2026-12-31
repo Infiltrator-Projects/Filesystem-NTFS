@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-    // The Common V2 create call has no Windows token. Preserve the
-    // provider's default owner/group and resolve CREATOR_OWNER/GROUP
-    // against those SIDs. Never assume the parent owner is the caller.
+    // A trusted host may bind a creator descriptor to a volume lease.
+    // Resolve CREATOR_OWNER/GROUP only for effective inherited ACEs.
+    // Descendants must still see the original placeholder SIDs.
     struct Inheritance {u64 parent;u32 key;};
     Inheritance inherited[2]{};
     static u32 file_rights(u32 access){
@@ -19,7 +19,9 @@
         TRY(sd.alloc(h,65536,false));TRY(security_data(parent,sd.p,65536,&bytes));
         const u8*def=tables::acl;
         u32 defsize=sizeof(tables::acl);
-        if(!nt4){
+        if(creation.sd){
+            def=creation.sd;defsize=creation.bytes;
+        }else if(!nt4){
             TRY(shared_security(257,base));def=base.p+20;defsize=base.size-20;
         }
         TRY(result.alloc(h,65536));auto out=result.p;out[0]=1;
@@ -87,7 +89,7 @@
                 w32(out+offset,used);memcpy(out+used,acl,size);used+=size;
             }
         }
-        if(!changed&&!nt4){key=257;return ok;}
+        if(!changed&&!nt4&&!creation.sd){key=257;return ok;}
         w16(out+2,control);
         if(!valid_descriptor(out,used))return corrupt;
         if(nt4){key=0;length=used;return ok;}

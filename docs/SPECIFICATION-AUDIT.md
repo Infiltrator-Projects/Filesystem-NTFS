@@ -6,8 +6,8 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 |---|---:|---|
 | Native | 21 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 68 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 38 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
-| Open | 5 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Partial | 39 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Open | 4 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
@@ -89,8 +89,8 @@ Cover the master table, reserved files and attribute record fields from MS-FSCC 
 | M-18 | Tested | $Bitmap volume ownership | Compare every live claim with the cluster map and reject duplications. Handle the partially used final byte. | [relocation.hpp](../src/relocation.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
 | M-19 | Tested | $BITMAP attribute | Update the MFT and supported index allocation bitmaps when records or INDX pages change. | [writer.hpp](../src/writer.hpp), [index.hpp](../src/index.hpp) |
 | M-20 | Native | Root directory and $Extend | Use the native root and extension catalogue. Protect reserved records during user writes and mixed-header expansion. | [windows-exchange.cpp](../tests/windows-exchange.cpp) |
-| M-21 | Partial | $VOLUME_VERSION and $SYMBOLIC_LINK | Keep legacy type meanings in the 1.2 definitions. Full handling of old values needs an original OS corpus. | [format.hpp](../src/format.hpp) |
-| M-22 | Open | $PROPERTY_SET | No independent implementation or original-system exchange for obsolete property-set attributes. | [records.hpp](../src/records.hpp) |
+| M-21 | Partial | $VOLUME_VERSION and $SYMBOLIC_LINK | Read the 8-byte version and preserve opaque legacy link data across edits. Distinguish 1.x types 0x40 and 0xc0 from 3.x object IDs and reparse points. Original link semantics are unverified. | [legacy values](../src/legacy_attrs.hpp), [synthetic records](../tests/legacy_attrs.hpp) |
+| M-22 | Partial | $PROPERTY_SET | Read, replace and remove an existing unnamed 0xf0 value on legacy user files. Exercise synthetic records and cold reopen. No invented formatter entry, semantic decoder or original-system exchange. | [values](../src/legacy_attrs.hpp), [fixtures](../tests/legacy_attrs.hpp) |
 
 ## Directory indexes, naming and links
 
@@ -166,7 +166,7 @@ Cover MS-FSCC security and utility attributes. Host identity and credentials are
 | S-04 | Tested | Descriptor representation | Accept bounded self-relative descriptors up to 64 KB. Check component lengths, identifiers and ACE order. | [security.hpp](../src/security.hpp), [security.hpp](../tests/security.hpp) |
 | S-05 | Tested | DACL and SACL inheritance | Exercise file and directory propagation, inherit-only, no-propagate, generic rights and creator substitution. | [inherit.hpp](../src/inherit.hpp), [security.hpp](../tests/security.hpp) |
 | S-06 | Partial | Special inheritance rules | Compound and inherited-object GUID restrictions and complete recursive replacement are not implemented. | [inherit.hpp](../src/inherit.hpp) |
-| S-07 | Partial | Token-dependent creation | The default descriptor supplies fallback owner and group. Effective token privileges, access checks and impersonation remain host-dependent. | [inherit.hpp](../src/inherit.hpp), [provider.cpp](../src/provider.cpp) |
+| S-07 | Partial | Token-dependent creation | Mount-scoped creator owner, group and fallback ACLs. Exercise multiple generations of placeholder SID substitution with quotas. Effective token privileges, impersonation and access checks remain host-dependent. | [inheritance](../src/inherit.hpp), [lease](../src/provider.cpp), [tests](../tests/creator.hpp) |
 | S-08 | Native | $LOGGED_UTILITY_STREAM and $EFS | Windows opens a newly encrypted provider file with its matching certificate and appends data. Preserve native envelopes during unrelated edits. | [windows-efs.cpp](../tests/windows-efs.cpp), [windows-efs.ps1](../tests/windows-efs.ps1) |
 | S-09 | Tested | EFS multi-stream conversion | Check conversion of named and unnamed data, fragmented runs, attribute lists and refusal without matching host credentials. | [efs.cpp](../tests/efs.cpp), [efs.hpp](../src/efs.hpp) |
 | S-10 | Partial | Earlier EFS formats | The import path supports selected historical data with authorised host credentials. Native legacy creation and original releases still need qualification. | [efs_legacy.hpp](../src/efs_legacy.hpp), [efs.cpp](../tests/efs.cpp) |
@@ -201,7 +201,7 @@ Use the Windows functionality table sections on limits and quotas and [change jo
 
 | ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
 |---|---|---|---|---|
-| Q-01 | Partial | $Extend/$Quota catalogue | Read, validate and rebuild the paired $O and $Q version 2 indexes. Test SID allocation and growth into external pages. Mixed legacy records and pending deletion state still require native maintenance. | [quotas.hpp](../src/quotas.hpp), [catalogs.hpp](../src/catalogs.hpp) |
+| Q-01 | Partial | $Extend/$Quota catalogue | Read, validate and rebuild the paired $O and $Q version 2 indexes. Test SID allocation and growth into external pages. Windows changed quotas on both volume origins and accepted the returned edits. Mixed legacy records and pending deletion state still require native maintenance. | [quotas.hpp](../src/quotas.hpp), [catalogs.hpp](../src/catalogs.hpp) |
 | Q-02 | Partial | Per-user quotas | Reconcile owner SID, record and stream charges. Track or enforce defaults and per-owner limits. Test thresholds, ACL transfers, named data, links and denial. Live warning delivery, native rebuild states and arbitrary historical conversions remain unqualified. | [tests](../tests/quotas.hpp), [exchange](../tests/quota-exchange.cpp) |
 | Q-03 | Open | $Config, $Delete, $Repair and $Repair.log | No Windows self-healing or repair-queue implementation for these additional reserved names. | [volume.hpp](../src/volume.hpp) |
 | Q-04 | Tested | Allocation enumeration | Report partition-relative used and free ranges and map resident, sparse and remote extents. | [maintenance.hpp](../tests/maintenance.hpp), [test_contract.cpp](../tests/test_contract.cpp) |

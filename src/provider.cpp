@@ -14,7 +14,7 @@ struct OpenFile {
     OpenFile*next;uintptr_t token;u64 ref;
     u32 flags,position;bool directory;
 };
-struct Slot {uintptr_t id;Volume*v;OpenFile*first;};
+struct Slot {uintptr_t id;Volume*v;OpenFile*first;u8*options;};
 static constinit Slot slots[32]{};
 static uintptr_t next_id;
 static Slot*find(void*handle){
@@ -27,8 +27,9 @@ static Slot*find(void*handle){
 static bool unsupported_target(const Host&h){
     // Keep paths in UTF-8. Only explicit NTFS options select an OEM
     // policy for the DOS namespace and the legacy EA name bytes.
-    return ifs_fs_host_legacy_codepage_v2(&h) || (h.capabilities&IFS_FS_HOST_MEMBERS) ||
-        (h.structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h.options_bytes&&!Volume::short_policy(h));
+    Volume::CreationPolicy policy;
+    return ifs_fs_host_legacy_codepage_v2(&h)||(h.capabilities&IFS_FS_HOST_MEMBERS)||
+           !Volume::creation_policy(h,policy);
 }
 static int probe(const Host*h,u32*variant){
     if(!variant)return invalid;
@@ -52,16 +53,33 @@ static int mount(const Host*h,void**out,Info*info){
     if(!empty||next_id==UINTPTR_MAX)return busy;
     void*p=h->allocate(h->context,sizeof(Volume));if(!p)return nomem;
     auto*v=new(p)Volume(*h);
-    int rc=v->open(true);
-    if(rc){v->~Volume();h->release(h->context,p);return rc;}
-    *empty={++next_id,v,nullptr};*out=(void*)next_id;*info=v->info;
+    // The host can release its creation token after mount. Its copy
+    // belongs to the lease and survives volume reconstruction on resize.
+    u8*options=nullptr;int rc=ok;
+    if(h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes){
+        options=(u8*)h->allocate(h->context,h->options_bytes);
+        if(!options)rc=nomem;
+        else{
+            memcpy(options,h->options_data,h->options_bytes);
+            v->h.options_format_id=Volume::id;v->h.options_data=options;
+            if(!Volume::creation_policy(v->h,v->creation))rc=unsupported;
+        }
+    }
+    if(!rc)rc=v->open(true);
+    if(rc){
+        v->~Volume();if(options)h->release(h->context,options);
+        h->release(h->context,p);return rc;
+    }
+    *empty={++next_id,v,nullptr,options};*out=(void*)next_id;*info=v->info;
     return ok;
 }
 static int unmount(void*handle){
     LEASE;
     if(slot->first)return busy;
     const Host h=v.h;int rc=v.failed?io:ok;
-    *slot={};v.~Volume();h.release(h.context,&v);return rc;
+    auto options=slot->options;*slot={};v.~Volume();
+    if(options)h.release(h.context,options);
+    h.release(h.context,&v);return rc;
 }
 static int describe(const Node&n,Entry*out){
     auto bytes=len(n.name);
@@ -132,8 +150,8 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     TRY(edit.open());TRY(edit.available());
     TRY(edit.resize_volume(v,bytes));
     if(!v.failed)return ok;
-    const Host host=v.h;
-    v.~Volume();auto*next=new(&v)Volume(host);
+    const Host host=v.h;const auto creation=v.creation;
+    v.~Volume();auto*next=new(&v)Volume(host);next->creation=creation;
     int rc=next->open();
     if(!rc)rc=next->available();
     if(rc)next->failed=true;
@@ -152,7 +170,7 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(flags&&(variant!=Volume::ntfs31||flags<4096||flags>2*MiB||!power(flags)))return unsupported;
     const bool nt351=variant==Volume::ntfs12&&h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&
         h->options_bytes==5&&ifs_fs_format_id_equal(h->options_format_id,Volume::id)&&same(h->options_data,"nt351",5);
-    if(Volume::short_policy(*h)||(unsupported_target(*h)&&!nt351)||ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS)||
+    if((h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes&&!nt351)||ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS)||
        !Volume::format_version(variant)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
     if((variant==Volume::ntfs11||nt351)&&h->logical_sector_bytes!=512)return unsupported;
     if(cancelled(*h))return busy;
@@ -371,6 +389,7 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(auto type=Volume::historical_type(key))return v.read_historical(n.id,type,out,cap,size);
     if(equal(key,Volume::quota_policy)||equal(key,Volume::quota_rows)||equal(key,Volume::quota_file))
         return v.quota_query(n,key,out,cap,size);
     if(equal(key,Volume::usn_control)||equal(key,"system.ntfs_usn")||
@@ -399,7 +418,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
         *size=a.size();if(cap<*size)return full;
         return v.transfer(a,0,out,*size);
     }
-    if(!equal(key,"system.ntfs_reparse_data"))return unsupported;
+    if(v.nt4||!equal(key,"system.ntfs_reparse_data"))return unsupported;
     auto a=v.logical_attr(n.id,reparse);if(!a)return missing;
     if(a.size()<8||a.size()>16384)return corrupt;
     *size=a.size();if(cap<*size)return full;
@@ -407,6 +426,14 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
     if(!key||(!data&&bytes))return invalid;
+    if(auto type=Volume::historical_type(key)){
+        if(flags)return unsupported;
+        ACTIVE;
+        if(readonly(v.h))return denied;
+        if(v.plan_id||cancelled(v.h))return busy;
+        Node n;TRY(v.find(path,n));
+        return v.replace_historical(n.id,type,data,bytes);
+    }
     if(equal(key,Volume::quota_policy)||equal(key,Volume::quota_rows)){
         if(flags)return unsupported;
         ACTIVE;

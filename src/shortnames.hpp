@@ -1,19 +1,34 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // The input namespace stays UTF-8. OEM tables are used
     // only when the host explicitly selects a short-name policy.
-    static u32 short_policy(const Host&host){
-        if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes||!host.options_data||
-           !ifs_fs_format_id_equal(host.options_format_id,id))return 0;
-        if(host.options_bytes==10&&same(host.options_data,"shortnames",10))return 1;
-        const auto raw=(const u8*)host.options_data;
-        if(host.options_bytes!=14||!same(raw,"shortnames=",11))return 0;
-        u32 page=0;
-        for(u32 j=11;j<14;j++){
-            if(raw[j]<'0'||raw[j]>'9')return 0;
-            page=page*10+raw[j]-'0';
+    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;};
+    static bool creation_policy(const Host&host,CreationPolicy&policy){
+        if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return true;
+        if(!host.options_data||!ifs_fs_format_id_equal(host.options_format_id,id))return false;
+        const auto p=(const u8*)host.options_data;const auto n=host.options_bytes;
+        u32 pos=0;
+        if(n>=10&&same(p,"shortnames",10)){
+            pos=10;policy.page=1;
+            if(n>pos&&p[pos]=='='){
+                if(n<14)return false;
+                policy.page=0;
+                for(pos=11;pos<14;pos++){
+                    if(p[pos]<'0'||p[pos]>'9')return false;
+                    policy.page=policy.page*10+p[pos]-'0';
+                }
+                if(!oem_table(policy.page))return false;
+            }
+            if(pos==n)return true;
+            if(p[pos++]!=',')return false;
         }
-        return oem_table(page)?page:0;
+        // The descriptor is the final binary field. Never search it
+        // for commas, NULs or other option delimiters.
+        if(n-pos<8||!same(p+pos,"creator=",8))return false;
+        policy.sd=p+pos+8;policy.bytes=n-pos-8;
+        return valid_descriptor(policy.sd,policy.bytes)&&r32(policy.sd+4)&&
+               r32(policy.sd+8)&&r32(policy.sd+16);
     }
+    CreationPolicy creation{};
 #include "oem.hpp"
     static u8 oem_byte(const u16*table,u16 c){
         if(c<128)return c;
@@ -43,7 +58,7 @@
     };
     int generate_short(u32 parent,const char*name,u32 slot,bool fresh,bool linking,
                        Attr old,Attr partner,ShortName&out)const{
-        const auto page=short_policy(h);if(!page)return ok;
+        const auto page=creation.page;if(!page)return ok;
         TRY(load_case());
         const auto table=oem_table(page);
         u8 utf[510];u32 units;TRY(encode(name,utf,255,units));

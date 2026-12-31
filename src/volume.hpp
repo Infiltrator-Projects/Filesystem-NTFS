@@ -481,7 +481,7 @@ struct Volume : Session {
             if(!(r16(rec(i)+22)&2))return invalid;
             // A junction or a directory symlink has its own FILE record.
             // Never descend into its stub or redirect a write elsewhere.
-            if(logical_attr(i,reparse))return unsupported;
+            if(!nt4&&logical_attr(i,reparse))return unsupported;
             parent=i;
         }
         return invalid;
@@ -584,6 +584,7 @@ struct Volume : Session {
 #include "quotas.hpp"
 #include "object_id.hpp"
 #include "native_metadata.hpp"
+#include "legacy_attrs.hpp"
 #include "security.hpp"
 #include "efs.hpp"
 #include "log_replay.hpp"

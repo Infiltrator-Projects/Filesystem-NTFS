@@ -5,5 +5,5 @@
   "common_header_revision": "40229eeab44333eb49039826aca43e6e70e5259b",
   "common_repository": "Infiltrator-Projects/Libraries",
   "export": "infiltrator_filesystem_api_v2",
-  "version": "1.0.85"
+  "version": "1.0.86"
 }

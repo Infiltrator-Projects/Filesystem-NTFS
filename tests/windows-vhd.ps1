@@ -98,7 +98,7 @@ if ($Only) {
 if (!$kinds.Count) { throw "No test images selected for $Group" }
 if ($VerifyReturn) {
     if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
-    $kinds = @('native','provider','early-30','early-12','quota','quota-native')
+    $kinds = @('native','provider','early-30','early-12','quota','quota-native','journal','journal-native')
 }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
@@ -190,7 +190,7 @@ foreach ($kind in $kinds) {
             if ($LASTEXITCODE -ne 0) { throw "Windows rejected $kind quota metadata" }
             Write-Output "Native quota exchange succeeded on $kind"
         } elseif ($kind -in 'journal','journal-native') {
-            if ($kind -eq 'journal-native') {
+            if (!$VerifyReturn -and $kind -eq 'journal-native') {
                 fsutil.exe usn createjournal m=8388608 a=1048576 $drive
                 if ($LASTEXITCODE -ne 0) { throw 'Windows journal creation failed' }
             }
@@ -205,7 +205,22 @@ foreach ($kind in $kinds) {
                     throw 'Journalled file data mismatch'
                 }
             }
-            [IO.File]::WriteAllText("$drive\from-windows.txt",'changes')
+            if ($VerifyReturn) {
+                $file = "$drive\journal-edited.txt"
+                if ([IO.File]::ReadAllText($file) -cne 'return') { throw 'Wrong offline journal file' }
+                $acl = Get-Acl -LiteralPath $file
+                if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-18' -or
+                    $acl.GetGroup([System.Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-545') {
+                    throw 'Incorrect creator owner or primary group'
+                }
+                $entries = fsutil.exe usn readjournal $drive csv
+                if ($LASTEXITCODE -ne 0 -or !($entries -match 'journal-edited\.txt')) {
+                    throw 'Windows did not find the offline appended USN record'
+                }
+                Write-Output "Windows verified creator SIDs and offline USN append on $kind"
+            } else {
+                [IO.File]::WriteAllText("$drive\from-windows.txt",'changes')
+            }
             $entries = fsutil.exe usn readjournal $drive csv
             if ($LASTEXITCODE -ne 0 -or !($entries -match 'from-windows\.txt')) {
                 throw 'Windows did not journal the new file'

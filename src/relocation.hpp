@@ -537,7 +537,7 @@
         for(u32 i=scan_start();i<count;i++)if(selected(i)){
             if(cancelled(h))return busy;
             const auto base=file_id(i);
-            if(logical_attr(base,reparse)){
+            if(!nt4&&logical_attr(base,reparse)){
                 if(target.id!=5)return unsupported;
                 continue;
             }

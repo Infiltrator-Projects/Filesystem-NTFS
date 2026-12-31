@@ -31,7 +31,7 @@
             text[j]=char(src[j]);
         }
         u8 utf[24];u32 n;TRY(encode(text,utf,12,n));TRY(load_case());
-        const auto table=oem_table(short_policy(h));
+        const auto table=oem_table(creation.page);
         u32 dot=n;
         for(u32 i=0;i<n;i++){
             const auto c=r16(utf+2*i);
@@ -135,7 +135,7 @@
     static constexpr u32 ea_limit=65536;
     u8 ea_fold(u8 c)const{
         if(c<128)return c>='a'&&c<='z'?c-32:c;
-        const auto table=oem_table(short_policy(h));if(!table)return c;
+        const auto table=oem_table(creation.page);if(!table)return c;
         const auto up=oem_byte(table,r16(uppercase.p+2*table[c-128]));
         return up?up:c;
     }
@@ -145,7 +145,7 @@
         return true;
     }
     int ea_summary(const u8*raw,u32 bytes,u8*info)const{
-        const auto table=oem_table(short_policy(h));
+        const auto table=oem_table(creation.page);
         if(table)TRY(load_case());
         if(!raw||!bytes||bytes>ea_limit)return invalid;
         u32 packed=0,need=0;
@@ -203,7 +203,7 @@
             used+=span;return ok;
         };
         // With no selected OEM page, only ASCII keys can be matched safely.
-        const bool ascii_only=!oem_table(short_policy(h));
+        const bool ascii_only=!oem_table(creation.page);
         for(u32 off=0;off<bytes;off+=step(raw+off,bytes-off)){
             auto p=raw+off;
             for(u32 k=0;k<p[5];k++)if(ascii_only&&p[8+k]>=128)return unsupported;

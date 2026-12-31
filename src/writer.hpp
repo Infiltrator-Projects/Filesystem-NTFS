@@ -105,7 +105,7 @@
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false){
         if(parent!=5&&!user_record(parent)&&!(system&&parent==11&&!nt4))return denied;
-        if(logical_attr(parent,reparse))return unsupported;
+        if(!nt4&&logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
         TRY(keys.buf.alloc(h,min(4096,u64(count)+2)*sizeof(Key),false));
@@ -444,7 +444,7 @@
                 u8 raw[8];TRY(transfer(a,0,raw,8));
                 if(r32(raw)!=0xa0000003&&r32(raw)!=0xa000000c)return unsupported;
                 if(8u+r16(raw+4)!=a.size())return corrupt;
-            }else if(attr(rec(i),reparse))return corrupt;
+            }else if(!nt4&&attr(rec(i),reparse))return corrupt;
             if(ch.op==Edit::reserve||ch.op==Edit::zero){
                 if(r16(rec(i)+22)&2)return invalid;
                 Attr value=logical_attr(i,stream);
@@ -510,7 +510,7 @@
         EditSet t;TRY(t.prepare(*this,3+links+u32(creating)));TRY(t.add(*this,i));
         if(ch.op==Edit::unlink&&links==1+pair){
             TRY(forget_object(t,i));
-            if(auto rp=attr(p,reparse)){
+            if(auto rp=attr(p,reparse);rp&&!nt4){
                 u8 tag[4];TRY(transfer(rp,0,tag,4));
                 TRY(reparse_key(t,reference(p),r32(tag),true));
             }
