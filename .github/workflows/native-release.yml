@@ -325,7 +325,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Restore one missing resident reparse index key with explicit volume repair flag 16. Check the file, names, tag and remaining keys first. Test stale references, changed evidence and interrupted repairs on both volume origins, followed by Windows verification. Test Windows reads at 32704 UTF-16 units. Record the 32766-unit path limitation and verify that file after shortening one ancestor."
+              --notes "Add WSL v2 symbolic link targets and optional same-volume relative link resolution for read handles. Restore one missing FILE object ID from an intact resident index with explicit repair flag 32. Exercise Windows and NTFS-3G exchange, interrupted repairs and mixed stream storage policies. Includes the Common V2 driver and offline installer."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

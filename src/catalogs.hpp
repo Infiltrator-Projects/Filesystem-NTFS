@@ -197,7 +197,7 @@
         if(!data||bytes<8||bytes>16384)return invalid;
         const u32 tag=r32(data);
         const bool opaque=point_guid(tag);
-        if(!opaque&&tag!=0xa0000003&&tag!=0xa000000c)return unsupported;
+        if(!opaque&&tag!=0xa0000003&&tag!=0xa000000c&&tag!=lx_tag)return unsupported;
         const u32 head=opaque?24:8;
         if(bytes<head||bytes-head!=r16(data+4))return corrupt;
         if(remove&&(bytes!=head||r16(data+6)))return invalid;
@@ -207,6 +207,7 @@
             return nonzero&&!directory?ok:invalid;
         }
         if(remove)return ok;
+        if(tag==lx_tag)return lx_target(data,bytes,directory);
         Buffer name;TRY(name.alloc(h,24577));u32 size=0;
         TRY(decode_link(data,bytes,directory,(char*)name.p,name.size,&size));
         if(tag==0xa0000003&&(size<5||!same(name.p,"\\??\\",4)))return invalid;
@@ -217,6 +218,13 @@
         if(!a||a.size()<8||a.size()>16384||a.initial()!=a.size()||r16(a.p+12))return corrupt;
         TRY(load(a,raw,16384));
         return validate_point(raw.p,raw.size,r16(rec(id)+22)&2);
+    }
+    int set_lx_link(const Node&n,const void*target,u32 bytes){
+        if(!target||!bytes||bytes>16384-12)return invalid;
+        Buffer value;TRY(value.alloc(h,12+bytes));
+        w32(value.p,lx_tag);w16(value.p+4,bytes+4);w32(value.p+8,2);
+        memcpy(value.p+12,target,bytes);
+        return attach_link(n,value.p,value.size);
     }
     int attach_link(const Node&n,const u8*data,u32 bytes,bool remove=false){
         if(nt4)return unsupported;

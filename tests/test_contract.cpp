@@ -11,6 +11,8 @@
 #include "namespace.hpp"
 #include "windows-names.hpp"
 #include "point-edits.hpp"
+#include "mixed-streams.hpp"
+#include "readlinks.hpp"
 #include "path-limit.hpp"
 #include "boot-recovery.hpp"
 #include "early-windows.hpp"
@@ -26,6 +28,7 @@
 #include "creator.hpp"
 #include "legacy_attrs.hpp"
 #include "objects.hpp"
+#include "object-recovery.hpp"
 #include "handles.hpp"
 #include "share-delete.hpp"
 static constexpr char file[]="/PROOF.BIN";
@@ -440,6 +443,10 @@ int main(int argc,char**argv){
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));
     for(u32 s:{512u,4096u})for(u32 version:{12u,30u,1u}){
         Disk ids(s,16ull<<20);object_ids(driver,ids,version);
+        if(version!=12){
+            auto host=ids.host();OK(driver.v->format(&host,version,"Restore",0));
+            object_recovery(driver,ids,true);
+        }
     }
     for(u32 s:{512u,4096u}){Disk disk(s);native_metadata(driver,disk);}
     early_windows(driver);
@@ -461,7 +468,11 @@ int main(int argc,char**argv){
         boot_repair(driver,disk,variant);
         lost_key(driver,disk);
         windows_names(driver,disk,variant);
-        if(variant!=12)point_edits(driver,disk);
+        if(variant!=12){
+            point_edits(driver,disk);
+            mixed_streams(driver,s,variant);
+            relative_links(driver,s,variant);
+        }
     }
     for(u32 variant:{11u,12u,30u,1u})for(u32 sector:{512u,4096u})
         if(variant!=11||sector==512)path_limit(driver,variant,sector);

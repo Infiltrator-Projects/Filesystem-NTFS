@@ -58,17 +58,21 @@
     // The explicit repair leaves the FILE_NAME, all other attributes,
     // directory allocation, quota charges and child data in place. Only
     // an unsplit, ordered resident leaf with space for the lost key fits.
-    int restore_key(Volume&mounted,u64&fixed,bool point=false){
+    int restore_key(Volume&mounted,u64&fixed,u32 operation){
         if(count!=mounted.count||g.R!=mounted.g.R||g.C!=mounted.g.C||
            g.mft!=mounted.g.mft||g.bytes!=mounted.g.bytes||used.size!=mounted.used.size||
            !same(used.p,mounted.used.p,used.size)||bitmap.size!=mounted.bitmap.size||
            !same(bitmap.p,mounted.bitmap.p,bitmap.size))return corrupt;
         for(u32 i=0;i<loaded;i++)if(active(i)&&!same(rec(i),mounted.rec(i),g.R))return corrupt;
         TRY(audit(false,true));TRY(load_case());
-        if(point&&nt4)return unsupported;
+        if(operation!=8&&nt4)return unsupported;
+        if(operation==32){
+            TRY(check_names());TRY(check_points());
+            return restore_object(mounted,fixed);
+        }
         if(!nt4){
             u32 slot;Catalog ids("$O",0x13,4);TRY(object_table(ids,slot));
-            if(point){
+            if(operation==16){
                 TRY(check_names());
                 u32 missing_point=0;TRY(check_points(&missing_point));
                 if(!missing_point)return ok;
@@ -153,10 +157,50 @@
         if(size-pos<16||r16(index+size-4)!=2||r16(index+size-8)!=16)return corrupt;
         return insert_key(mounted,fixed,id,root,index+pos,q,32);
     }
-    // Both resident repairs publish one contiguous, verified FILE.
+    // $ObjId supplies all 16 bytes of a missing identity plus the exact
+    // FILE sequence. Its 48 tracking bytes remain in the original index.
+    // There is no inverse operation when those tracking bytes are lost.
+    int restore_object(Volume&mounted,u64&fixed){
+        u32 catalog=0;Catalog ids("$O",0x13,4);const u8*evidence=nullptr;
+        TRY(object_table(ids,catalog,&evidence));
+        if(!evidence)return ok;
+        if(logical_attr(catalog,indexdata,"$O")||logical_attr(catalog,bits,"$O"))return unsupported;
+        const u32 id=u32(r64(evidence+32));
+        if(id<mirror_slots()||id==catalog)return corrupt;
+        auto r=rec(id);
+        const u16 instance=r16(r+40);
+        if(instance==UINT16_MAX)return unsupported;
+        u8*at=nullptr;u32 previous=0;
+        TRY(visit(r,g.R,[&](Attr a){
+            if(a.type()<previous||a.type()==object_id||r16(a.p+14)==instance)return corrupt;
+            previous=a.type();
+            if(!at&&previous>object_id)at=a.p;
+            return ok;
+        }));
+        if(!at||!attr(r,standard)||!attr(r,filename))return unsupported;
+        u8 addition[40]{};
+        w32(addition,object_id);w32(addition+4,sizeof addition);
+        w16(addition+10,24);w16(addition+14,instance);
+        w32(addition+16,16);w16(addition+20,24);memcpy(addition+24,evidence+16,16);
+        return insert_resident(mounted,fixed,id,at,addition,sizeof addition,[&](){
+            w16(r+40,instance+1);
+            Catalog verified("$O",0x13,4);
+            return object_table(verified,catalog);
+        });
+    }
+    // All three repairs publish one contiguous, verified FILE.
     int insert_key(Volume&mounted,u64&fixed,u32 parent,Attr root,u8*entry,const u8*data,u32 extra){
         auto index=root.value()+16;
-        const u32 size=r32(index+4),used_bytes=r32(rec(parent)+24);
+        const u32 size=r32(index+4);
+        return insert_resident(mounted,fixed,parent,entry,data,extra,[&](){
+            w32(index+4,size+extra);w32(index+8,size+extra);
+            w32(root.p+4,r32(root.p+4)+extra);w32(root.p+16,root.size()+extra);
+            return ok;
+        });
+    }
+    template<class Finish>int insert_resident(Volume&mounted,u64&fixed,u32 parent,u8*entry,
+                                              const u8*data,u32 extra,Finish finish){
+        const u32 used_bytes=r32(rec(parent)+24);
         if(used_bytes>g.R||extra>g.R-used_bytes)return full;
         const u64 offset=u64(parent)*g.R;
         u64 start=0;TRY(physical(offset,start));
@@ -170,9 +214,7 @@
         const u32 pos=entry-rec(parent);
         if(pos>used_bytes)return corrupt;
         memmove(entry+extra,entry,used_bytes-pos);memcpy(entry,data,extra);
-        w32(index+4,size+extra);w32(index+8,size+extra);
-        w32(root.p+4,r32(root.p+4)+extra);w32(root.p+16,root.size()+extra);
-        w32(rec(parent)+24,used_bytes+extra);
+        w32(rec(parent)+24,used_bytes+extra);TRY(finish());
         TRY(check_names());if(!nt4)TRY(check_points());
         memcpy(encoded.p,rec(parent),g.R);protect(encoded.p);
         memcpy(rec(parent),encoded.p,g.R);TRY(validate(rec(parent),parent));

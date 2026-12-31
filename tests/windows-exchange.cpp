@@ -17,6 +17,7 @@
 #include "namespace.hpp"
 #include "windows-names.hpp"
 #include "point-edits.hpp"
+#include "object-recovery.hpp"
 #include "path-limit.hpp"
 #include "boot-recovery.hpp"
 #include "bad-clusters.hpp"
@@ -468,6 +469,7 @@ int main(int argc,char**argv){
             lost_key(driver,disk);
             windows_names(driver,disk,1);
             point_edits(driver,disk);
+            object_recovery(driver,disk,false);
             paired_names(driver,disk);
             active_log(driver,disk);
             log_write(driver,disk);

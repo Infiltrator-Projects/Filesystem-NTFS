@@ -243,15 +243,15 @@ static int recover(void*handle,u32 flags,u64*repaired){
 // audit. A clean repair request checks the current disk without writing.
 static int repair(void*handle,u32 flags,u64*repairs){
     if(!repairs)return invalid;
-    *repairs=0;if(flags&&flags!=2&&flags!=4&&flags!=8&&flags!=16)return unsupported;
+    *repairs=0;if(flags&&flags!=2&&flags!=4&&flags!=8&&flags!=16&&flags!=32)return unsupported;
     LEASE;
     if(readonly(v.h))return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
-    if(flags==2||flags==4||flags==8||flags==16){
+    if(flags){
         if(v.dirty||slot->first)return busy;
         Volume edit(v.h);TRY(edit.open());TRY(edit.available());
-        if(flags==8||flags==16)return edit.restore_key(v,*repairs,flags==16);
+        if(flags==8||flags==16||flags==32)return edit.restore_key(v,*repairs,flags);
         if(flags==4)return edit.upgrade_case(v,*repairs);
         return edit.pin_defects(v,*repairs);
     }
@@ -419,9 +419,18 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
         *size=a.size();if(cap<*size)return full;
         return v.transfer(a,0,out,*size);
     }
-    if(v.nt4||!equal(key,"system.ntfs_reparse_data"))return unsupported;
+    const bool lx=equal(key,Volume::lx_key);
+    if(v.nt4||(!lx&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
     auto a=v.logical_attr(n.id,reparse);if(!a)return missing;
     if(a.size()<8||a.size()>16384)return corrupt;
+    if(lx){
+        if(a.initial()!=a.size()||r16(a.p+12))return corrupt;
+        Buffer raw;TRY(v.load(a,raw,16384));
+        if(r32(raw.p)!=Volume::lx_tag)return missing;
+        TRY(Volume::lx_target(raw.p,raw.size,r16(v.rec(n.id)+22)&2));
+        *size=raw.size-12;if(cap<*size)return full;
+        memcpy(out,raw.p+12,*size);return ok;
+    }
     *size=a.size();if(cap<*size)return full;
     return v.transfer(a,0,out,*size);
 }
@@ -455,8 +464,8 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     const bool object=equal(key,"system.ntfs_object_id"),extended=equal(key,"system.ntfs_object_id_extended");
     const bool ensure=equal(key,"system.ntfs_object_id_ensure"),patch=equal(key,"system.ntfs_ea_update");
     const bool reserve=equal(key,"system.ntfs_allocation_size"),zero=equal(key,"system.ntfs_zero_data");
-    const bool detach=equal(key,"system.ntfs_reparse_remove");
-    if(flags||(!detach&&!reserve&&!zero&&!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
+    const bool detach=equal(key,"system.ntfs_reparse_remove"),lx=equal(key,Volume::lx_key);
+    if(flags||(!lx&&!detach&&!reserve&&!zero&&!ensure&&!patch&&!dos&&!ea&&!object&&!extended&&!equal(key,"system.ntfs_reparse_data")))return unsupported;
     if(ensure&&bytes)return invalid;
     if(!ensure&&!dos&&!ea&&!object&&!extended&&!data)return invalid;
     ACTIVE;
@@ -472,6 +481,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     }
     Volume::UsnScope reason(v.usn_reason,ensure||object||extended?0x80000:
                             patch||ea?0x400:dos?0x800:0x100000);
+    if(lx)return v.set_lx_link(n,data,bytes);
     if(ensure)return v.ensure_object(n);
     if(patch)return v.update_eas(n.id,(const u8*)data,bytes);
     if(object||extended)return v.write_object(n,(const u8*)data,bytes,extended);

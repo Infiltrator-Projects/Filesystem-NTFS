@@ -16,11 +16,24 @@
 #include <ntfs-3g/reparse.h>
 #define CHECK(expr) do{if(!(expr)){perror(#expr);return 1;}}while(0)
 int main(int argc,char**argv){
-    if(argc!=2)return 2;
+    const int verify=argc==3&&!strcmp(argv[2],"verify");
+    if(argc!=2&&!verify)return 2;
     struct stat st;
     CHECK(!lstat(argv[1],&st)&&S_ISREG(st.st_mode)&&st.st_size==(64<<20));
     ntfs_volume*vol=ntfs_mount(argv[1],NTFS_MNT_NONE);CHECK(vol);
-    ntfs_inode*node=ntfs_pathname_to_inode(vol,NULL,"/fixture");CHECK(node);
+    ntfs_inode*node=ntfs_pathname_to_inode(vol,NULL,"/lx");CHECK(node);
+    if(verify){
+        char *target=ntfs_make_symlink(node,"/");
+        CHECK(target&&!strcmp(target,"../folder/na\xc3\xafve/\xf0\x9f\x98\x80"));
+        free(target);
+        CHECK(!ntfs_inode_close(node));CHECK(!ntfs_umount(vol,0));
+        puts("NTFS-3G decoded the provider LX target PASS");
+        return 0;
+    }
+    const ntfschar path[]={'.','.','/','g','o','a','l',0};
+    CHECK(!ntfs_reparse_set_wsl_symlink(node,path,sizeof path/sizeof path[0]-1));
+    CHECK(!ntfs_inode_close(node));
+    node=ntfs_pathname_to_inode(vol,NULL,"/fixture");CHECK(node);
     // Relative symbolic link with nonzero substitute offset and a
     // surrogate pair. Its display name is deliberately different.
     const unsigned char data[]={

@@ -538,9 +538,29 @@ struct Volume : Session {
         Buffer raw;TRY(load(a,raw,16384));
         return decode_link(raw.p,raw.size,r16(rec(n.id)+22)&2,out,cap,size);
     }
+    static constexpr u32 lx_tag=0xa000001d;
+    static constexpr const char*lx_key="system.ntfs_lx_symlink";
+    // MS-FSCC LX SYMLINK_REPARSE_DATA_BUFFER. A version-2 target is
+    // length-delimited UTF-8, with Linux separators and no trailing NUL.
+    static int lx_target(const u8*data,u32 bytes,bool directory){
+        if(directory||bytes<=12||bytes>16384||r16(data+4)!=bytes-8)return corrupt;
+        if(r32(data+8)!=2)return unsupported;
+        auto p=data+12,end=data+bytes;
+        while(p<end){
+            u32 scalar;
+            if(utf8_scalar(p,end,scalar))return corrupt;
+        }
+        return ok;
+    }
     int decode_link(const u8*data,u32 total,bool directory,char*out,u32 cap,u32*size)const{
         if(!data||total<8||total>16384)return invalid;
         const u32 tag=r32(data),length=r16(data+4);
+        if(tag==lx_tag){
+            TRY(lx_target(data,total,directory));
+            const u32 bytes=total-12;
+            if(cap<=bytes)return full;
+            memcpy(out,data+12,bytes);out[bytes]=0;*size=bytes;return ok;
+        }
         const bool symbolic=tag==0xa000000c;
         if(!symbolic&&tag!=0xa0000003)return unsupported;
         if(length+8!=total||(!symbolic&&!directory))return corrupt;
@@ -557,6 +577,7 @@ struct Volume : Session {
         TRY(decode(names+off,bytes/2,(char*)target.p,target.size));
         return text(out,cap,size,(char*)target.p);
     }
+#include "readlinks.hpp"
     int list(const Node&parent,u32 index,Node&n)const{
         if(parent.type!=dir)return invalid;
         u32 k=0;int status=entries(parent.id,[&](u32 i,const u8*fn){

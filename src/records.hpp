@@ -33,20 +33,27 @@ inline void protect(u8*r){
         w16(r+off+i*2,r16(r+512*i-2));w16(r+512*i-2,seq);
     }
 }
+// NUL-terminated names and length-delimited LX targets share the same
+// scalar rules. The latter have no accessible sentinel after the last byte.
+inline int utf8_scalar(const u8*&p,const u8*end,u32&c){
+    if(p==end||!*p)return invalid;
+    c=*p++;
+    if(c>=128){
+        if(c<194||c>244)return invalid;
+        const unsigned n=c<224?1:c<240?2:3;
+        c&=127u>>(n+1);
+        for(unsigned i=0;i<n;i++){
+            if(p==end||(*p&192)!=128)return invalid;
+            c=(c<<6)|(*p++&63);
+        }
+        if((n==2&&c<2048)||(n==3&&c<65536)||c>0x10ffff||(c>=0xd800&&c<0xe000))return invalid;
+    }
+    return ok;
+}
 inline int encode(const char*src,u8*dst,u32 cap,u32&units){
     const u8*p=(const u8*)src;units=0;
     while(*p){
-        u32 c=*p++;
-        if(c>=128){
-            if(c<194||c>244)return invalid;
-            const unsigned n=c<224?1:c<240?2:3;
-            c&=127u>>(n+1);
-            for(unsigned i=0;i<n;i++){
-                if((*p&192)!=128)return invalid;
-                c=(c<<6)|(*p++&63);
-            }
-            if((n==2&&c<2048)||(n==3&&c<65536)||c>0x10ffff||(c>=0xd800&&c<0xe000))return invalid;
-        }
+        u32 c;TRY(utf8_scalar(p,nullptr,c));
         if(c>=65536){
             if(units==cap)return invalid;
             c-=65536;w16(dst+2*units++,0xd800+(c>>10));c=0xdc00+(c&1023);

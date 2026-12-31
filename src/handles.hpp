@@ -41,7 +41,8 @@ static int open_token(void*handle,const char*path,u32 flags,void**out,bool direc
     const bool native=*path!='/';
     if(native&&(flags&IFS_FS_OPEN_CREATE))return invalid;
     Node n;
-    int state=native?v.by_id(path,n):v.find(path,n);
+    const bool follow=v.creation.follow_links&&flags==IFS_FS_OPEN_READ;
+    int state=native?v.by_id(path,n):follow?v.resolve_read(path,n):v.find(path,n);
     if(state&&!(state==missing&&(flags&IFS_FS_OPEN_CREATE)))return state;
     if(!state){
         if(v.delete_pending(n.id))return busy;

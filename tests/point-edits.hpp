@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "host.hpp"
+#include <algorithm>
 static void point_edits(Driver&d,Disk&disk){
     auto h=disk.host(),ro=disk.host(true);auto c=d.c;void*v=nullptr;
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
@@ -133,4 +134,59 @@ static void point_edits(Driver&d,Disk&disk){
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::printf("NTFS retarget, detach, ordinary directory, GUID ownership, 16384-byte point and two cold $R repairs sector %u PASS\n",disk.sector);
+    // Exercise the length-delimited Linux format independently of
+    // Windows UTF-16 substitute names. Leave one native point for the VHD.
+    constexpr const char*lx="system.ntfs_lx_symlink";
+    constexpr const char*path="/lx-test";
+    constexpr const char target[]="../folder/naïve/\xf0\x9f\x98\x80";
+    OK(c->mount(&h,&v,&info));OK(c->create(v,path,IFS_FS_ENTRY_FILE));
+    auto change=[&](const void*data,u32 count){return m->set_xattr(v,path,lx,data,count,0);};
+    auto confirm=[&](const char*file,const u8*text,u32 length){
+        const auto bytes=value(file);
+        REQUIRE(bytes.size()==length+12&&bytes[0]==29&&bytes[1]==0&&bytes[2]==0&&bytes[3]==160);
+        REQUIRE((bytes[4]+256u*bytes[5])==length+4&&!bytes[6]&&!bytes[7]);
+        REQUIRE(bytes[8]==2&&!bytes[9]&&!bytes[10]&&!bytes[11]);
+        REQUIRE(!std::memcmp(bytes.data()+12,text,length));
+        std::vector<char> found(length+2,'!');
+        REQUIRE(m->get_xattr(v,file,lx,nullptr,0,&n)==IFS_FS_NO_SPACE&&n==length);
+        OK(m->get_xattr(v,file,lx,found.data(),length,&n));
+        REQUIRE(n==length&&!std::memcmp(text,found.data(),length)&&found[length]=='!');
+        std::fill(found.begin(),found.end(),'!');
+        REQUIRE(m->readlink(v,file,found.data(),length,&n)==IFS_FS_NO_SPACE&&!n);
+        for(auto ch:found)REQUIRE(ch=='!');
+        OK(m->readlink(v,file,found.data(),length+1,&n));
+        REQUIRE(n==length&&!std::memcmp(text,found.data(),length)&&!found[length]&&found[length+1]=='!');
+    };
+    std::vector<u8> large(16384-12,'a');large[0]='/';
+    start=disk.io.writes;
+    REQUIRE(change(nullptr,0)==IFS_FS_INVALID&&change(large.data(),large.size()+1)==IFS_FS_INVALID);
+    for(const char*bad:{"\x80","\xc0\x80","\xed\xa0\x80","\xf4\x90\x80\x80","x\xf0\x9f","\xe2\x82"})
+        REQUIRE(change(bad,std::strlen(bad))==IFS_FS_CORRUPT);
+    REQUIRE(change("a\0b",3)==IFS_FS_CORRUPT);
+    REQUIRE(m->set_xattr(v,"/point-dir",lx,target,sizeof target-1,0)!=0);
+    REQUIRE(m->get_xattr(v,live,lx,nullptr,0,&n)==IFS_FS_NOT_FOUND);
+    REQUIRE(disk.io.writes==start);
+    OK(change(target,sizeof target-1));confirm(path,(const u8*)target,sizeof target-1);
+    auto wire=value(path);
+    start=disk.io.writes;
+    OK(attach(path,wire.data(),wire.size()));
+    wire[8]=1;REQUIRE(attach(path,wire.data(),wire.size())==IFS_FS_UNSUPPORTED);wire[8]=2;
+    wire[4]--;REQUIRE(attach(path,wire.data(),wire.size())==IFS_FS_CORRUPT);wire[4]++;
+    REQUIRE(attach(path,old.data(),old.size())==IFS_FS_ACCESS);
+    REQUIRE(detach(path,now.data(),8)==IFS_FS_ACCESS);
+    REQUIRE(disk.io.writes==start);
+    OK(change(large.data(),large.size()));OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    confirm(path,large.data(),large.size());
+    REQUIRE(change(target,sizeof target-1)==IFS_FS_ACCESS);
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    wire[6]=1;OK(attach(path,wire.data(),wire.size()));
+    OK(m->readlink(v,path,word,sizeof word,&n));REQUIRE(!std::strcmp(word,target));
+    wire[6]=wire[4]=wire[5]=0;OK(detach(path,wire.data(),8));
+    OK(c->write(v,path,0,"file",4));OK(c->remove(v,path));
+    OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(change("gone",4));OK(c->remove(v,path));
+    OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(change(target,sizeof target-1));
+    OK(c->rename(v,path,"/lx-link"));OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    confirm("/lx-link",(const u8*)target,sizeof target-1);
+    OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("NTFS LX v2 UTF-8, retarget, nonresident maximum, detach and cold rename sector %u PASS\n",disk.sector);
 }

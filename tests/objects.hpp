@@ -102,6 +102,7 @@ static void object_ids(Driver&driver,Disk&disk,u32 version){
     OK(c->mount(&h,&v,&info));
     REQUIRE(driver.v->check(v,0,&errors)==IFS_FS_CORRUPT&&errors==1);
     REQUIRE(m->get_xattr(v,"/id01",oid_key,got,64,&count)==IFS_FS_CORRUPT&&!count);
+    u64 fixed=99;REQUIRE(driver.v->repair(v,32,&fixed)==IFS_FS_CORRUPT&&!fixed);
     REQUIRE(clear("/id01")==IFS_FS_CORRUPT&&disk.io.writes==before);
     OK(c->unmount(v));REQUIRE(!disk.allocated);raw[off+22]^=1;
     std::printf("NTFS version %u sector %u object ID identity, uniqueness, index split and collapse PASS\n",version,disk.sector);

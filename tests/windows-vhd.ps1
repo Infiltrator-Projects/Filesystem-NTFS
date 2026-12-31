@@ -117,6 +117,22 @@ public static class NativeEA {
         uint inputLength, [Out] byte[] output, uint capacity, out uint actual, IntPtr asyncState);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, [Out] byte[] info);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
+        IntPtr security,uint mode,uint flags,IntPtr template);
+    public static void VerifyLx(string path) {
+        // Read the point itself. Windows does not need to run a WSL guest.
+        using (var file=CreateFileW(path,0,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero)) {
+            var data=new byte[16384];
+            uint n;
+            if (file.IsInvalid || !DeviceIoControl(file,0x900a8,IntPtr.Zero,0,data,16384,out n,IntPtr.Zero))
+                throw new IOException("FSCTL_GET_REPARSE_POINT " + path + " " + Marshal.GetLastWin32Error());
+            if (n<=12 || BitConverter.ToUInt32(data,0)!=0xa000001d ||
+                BitConverter.ToUInt16(data,4)!=n-8 || BitConverter.ToUInt32(data,8)!=2 ||
+                new System.Text.UTF8Encoding(false,true).GetString(data,12,(int)n-12)!="../folder/na\u00efve/\U0001f600")
+                throw new IOException("Incorrect LX target on " + path);
+        }
+    }
     public static ulong FileReference(string path) {
         using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
             // BY_HANDLE_FILE_INFORMATION ends with nFileIndexHigh, nFileIndexLow.
@@ -559,6 +575,14 @@ foreach ($kind in $kinds) {
             }
             [IO.File]::AppendAllText("$drive\point-plain","!")
             if ([IO.File]::ReadAllText("$drive\point-plain") -cne 'ordinary!') { throw 'Write after detach failed' }
+            $restored = [NativeEA]::ObjectId("$drive\oid-restore")
+            for ($i = 0; $i -lt 64; $i++) {
+                if ($restored[$i] -ne (160 + $i)) { throw "Restored object mismatch on $kind at $i" }
+            }
+            if ([IO.File]::ReadAllText("$drive\oid-restore") -cne 'stored') { throw "Recovered data on $kind" }
+            Write-Output "Windows verified the repaired identity and all 48 tracking bytes on $kind"
+            [NativeEA]::VerifyLx("$drive\lx-link")
+            Write-Output "Windows verified WSL v2 UTF-8 bytes with FSCTL_GET_REPARSE_POINT on $kind"
             Write-Output "Windows verified reparse retargeting, detach and ordinary writes on $kind"
             Write-Output "Windows verified recovered index key, 255 UTF-16 units, temporary and offline flags on $kind"
             Write-Output "Windows verified deferred deletion, the replacement and 1024 live links on $kind"

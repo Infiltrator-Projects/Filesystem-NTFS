@@ -3,7 +3,7 @@
 #include "host.hpp"
 #include <algorithm>
 int main(int argc,char**argv){
-    REQUIRE(argc==3);
+    REQUIRE(argc==4);
     Driver driver(argv[1],"ntfs");Disk d(512);auto h=d.host(true);
     auto c=driver.c;
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_METADATA);
@@ -31,6 +31,14 @@ int main(int argc,char**argv){
     }
     auto rw=d.host();OK(c->mount(&rw,&v,&info));
     char path[40],answer[1024];u32 bytes=0;
+    OK(m->readlink(v,"/lx",answer,sizeof answer,&bytes));
+    REQUIRE(bytes==7&&!std::strcmp(answer,"../goal"));
+    const char target_lx[]="../folder/naïve/\xf0\x9f\x98\x80";
+    OK(m->set_xattr(v,"/lx","system.ntfs_lx_symlink",target_lx,sizeof target_lx-1,0));
+    OK(c->unmount(v));REQUIRE(!d.allocated);
+    f=std::fopen(argv[3],"wbx");
+    REQUIRE(f&&std::fwrite(d.image.data(),1,d.image.size(),f)==d.image.size()&&!std::fclose(f));
+    OK(c->mount(&rw,&v,&info));
     for(int j=0;j<150;j++){
         std::snprintf(path,sizeof path,"/new-%03d",j);
         OK(m->symlink(v,path,"folder/naïve"));

@@ -32,8 +32,10 @@ cp link.img object.img
 ./object-fixture object.img prepare
 ./object-exchange "$so" object.img
 ./object-fixture object.img verify
+ntfscp -f link.img empty /lx
 ./setlink link.img
-./reparse "$so" link.img
+./reparse "$so" link.img lx-return.img
+./setlink lx-return.img verify
 for cluster in 512 1024 2048 4096 8192 16384 32768 65536;do
     for kind in sparse compressed;do
         if [[ $kind == compressed && $cluster -gt 4096 ]];then continue;fi

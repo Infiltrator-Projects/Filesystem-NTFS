@@ -2,7 +2,8 @@
     // of tracking data after the sequence-qualified reference in $ObjId.
     // Type 0x40 has a different meaning on 1.2. Never interpret it there.
     static constexpr u32 object_id=0x40;
-    int object_table(Catalog&table,u32&catalog)const{
+    int object_table(Catalog&table,u32&catalog,const u8**absent=nullptr)const{
+        if(absent)*absent=nullptr;
         if(nt4)return unsupported;
         TRY(lookup(11,"$ObjId",catalog));
         TRY(read_catalog(catalog,table));
@@ -14,7 +15,12 @@
             const auto ref=r64(p+32),slot=ref&u64(0xffffffffffff);
             if(!active(slot)||r64(rec(slot)+32)||reference(rec(slot))!=ref||bit(seen.p,slot))return corrupt;
             auto a=logical_attr(slot,object_id);
-            if(!a||a.remote()||a.size()!=16||r16(a.p+12)||!same(p+16,a.value(),16))return corrupt;
+            if(!a){
+                // Only explicit recovery may tolerate a single omission.
+                // The index must still identify this exact live sequence.
+                if(!absent||*absent||!user_record(slot)||listed(slot)||!r16(rec(slot)+18))return corrupt;
+                *absent=p;
+            }else if(a.remote()||a.size()!=16||r16(a.p+12)||!same(p+16,a.value(),16))return corrupt;
             mark(seen.p,slot,true);
         }
         for(u32 i=scan_start();i<count;i++)if(active(i)&&user_record(i)&&!r64(rec(i)+32)){
