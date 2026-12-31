@@ -56,11 +56,12 @@ static void point_edits(Driver&d,Disk&disk){
     OK(c->write(v,"/opaque-renamed",0,"back",4));
     OK(c->create(v,test,IFS_FS_ENTRY_FILE));OK(attach(test,raw.data(),24));OK(c->remove(v,test));
     u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    const auto original=value(live);
     u8 keybytes[12]={12,0,0,0xa0};
     OK(m->get_xattr(v,live,"system.ntfs_file_reference",keybytes+4,8,&n));REQUIRE(n==8);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
-    if(disk.image.size()==8u<<20){
-        // The fresh image has a single $R key. Change only its tag,
+    {
+        // Locate the newly created $R key. Change only its tag,
         // then only its sequence number. Neither check may write.
         u8*entry=nullptr;
         for(u32 off=16;off+12<=disk.image.size();off+=8){
@@ -76,10 +77,60 @@ static void point_edits(Driver&d,Disk&disk){
             REQUIRE(d.v->check(v,0,&errors)==IFS_FS_CORRUPT);
             OK(c->unmount(v));OK(c->mount(&h,&v,&info));
             REQUIRE(c->create(v,"/unrelated",IFS_FS_ENTRY_FILE)==IFS_FS_CORRUPT);
+            u64 fixed=7;REQUIRE(d.v->repair(v,16,&fixed)==IFS_FS_CORRUPT&&!fixed);
             OK(c->unmount(v));REQUIRE(disk.io.writes==start);entry[byte]^=1;
+        }
+        // Remove only this 32-byte resident $R entry. Preserve all
+        // remaining entries, the end marker and the protected FILE tails.
+        auto base=disk.image.data();
+        auto read=[](const u8*p,u32 bytes=4){u32 n=0;std::memcpy(&n,p,bytes);return n;};
+        const u32 rs=base[64]>=128?1u<<(256-base[64]):base[64]*base[13]*disk.sector;
+        REQUIRE(rs>=1024&&rs<=4096);
+        auto record=base+((entry-base)/rs)*rs;
+        REQUIRE(!std::memcmp(record,"FILE",4)&&read(record+28)==rs);
+        std::vector<u8> clean(record,record+rs);
+        auto protect=[&](bool save){
+            auto usa=record+read(record+4,2);
+            for(u32 j=1;j<=rs/512;j++){
+                auto dest=record+j*512-2;
+                if(save){std::memcpy(usa+2*j,dest,2);std::memcpy(dest,usa,2);}
+                else{REQUIRE(!std::memcmp(dest,usa,2));std::memcpy(dest,usa+2*j,2);}
+            }
+        };
+        for(u32 fault:{1u,2u,0u}){
+            std::memcpy(record,clean.data(),rs);protect(false);
+            auto root=record+read(record+20,2);
+            while(read(root)!=0x90){
+                REQUIRE(read(root+4)>=24&&read(root+4)<=u32(record+rs-root)-24);root+=read(root+4);
+            }
+            auto index=root+read(root+20,2)+16,item=entry-16;
+            const u32 used=read(record+24);
+            REQUIRE(!index[12]&&item>=index+16&&item+32<=record+used&&item+32<=index+read(index+4)-16);
+            std::memmove(item,item+32,record+used-item-32);std::memset(record+used-32,0,32);
+            for(auto count:{index+4,index+8,root+4,root+16,record+24}){
+                u32 left=read(count)-32;std::memcpy(count,&left,4);
+            }
+            protect(true);
+            OK(c->mount(&h,&v,&info));u64 fixed=1;start=disk.io.writes;
+            REQUIRE(d.v->check(v,0,&errors)==IFS_FS_CORRUPT);
+            REQUIRE(d.v->repair(v,8,&fixed)==IFS_FS_CORRUPT&&!fixed);
+            record[8]^=1;REQUIRE(d.v->repair(v,16,&fixed)!=0&&!fixed);record[8]^=1;
+            REQUIRE(disk.io.writes==start);
+            if(fault){
+                if(fault==1)disk.fail_write=start+1;else disk.fail_flush=disk.io.flushes+1;
+                REQUIRE(d.v->repair(v,16,&fixed)==IFS_FS_IO_ERROR&&!fixed);
+                REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_write=disk.fail_flush=0;
+                OK(c->mount(&h,&v,&info));start=disk.io.writes;
+            }
+            const u32 expect=fault==2?0:1;
+            OK(d.v->repair(v,16,&fixed));REQUIRE(fixed==expect&&disk.io.writes==start+expect);
+            OK(d.v->repair(v,16,&fixed));REQUIRE(!fixed&&disk.io.writes==start+expect);
+            REQUIRE(value(live)==original);
+            OK(m->readlink(v,live,word,sizeof word,&n));REQUIRE(n==4&&!std::memcmp(word,"goal",4));
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
         }
         OK(c->mount(&ro,&v,&info));OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::printf("NTFS retarget, detach, ordinary directory, GUID ownership, 16384-byte point and cold remount sector %u PASS\n",disk.sector);
+    std::printf("NTFS retarget, detach, ordinary directory, GUID ownership, 16384-byte point and two cold $R repairs sector %u PASS\n",disk.sector);
 }

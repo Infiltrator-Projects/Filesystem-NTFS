@@ -17,6 +17,7 @@
 #include "namespace.hpp"
 #include "windows-names.hpp"
 #include "point-edits.hpp"
+#include "path-limit.hpp"
 #include "boot-recovery.hpp"
 #include "bad-clusters.hpp"
 // Build a controlled FILE_NAME namespace pair inside a dedicated
@@ -476,6 +477,7 @@ int main(int argc,char**argv){
             share_delete(driver,disk);
             link_ceiling(driver,disk);
             generated_names(driver,disk,1,true);
+            drive_limit(driver,disk);
         }
         saved_manager.match(driver,disk);
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);

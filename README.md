@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.95
+## C++20 Common V2 provider 1.0.96
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -50,7 +50,7 @@ With `sharedelete`, removing one of several hard links is immediate. For the las
 
 ### Windows filename policy
 
-Select `win32names` after any `logresident` and `sharedelete` options and before `shortnames` or a binary creator descriptor. New file, directory, rename, link and explicit DOS alias destinations reject the [reserved device stems](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), including extensions and the superscript COM and LPT digits. Short-name generation applies the same device rule. Ordinary names already on disk remain readable. The opt-in limit is 32766 UTF-16 units including slash separators. The per-component limit is 255 units. The host supplies volume-relative paths. Drive, UNC and extended Win32 prefixes belong to the host.
+Select `win32names` after any `logresident` and `sharedelete` options and before `shortnames` or a binary creator descriptor. New file, directory, rename, link and explicit DOS alias destinations reject the [reserved device stems](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file), including extensions and the superscript COM and LPT digits. Short-name generation applies the same device rule. Ordinary names already on disk remain readable. The default limit with this option is 32766 UTF-16 units including the leading slash and all separators. The per-component limit is 255 units. The host supplies volume-relative paths. When the host needs to account for a drive, UNC share or extended Win32 prefix it can pass the remaining budget as `win32names=N`. Use a decimal number from 1 to 32766 without leading zeroes. A supplementary scalar counts as two units. The [boundary suite](tests/path-limit.hpp) reaches the last unit and refuses an extra unit on reads, writes, creation, rename and hard links. In the Windows exchange the six-unit extended drive prefix leaves `win32names=32760` for the provider. The guest opens that file through CreateFileW.
 
 ### Earlier NTFS layouts
 
@@ -182,6 +182,8 @@ The driver checks the $Boot mapping at cluster zero, the actual MFT and mirror l
 
 A full check and the first ordinary write traverse user directories from the root and match each index key to one exact FILE_NAME attribute, including names in continuation records. The reverse pass checks link counts and missing names. It compares the parent reference, child sequence, UTF-16 spelling and namespace. Cached sizes and times can lag the underlying file.
 
+Explicit VOLUME repair with flag `16` on NTFS 3.x restores one missing key in a resident `$Extend/$Reparse:$R` index. The point, all its file names, flags and current reference must agree. The checker verifies the other keys, the namespace, allocation maps and object IDs before inserting anything. A missing catalogue, changed tag, stale sequence, split index, ambiguous ownership or a second omission stops repair. As with flag `8`, use an exclusive clean mount without open handles. A repeat on an intact volume writes nothing. The [reparse tests](tests/point-edits.hpp) exercise changed evidence and reopen after both a failed write and a failed flush.
+
 Explicit VOLUME repair with flag `8` can reinsert one missing ordinary file name in an ordered resident directory index. The original single-link child and parent must be intact and unsplit. The host must hold exclusive access with no open handles. The driver compares the mounted evidence with a fresh read, checks ownership and the object catalogue, validates the proposed namespace in memory, writes one contiguous parent record, flushes it and rechecks the medium. A repeat on a consistent image reports zero repairs. The operation never guesses a parent, allocates space, changes a child or follows a reparse point. Multiple omissions, alias ambiguity, external indexes and torn writes to the sole parent copy remain outside this repair. The [cold retry tests](tests/namespace.hpp) cover a failed transfer and a failed barrier.
 
 On NTFS 1.2, 3.0 and 3.1 an exclusive mount can offer repair of a damaged backup FILE record in `$MFTMirr`. Explicit volume repair can reconstruct the mirrored prefix of the primary MFT, including record zero, which supplies the file table mapping. Recovery covers four records or one cluster of records, whichever is larger, up to sixteen system records. Additional slots in a large mirror may contain unused templates or stale copies of user files and cannot authorise primary reconstruction. After assembling the table in memory, every sector of this prefix must map back to the expected physical address. The mirror must match its boot location, allocation must agree with the bitmap and the native log must be clean.
@@ -280,7 +282,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.95-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.96-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

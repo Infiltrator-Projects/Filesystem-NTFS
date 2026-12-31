@@ -1,7 +1,7 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // The input namespace stays UTF-8. OEM tables are used
     // only when the host explicitly selects a short-name policy.
-    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;bool resident_log=false,share_delete=false,win32_names=false;};
+    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;bool resident_log=false,share_delete=false,win32_names=false;u32 path_units=32766;};
     static bool creation_policy(const Host&host,CreationPolicy&policy){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return true;
         if(!host.options_data||!ifs_fs_format_id_equal(host.options_format_id,id))return false;
@@ -19,6 +19,17 @@
         }
         if(n-pos>=10&&same(p+pos,"win32names",10)){
             policy.win32_names=true;pos+=10;
+            // The host knows how much of its path budget a drive, UNC
+            // share or namespace prefix has consumed before dispatch.
+            if(n>pos&&p[pos]=='='){
+                if(++pos==n||p[pos]<'1'||p[pos]>'9')return false;
+                u32 units=0;
+                while(pos<n&&p[pos]>='0'&&p[pos]<='9'){
+                    units=10*units+p[pos++]-'0';
+                    if(units>32766)return false;
+                }
+                policy.path_units=units;
+            }
             if(n==pos)return true;
             if(p[pos++]!=',')return false;
         }

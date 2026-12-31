@@ -11,6 +11,7 @@
 #include "namespace.hpp"
 #include "windows-names.hpp"
 #include "point-edits.hpp"
+#include "path-limit.hpp"
 #include "boot-recovery.hpp"
 #include "early-windows.hpp"
 #include "checkpoint.hpp"
@@ -462,6 +463,8 @@ int main(int argc,char**argv){
         windows_names(driver,disk,variant);
         if(variant!=12)point_edits(driver,disk);
     }
+    for(u32 variant:{11u,12u,30u,1u})for(u32 sector:{512u,4096u})
+        if(variant!=11||sector==512)path_limit(driver,variant,sector);
     continuation_history(driver);
     for(u32 s:{512u,1024u,2048u,4096u}){
         bool ufs=!std::strcmp(argv[2],"ufs1");

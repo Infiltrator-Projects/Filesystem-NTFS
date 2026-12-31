@@ -510,7 +510,7 @@ struct Volume : Session {
             if(creation.win32_names){
                 u8 utf[510];u32 units=0;TRY(encode(name,utf,255,units));
                 length+=1+units;
-                if(length>=32767)return invalid;
+                if(length>creation.path_units)return invalid;
             }
             if(!*path)return ok;
             u32 i;TRY(lookup(parent,name,i));if(i==avoid)return invalid;

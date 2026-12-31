@@ -58,14 +58,24 @@
     // The explicit repair leaves the FILE_NAME, all other attributes,
     // directory allocation, quota charges and child data in place. Only
     // an unsplit, ordered resident leaf with space for the lost key fits.
-    int restore_key(Volume&mounted,u64&fixed){
+    int restore_key(Volume&mounted,u64&fixed,bool point=false){
         if(count!=mounted.count||g.R!=mounted.g.R||g.C!=mounted.g.C||
            g.mft!=mounted.g.mft||g.bytes!=mounted.g.bytes||used.size!=mounted.used.size||
            !same(used.p,mounted.used.p,used.size)||bitmap.size!=mounted.bitmap.size||
            !same(bitmap.p,mounted.bitmap.p,bitmap.size))return corrupt;
         for(u32 i=0;i<loaded;i++)if(active(i)&&!same(rec(i),mounted.rec(i),g.R))return corrupt;
         TRY(audit(false,true));TRY(load_case());
-        if(!nt4){u32 slot;Catalog ids("$O",0x13,4);TRY(object_table(ids,slot));TRY(check_points());}
+        if(point&&nt4)return unsupported;
+        if(!nt4){
+            u32 slot;Catalog ids("$O",0x13,4);TRY(object_table(ids,slot));
+            if(point){
+                TRY(check_names());
+                u32 missing_point=0;TRY(check_points(&missing_point));
+                if(!missing_point)return ok;
+                return restore_point(mounted,fixed,missing_point);
+            }
+            TRY(check_points());
+        }
         LostKey lost;TRY(check_names(&lost));
         if(!lost.name)return ok;
         const u32 parent=lost.parent,child=lost.child;
@@ -99,6 +109,55 @@
         }
         if(at+16!=size||r16(index+at+12)!=2||r16(index+at+8)!=16)return corrupt;
         if(!insert_at)insert_at=at;
+        Buffer item;TRY(item.alloc(h,extra));
+        w64(item.p,reference(rec(child)));w16(item.p+8,extra);w16(item.p+10,lost.name.size());
+        memcpy(item.p+16,fn,lost.name.size());
+        return insert_key(mounted,fixed,parent,root,index+insert_at,item.p,extra);
+    }
+    // Only a missing key can be reconstructed. A stale tag, an old
+    // reference, multiple omissions or a split index are not evidence
+    // for replacing an existing association.
+    int restore_point(Volume&mounted,u64&fixed,u32 child){
+        u32 id;TRY(lookup(11,"$Reparse",id));
+        if(id<mirror_slots()||listed(id)||listed(child)||
+           logical_attr(id,indexdata,"$R")||logical_attr(id,bits,"$R"))return unsupported;
+        Buffer raw;TRY(current_point(child,raw));
+        const u32 tag=r32(raw.p);u32 names=0,points=0;
+        TRY(visit(rec(child),g.R,[&](Attr a){
+            if(a.type()==filename){
+                if(!valid_name(a)||!(r32(a.value()+56)&0x400)||r32(a.value()+60)!=tag)return corrupt;
+                ++names;
+            }
+            if(a.type()==reparse&&(!a.named("")||points++))return corrupt;
+            return ok;
+        }));
+        if(points!=1||!names||names!=r16(rec(child)+18))return corrupt;
+        auto root=attr(rec(id),rootkey,"$R");
+        if(!root||root.remote()||root.size()<48||r16(root.p+12)||
+           r32(root.value()+4)!=0x13||root.value()[28])return unsupported;
+        auto index=root.value()+16;
+        const u32 size=r32(index+4);
+        if(size!=root.size()-16||size!=r32(index+8)||r32(index)!=16||
+           root.size()+r16(root.p+20)!=r32(root.p+4))return unsupported;
+        EntryKey key{};auto q=key.bytes;
+        w16(q,28);w16(q+8,32);w16(q+10,12);w32(q+16,tag);w64(q+20,reference(rec(child)));
+        Catalog order("$R",0x13,3);u32 pos=16;
+        while(size-pos>=32){
+            auto item=index+pos;
+            if(r16(item+12)||r16(item+8)!=32||r16(item+10)!=12)return corrupt;
+            const int cmp=order.compare_key(item,q);
+            if(!cmp)return corrupt;
+            if(cmp>0)break;
+            pos+=32;
+        }
+        if(size-pos<16||r16(index+size-4)!=2||r16(index+size-8)!=16)return corrupt;
+        return insert_key(mounted,fixed,id,root,index+pos,q,32);
+    }
+    // Both resident repairs publish one contiguous, verified FILE.
+    int insert_key(Volume&mounted,u64&fixed,u32 parent,Attr root,u8*entry,const u8*data,u32 extra){
+        auto index=root.value()+16;
+        const u32 size=r32(index+4),used_bytes=r32(rec(parent)+24);
+        if(used_bytes>g.R||extra>g.R-used_bytes)return full;
         const u64 offset=u64(parent)*g.R;
         u64 start=0;TRY(physical(offset,start));
         if(start%g.sector||g.R%g.sector)return unsupported;
@@ -108,15 +167,13 @@
         Buffer before,encoded;TRY(before.alloc(h,g.R,false));TRY(encoded.alloc(h,g.R,false));
         TRY(read(start,before.p,g.R));memcpy(encoded.p,before.p,g.R);
         TRY(validate(encoded.p,parent));if(!same(encoded.p,rec(parent),g.R))return corrupt;
-        auto entry=index+insert_at;const u32 pos=entry-rec(parent);
+        const u32 pos=entry-rec(parent);
         if(pos>used_bytes)return corrupt;
-        memmove(entry+extra,entry,used_bytes-pos);memset(entry,0,extra);
-        w64(entry,reference(rec(child)));w16(entry+8,extra);w16(entry+10,lost.name.size());
-        memcpy(entry+16,fn,lost.name.size());
+        memmove(entry+extra,entry,used_bytes-pos);memcpy(entry,data,extra);
         w32(index+4,size+extra);w32(index+8,size+extra);
         w32(root.p+4,r32(root.p+4)+extra);w32(root.p+16,root.size()+extra);
         w32(rec(parent)+24,used_bytes+extra);
-        TRY(check_names());
+        TRY(check_names());if(!nt4)TRY(check_points());
         memcpy(encoded.p,rec(parent),g.R);protect(encoded.p);
         memcpy(rec(parent),encoded.p,g.R);TRY(validate(rec(parent),parent));
         TRY(verify(start,before.p,g.R));if(cancelled(h))return busy;

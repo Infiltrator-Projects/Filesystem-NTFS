@@ -17,6 +17,25 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+public static class NativeLongPath {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
+        IntPtr security,uint mode,uint flags,IntPtr template);
+    public static void Check(string drive) {
+        string path = @"\\?\" + drive;
+        string part = @"\" + new string('p',255);
+        for (int i=0;i<127;i++) path+=part;
+        path+=@"\" + new string('v',247);
+        if (path.Length!=32766) throw new IOException("Unexpected extended drive prefix");
+        using (var handle=CreateFileW(path,0x80000000,7,IntPtr.Zero,3,0,IntPtr.Zero)) {
+            if (handle.IsInvalid) throw new IOException("Long-path open failed " + Marshal.GetLastWin32Error());
+            using (var file=new FileStream(handle,FileAccess.Read))
+            using (var reader=new StreamReader(file)) {
+                if (reader.ReadToEnd()!="limit") throw new IOException("Wrong long-path content");
+            }
+        }
+    }
+}
 public static class NativeEA {
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input,
@@ -441,6 +460,8 @@ foreach ($kind in $kinds) {
             }
             [IO.File]::WriteAllText($restoredName, 'reopened')
             if ([IO.File]::ReadAllText($restoredName) -cne 'reopened') { throw 'Recovered file write failed' }
+            [NativeLongPath]::Check($drive)
+            Write-Output "Windows opened 32766 UTF-16 units through the extended drive prefix on $kind"
             $boundaryName = ([string][char]0x6587 * 253) + [char]::ConvertFromUtf32(0x1f30f)
             if ($boundaryName.Length -ne 255 -or [IO.File]::ReadAllText("\\?\$drive\names\$boundaryName") -cne 'edge') {
                 throw "Wrong 255-unit component on $kind"

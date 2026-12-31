@@ -124,7 +124,7 @@
     }
     // Check the tag and file reference without following links or
     // interpreting the payload of a third-party reparse point.
-    int check_points()const{
+    int check_points(u32*lost=nullptr)const{
         Buffer seen;TRY(seen.alloc(h,ceildiv(loaded,8)));
         u32 slot;const int rc=lookup(11,"$Reparse",slot);
         if(rc!=ok&&rc!=missing)return rc;
@@ -148,7 +148,11 @@
             const auto si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
             const bool flagged=(r32(si.value()+32)&0x400)!=0;
-            if(flagged!=bool(logical_attr(i,reparse))||flagged!=bit(seen.p,i))return corrupt;
+            if(flagged!=bool(logical_attr(i,reparse)))return corrupt;
+            if(flagged!=bit(seen.p,i)){
+                if(!flagged||!lost||*lost||rc==missing)return corrupt;
+                *lost=i;
+            }
         }
         return ok;
     }
