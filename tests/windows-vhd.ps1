@@ -21,17 +21,69 @@ public static class NativeLongPath {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
         IntPtr security,uint mode,uint flags,IntPtr template);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Name { public ushort Length, Capacity; public IntPtr Data; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Attributes {
+        public uint Length;
+        public IntPtr Root, FileName;
+        public uint Flags;
+        public IntPtr Security, Quality;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StatusBlock { public IntPtr Status; public UIntPtr Information; }
+    [DllImport("ntdll.dll")]
+    private static extern int NtOpenFile(out IntPtr file,uint access,ref Attributes attributes,
+        out StatusBlock status,uint share,uint options);
+    private static void Expect(SafeFileHandle handle,string value) {
+        using (var file=new FileStream(handle,FileAccess.Read))
+        using (var reader=new StreamReader(file)) {
+            if (reader.ReadToEnd()!=value) throw new IOException("Wrong long-path content");
+        }
+    }
     public static void Check(string drive) {
-        string path = @"\\?\" + drive;
+        string parent = @"\\?\" + drive;
         string part = @"\" + new string('p',255);
-        for (int i=0;i<127;i++) path+=part;
-        path+=@"\" + new string('v',247);
-        if (path.Length!=32766) throw new IOException("Unexpected extended drive prefix");
-        using (var handle=CreateFileW(path,0x80000000,7,IntPtr.Zero,3,0,IntPtr.Zero)) {
-            if (handle.IsInvalid) throw new IOException("Long-path open failed " + Marshal.GetLastWin32Error());
-            using (var file=new FileStream(handle,FileAccess.Read))
-            using (var reader=new StreamReader(file)) {
-                if (reader.ReadToEnd()!="limit") throw new IOException("Wrong long-path content");
+        for (int i=0;i<127;i++) parent+=part;
+        string leaf=new string('v',247);
+        string path=parent+@"\"+leaf;
+        string control=parent+@"\"+new string('a',185);
+        if (path.Length!=32766 || control.Length!=32704) throw new IOException("Unexpected drive prefix");
+        using (var shorter=CreateFileW(control,0x80000000,7,IntPtr.Zero,3,0,IntPtr.Zero)) {
+            if (shorter.IsInvalid) throw new IOException("32704-unit open failed " + Marshal.GetLastWin32Error());
+            Expect(shorter,"drive");
+        }
+        // Expansion of a drive prefix can consume the last units of
+        // the absolute path. Always check the actual full-length file
+        // again through its parent, including on systems accepting both.
+        using (var direct=CreateFileW(path,0x80000000,7,IntPtr.Zero,3,0,IntPtr.Zero)) {
+            int error=Marshal.GetLastWin32Error();
+            if (!direct.IsInvalid) Expect(direct,"limit");
+            else if (error!=123 && error!=206) throw new IOException("32766-unit open failed " + error);
+            Console.WriteLine("32766-unit absolute open result " + (direct.IsInvalid ? error : 0));
+        }
+        using (var dir=CreateFileW(parent,0x80000000,7,IntPtr.Zero,3,0x02000000,IntPtr.Zero)) {
+            if (dir.IsInvalid) throw new IOException("Directory open failed " + Marshal.GetLastWin32Error());
+            var name=new Name();
+            name.Length=(ushort)(leaf.Length*2);
+            name.Capacity=(ushort)(name.Length+2);
+            var attr=new Attributes();
+            attr.Length=(uint)Marshal.SizeOf(typeof(Attributes));
+            attr.Root=dir.DangerousGetHandle();
+            attr.Flags=0x40;
+            try {
+                name.Data=Marshal.StringToHGlobalUni(leaf);
+                attr.FileName=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Name)));
+                Marshal.StructureToPtr(name,attr.FileName,false);
+                IntPtr raw;
+                StatusBlock status;
+                int result=NtOpenFile(out raw,0x120089,ref attr,out status,7,0x60);
+                if (result!=0) throw new IOException("Relative open failed " + result.ToString("X8"));
+                using (var handle=new SafeFileHandle(raw,true)) Expect(handle,"limit");
+            } finally {
+                Marshal.FreeHGlobal(attr.FileName);
+                Marshal.FreeHGlobal(name.Data);
+                GC.KeepAlive(dir);
             }
         }
     }
@@ -461,7 +513,7 @@ foreach ($kind in $kinds) {
             [IO.File]::WriteAllText($restoredName, 'reopened')
             if ([IO.File]::ReadAllText($restoredName) -cne 'reopened') { throw 'Recovered file write failed' }
             [NativeLongPath]::Check($drive)
-            Write-Output "Windows opened 32766 UTF-16 units through the extended drive prefix on $kind"
+            Write-Output "Windows verified 32704 absolute units and the 32766-unit file through its parent on $kind"
             $boundaryName = ([string][char]0x6587 * 253) + [char]::ConvertFromUtf32(0x1f30f)
             if ($boundaryName.Length -ne 255 -or [IO.File]::ReadAllText("\\?\$drive\names\$boundaryName") -cne 'edge') {
                 throw "Wrong 255-unit component on $kind"

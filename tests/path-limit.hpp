@@ -54,8 +54,13 @@
     for(u32 j=0;j<127;j++){
         path+=part;OK(c->create(v,path.c_str(),IFS_FS_ENTRY_DIRECTORY));
     }
+    const std::string control=path+"/"+std::string(185,'a');
+    REQUIRE(control.size()==32698);
+    OK(c->create(v,control.c_str(),IFS_FS_ENTRY_FILE));OK(c->write(v,control.c_str(),0,"drive",5));
     path+="/"+std::string(247,'v');REQUIRE(path.size()==32760);
     OK(c->create(v,path.c_str(),IFS_FS_ENTRY_FILE));OK(c->write(v,path.c_str(),0,"limit",5));
+    char buf[5];OK(c->read(v,control.c_str(),0,buf,5));REQUIRE(!std::memcmp(buf,"drive",5));
+    OK(c->read(v,path.c_str(),0,buf,5));REQUIRE(!std::memcmp(buf,"limit",5));
     const auto writes=disk.io.writes;
     REQUIRE(c->create(v,(path+"x").c_str(),IFS_FS_ENTRY_FILE)==IFS_FS_INVALID&&disk.io.writes==writes);
     u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
