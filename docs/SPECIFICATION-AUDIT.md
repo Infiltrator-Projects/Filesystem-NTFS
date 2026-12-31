@@ -6,8 +6,8 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 |---|---:|---|
 | Native | 21 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 68 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 36 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
-| Open | 7 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Partial | 37 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Open | 6 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
@@ -109,7 +109,7 @@ Cover $FILE_NAME, $UpCase, $INDEX_ROOT and $INDEX_ALLOCATION. Distinguish physic
 | D-09 | Native | Hard-link identity | Mutations through one name remain visible through other aliases and named streams on both sides of a Windows exchange. | [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 | D-10 | Partial | Link ceiling and open deletion | Local open handles block unlink through any hard link. Renames and writes retain the same identity. Windows share-delete, pending deletion, every link boundary and replacement remain open. | [writer.hpp](../src/writer.hpp), [handles.hpp](../src/handles.hpp), [handles.hpp](../tests/handles.hpp) |
 | D-11 | Native | 8.3 and paired names | Verify explicit aliases, shared long and short names and retention after linked edits on current Windows. | [windows-exchange.cpp](../tests/windows-exchange.cpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
-| D-12 | Partial | DOS alias generation | Optional combined or paired 8.3 generation, numbered and checksum collisions, explicit OEM aliases, linked moves and alias deletion. More code pages, best fits and full policy equivalence remain open. | [shortnames.hpp](../src/shortnames.hpp), [writer.hpp](../src/writer.hpp), [shortnames.hpp](../tests/shortnames.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
+| D-12 | Partial | DOS alias generation | Optional combined or paired 8.3 generation, numbered and checksum collisions, explicit OEM aliases, linked moves and alias deletion. Fifteen single-byte OEM pages have explicit alias tests. Best-fit mappings, double-byte pages and full policy equivalence remain open. | [shortnames.hpp](../src/shortnames.hpp), [writer.hpp](../src/writer.hpp), [shortnames.hpp](../tests/shortnames.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 | D-13 | Tested | Directory operations | Create nested paths, reject nonempty removal and cycles, and update both parents in moves. | [test_contract.cpp](../tests/test_contract.cpp), [writer.hpp](../src/writer.hpp) |
 | D-14 | Tested | Lookup by native identifier | Open live user files and directories by sequence-qualified 64-bit reference and 3.x object ID. Verify the directory link, reject stale slots and retain handles across moves. ID locators are private to this provider. Full Win32 namespace policy is tracked by D-04. | [handles.hpp](../src/handles.hpp), [object_id.hpp](../src/object_id.hpp), [handles.hpp](../tests/handles.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 
@@ -133,7 +133,7 @@ Compare MS-FSCC §5.2 and the Windows functionality table sections on allocation
 | A-12 | Tested | $STANDARD_INFORMATION times | Read and set four timestamps at 100 ns precision. Check timestamp replay independently of other resident fields. | [test_contract.cpp](../tests/test_contract.cpp), [replay.hpp](../tests/replay.hpp) |
 | A-13 | Partial | Time and file flags | Set read-only, hidden, system, archive and not-content-indexed bits. Native delayed access time and all other attributes remain unqualified. | [native_metadata.hpp](../src/native_metadata.hpp), [writer.hpp](../src/writer.hpp) |
 | A-14 | Native | $EA and $EA_INFORMATION | Exchange native EA records and summary data using Windows EA operations, including provider-origin and guest-origin files. | [windows-vhd.ps1](../tests/windows-vhd.ps1), [windows-exchange.cpp](../tests/windows-exchange.cpp) |
-| A-15 | Partial | EA boundary behaviour | Selective ASCII, CP437 and CP850 updates and removal, duplicate and 65536-byte boundary checks. Other OEM pages and the full system policy remain open. | [native_metadata.hpp](../src/native_metadata.hpp), [native_metadata.hpp](../tests/native_metadata.hpp), [shortnames.hpp](../tests/shortnames.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
+| A-15 | Partial | EA boundary behaviour | Selective ASCII and fifteen OEM page updates, removal, duplicate and 65536-byte boundary checks. Other OEM pages and the full system policy remain open. | [native_metadata.hpp](../src/native_metadata.hpp), [native_metadata.hpp](../tests/native_metadata.hpp), [shortnames.hpp](../tests/shortnames.hpp), [windows-vhd.ps1](../tests/windows-vhd.ps1) |
 
 ## Object identity and reparse points
 
@@ -192,7 +192,7 @@ The NTFS metadata log, the user-visible change journal and transactional NTFS ar
 | L-12 | Partial | General replay coverage | Nonempty restart tables, arbitrary open-attribute state, allocation bitmap and general index operations, conflicting history and independent dirty flags remain unsupported. | [log_replay.hpp](../src/log_replay.hpp) |
 | L-13 | Open | Full native write-ahead log generation | The offline writer uses staged updates and barriers. It does not emit the native transaction history for arbitrary foreground changes. | [writer.hpp](../src/writer.hpp) |
 | L-14 | Partial | Arbitrary crash recovery | No complete original-OS power-loss corpus for every operation. A rejected log cannot be classified as successful recovery. | [relocation.hpp](../src/relocation.hpp), [replay.hpp](../tests/replay.hpp) |
-| L-15 | Open | $Extend/$UsnJrnl | No complete create, enumerate, read, append, wrap, resize or delete lifecycle for the Windows change journal and its per-file USN accounting. | [writer.hpp](../src/writer.hpp) |
+| L-15 | Partial | $Extend/$UsnJrnl | Create, query, append V2 records with file USNs, enumerate by cursor, trim sparse pages, resize and delete. Cold tests on 3.0 and 3.1 at both sector sizes. General fragmented journals, V4, all native reason accumulation and crash recovery remain open. | [usn.hpp](../src/usn.hpp), [lifecycle](../tests/usn.hpp), [exchange](../tests/usn-exchange.cpp), [Windows](../tests/windows-vhd.ps1) |
 | L-16 | Open | $TXF_DATA and transaction manager | No general TxF implementation for $RmMetadata, $Tops, $Txf or $TxfLog and no transaction enlistment. | [volume.hpp](../src/volume.hpp) |
 
 ## Administration, space management and repair

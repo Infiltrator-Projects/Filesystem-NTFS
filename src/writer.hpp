@@ -77,7 +77,8 @@
             return ok;
         });
     }
-    int commit(EditSet&t,bool erase=false){
+    int commit(EditSet&t,bool erase=false,bool control=false){
+        if(!control)TRY(journal_edit(t));
         if(cancelled(h))return busy;
         TRY(flush());failed=true;TRY(set_dirty(true));
         TRY(store_map(t.map.p));TRY(flush());
@@ -100,8 +101,8 @@
         TRY(store_map(t.map.p));TRY(flush());TRY(set_dirty(false));
         failed=false;recount();return t.repacked_parent?rebind():ok;
     }
-    int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement){
-        if(parent!=5&&!user_record(parent))return denied;
+    int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false){
+        if(parent!=5&&!user_record(parent)&&!(system&&parent==11&&!nt4))return denied;
         if(logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
@@ -374,6 +375,9 @@
     }
     bool parent_needs_slots=false;
     int change(const Change&ch,u64 open_ref=0){
+        UsnScope reason(usn_reason,ch.op==Edit::rename?0x1000:
+            (ch.op==Edit::hardlink||ch.op==Edit::unlink)?0x10000:
+            ch.op==Edit::reserve?0x800:1);
         for(;;){
             parent_needs_slots=false;
             int rc=change_once(ch,open_ref);
@@ -452,7 +456,7 @@
             if(listed(i)&&(ch.op==Edit::write||ch.op==Edit::shrink||ch.op==Edit::reserve||ch.op==Edit::zero)){
                 if(r16(rec(i)+22)&2)return unsupported;
                 Attr a=logical_attr(i,stream);if(!a)return unsupported;
-                if(ch.op==Edit::write&&!r16(a.p+12)&&ch.offset+ch.count<=a.initial())
+                if(!journal_slot&&ch.op==Edit::write&&!r16(a.p+12)&&ch.offset+ch.count<=a.initial())
                     return listed_write(i,a,ch);
                 return expand_stream(i,"",ch,false);
             }
@@ -498,7 +502,7 @@
             auto a=attr(p,stream);
             if(!a||(r16(a.p+12)&&!a.mapped()))return unsupported;
             if(!ch.count)return ok;
-            if(a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
+            if(!journal_slot&&a.remote()&&!r16(a.p+12)&&a.initial()==a.size()&&ch.offset+ch.count<=a.size())
                 return overwrite(i,a,ch,when);
         }
         EditSet t;TRY(t.prepare(*this,3+links+u32(creating)));TRY(t.add(*this,i));

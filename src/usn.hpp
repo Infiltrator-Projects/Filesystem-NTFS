@@ -1,0 +1,299 @@
+    // SPDX-License-Identifier: GPL-3.0-or-later
+    // $Extend/$UsnJrnl. The v2 record's USN is its byte offset in $J.
+    // Keep old logical offsets when trimming. The unused prefix is sparse.
+    // Disk header: fs/ntfs/usnjrnl.h. Records: Microsoft USN_RECORD_V2.
+    static constexpr char usn_control[]="system.ntfs_usn_journal";
+    static constexpr char usn_cursor[]="system.ntfs_usn_records.";
+    u32 journal_slot=0;
+    struct Journal {
+        Attr data,maximum;
+        u64 limit=0,delta=0,serial=0,low=0,tail=0;
+    };
+    int locate_journal(u32&slot)const{
+        slot=0;
+        if(nt4)return ok;
+        u32 found=0;int rc=lookup(11,"$UsnJrnl",found);
+        if(rc==missing)return ok;
+        if(rc)return rc;
+        if(found<first_user||r16(rec(found)+22)&2||r64(rec(found)+32))return corrupt;
+        slot=found;return ok;
+    }
+    int load_journal(u32 slot,Journal&j)const{
+        if(!slot)return missing;
+        j.data=logical_attr(slot,stream,"$J");
+        j.maximum=logical_attr(slot,stream,"$Max");
+        if(!j.data||!j.maximum||!j.data.remote()||!j.data.sparse()||
+           j.maximum.size()<32||j.maximum.initial()<32||r16(j.maximum.p+12))return unsupported;
+        u8 raw[32];TRY(transfer(j.maximum,0,raw,32));
+        j.limit=r64(raw);j.delta=r64(raw+8);j.serial=r64(raw+16);
+        j.low=r64(raw+24);j.tail=j.data.size();
+        if(!j.limit||!j.delta||j.delta>INT64_MAX||j.limit>INT64_MAX||
+           j.tail>INT64_MAX||j.low>j.tail||j.low%8||j.tail%8)return corrupt;
+        // Windows may leave LowestValidUsn behind the first allocated block.
+        bool first=true;
+        TRY(file_runs(j.data,[&](u64 v,u64,u64 n,bool hole){
+            if(first&&hole)j.low=max(j.low,min(j.tail,(v+n)*g.C));
+            if(!hole)first=false;
+            return ok;
+        }));
+        return ok;
+    }
+    int journal_query(const Node&n,const char*key,void*out,u32 cap,u32*size)const{
+        if(nt4)return unsupported;
+        if(equal(key,"system.ntfs_usn")){
+            auto si=logical_attr(n.id,standard);
+            if(!si||si.remote()||si.size()<72)return missing;
+            *size=8;if(cap<8)return full;
+            memcpy(out,si.value()+64,8);return ok;
+        }
+        if(n.id!=5)return invalid;
+        u32 id;TRY(locate_journal(id));Journal j;TRY(load_journal(id,j));
+        auto dst=(u8*)out;
+        if(equal(key,usn_control)){
+            // USN_JOURNAL_DATA_V0
+            *size=56;if(cap<*size)return full;
+            w64(dst,j.serial);w64(dst+8,j.low);w64(dst+16,j.tail);
+            u8 raw[8];TRY(transfer(j.maximum,24,raw,8));w64(dst+24,r64(raw));
+            w64(dst+32,INT64_MAX);w64(dst+40,j.limit);w64(dst+48,j.delta);
+            return ok;
+        }
+        // A caller passes a decimal cursor and receives a continuation USN
+        // followed by whole records only. Do not scan for signatures in data.
+        auto suffix=key+sizeof(usn_cursor)-1;
+        if(!*suffix)return invalid;
+        u64 at=0;
+        for(;*suffix;suffix++){
+            if(*suffix<'0'||*suffix>'9'||at>(u64(INT64_MAX)-(*suffix-'0'))/10)return invalid;
+            at=at*10+(*suffix-'0');
+        }
+        if(at%8||at>j.tail)return invalid;
+        if(at<j.low)return missing;
+        *size=8;if(cap<8)return full;
+        u32 used=8;
+        while(at<j.tail){
+            if(cancelled(h))return busy;
+            u8 header[76]{};
+            const auto left=min(4096-at%4096,j.tail-at);
+            TRY(transfer(j.data,at,header,min(left,sizeof header)));
+            u32 bytes=r32(header);
+            if(!bytes){
+                Buffer pad;TRY(pad.alloc(h,left,false));TRY(transfer(j.data,at,pad.p,left));
+                for(u32 k=0;k<left;k++)if(pad.p[k])return corrupt;
+                at+=left;continue;
+            }
+            const auto version=r16(header+4);
+            if(version!=2&&version!=3)return unsupported;
+            const u32 extra=version==3?16:0;
+            if(bytes<60+extra||bytes>left||bytes%8||r64(header+24+extra)!=at)return corrupt;
+            const u32 len=r16(header+56+extra),off=r16(header+58+extra);
+            if(off<60+extra||off%2||len%2||off>bytes||len>bytes-off)return corrupt;
+            if(bytes>cap-used){
+                if(used==8){*size=8+bytes;return full;}
+                break;
+            }
+            TRY(transfer(j.data,at,dst+used,bytes));used+=bytes;at+=bytes;
+        }
+        w64(dst,at);*size=used;return ok;
+    }
+    // Mutating a journal requires a single base FILE with the standard
+    // stream pair. Never discard unknown header extensions or named streams.
+    int editable_journal(u32 id,const Journal&j)const{
+        if(listed(id)||r16(rec(id)+18)!=1||j.maximum.remote()||j.maximum.size()!=32||
+           j.data.initial()!=j.tail||j.data.size()>g.bytes)return unsupported;
+        u32 seen=0;
+        TRY(visit(rec(id),g.R,[&](Attr a){
+            if(a.type()!=stream)return ok;
+            if(a.p==j.maximum.p||a.p==j.data.p||
+               (!a.p[9]&&!a.remote()&&!a.size())){++seen;return ok;}
+            return unsupported;
+        }));
+        return seen>=2&&seen<=3?ok:corrupt;
+    }
+    int stage_journal(EditSet&t,u32 id,Journal&j,const u8*add,u32 bytes){
+        const bool fresh=!j.data;
+        const u64 tail=j.tail+bytes,unit=max(g.C,4096);
+        if(tail>g.bytes)return full;
+        const u64 step=align(j.delta,unit);
+        if(tail-j.low>j.limit&&tail-j.low-j.limit>=step)
+            j.low+=((tail-j.low-j.limit)/step)*step;
+        const u64 start=(j.low/unit)*unit/g.C;
+        const u64 keep=bytes?j.tail/g.C:ceildiv(j.tail,g.C);
+        if(start>keep)return full;
+        Spans spans;TRY(spans.init(h));TRY(spans.append(0,start));
+        if(!fresh){
+            TRY(file_runs(j.data,[&](u64 v,u64 at,u64 n,bool hole){
+                const u64 lo=max(start,v),hi=min(keep,v+n);
+                if(!hole){
+                    for(u64 k=0;k<n;k++)if(v+k<start||v+k>=keep)mark(t.retired.p,at+k,true);
+                }
+                if(lo<hi)TRY(spans.append(hole?0:at+lo-v,hi-lo));
+                return ok;
+            }));
+        }
+        // Copy only the partial final cluster. Unchanged complete clusters
+        // retain their old LCNs. Publish the new mapping with the file edit.
+        if(bytes){
+            u64 first=keep*g.C,blocks=ceildiv(tail-first,g.C);
+            Buffer body;TRY(body.alloc(h,blocks*g.C));
+            if(j.tail>first)TRY(transfer(j.data,first,body.p,j.tail-first));
+            memcpy(body.p+j.tail-first,add,bytes);
+            Spans extra;TRY(extra.init(h));TRY(allocate_runs(t.map.p,blocks,extra));
+            u64 done=0;
+            for(u32 k=0;k<extra.count;k++){
+                auto run=extra.list[k];TRY(spans.append(run.at,run.count));
+                if(cancelled(h))return busy;
+                TRY(write(run.at*g.C,body.p+done,run.count*g.C));
+                done+=run.count*g.C;
+            }
+        }
+        TRY(t.reserve_parent(*this,2));TRY(t.add(*this,id));
+        auto old=rec(id);auto seq=r16(old+16);
+        auto b=build_record(t.record(t.n-1),id,seq?seq:1,fresh?1:r16(old+22));
+        if(fresh){
+            const auto when=stamp(h);
+            TRY(attributes(b,when,0x226,257));
+            TRY(file_name(b,reference(rec(11)),"$UsnJrnl",0x226,when,0,0,3));
+            TRY(b.local(stream,nullptr,0));
+        }else{
+            TRY(visit(old,g.R,[&](Attr a){
+                return a.type()<stream||(a.type()==stream&&!a.p[9])?b.copy(a):ok;
+            }));
+        }
+        TRY(b.remote(stream,tail,g.C,spans.list,spans.count,"$J",false,0x8000,0));
+        u8 raw[32];w64(raw,j.limit);w64(raw+8,j.delta);w64(raw+16,j.serial);w64(raw+24,j.low);
+        TRY(b.local(stream,raw,sizeof raw,"$Max"));
+        if(!fresh)return visit(old,g.R,[&](Attr a){return a.type()>stream?b.copy(a):ok;});
+        mark(t.mft_bits.p,id,true);
+        return parent_edit(t,11,id,b.r,true);
+    }
+    int configure_journal(const Node&root,const void*data,u32 bytes){
+        if(nt4)return unsupported;
+        if(root.id!=5||(bytes!=16&&bytes!=0))return invalid;
+        const auto raw=(const u8*)data;
+        if(bytes&&(!raw||r64(raw)<max(g.C,4096)||r64(raw)>INT64_MAX||
+           !r64(raw+8)||r64(raw+8)>r64(raw)))return invalid;
+        TRY(prepare_writer());u32 id=journal_slot;
+        Journal j;
+        if(id){TRY(load_journal(id,j));TRY(editable_journal(id,j));}
+        if(!bytes){
+            if(!id)return missing;
+            // On deletion reset each applicable STANDARD_INFORMATION USN.
+            // Never let a recreated journal inherit the old file counters.
+            u32 reset=0;
+            auto needs_reset=[&](u32 k){
+                if(!active(k)||k==id||r64(rec(k)+32))return false;
+                auto si=attr(rec(k),standard);
+                return si&&!si.remote()&&si.size()>=72&&r64(si.value()+64);
+            };
+            for(u32 k=0;k<count;k++)if(needs_reset(k))++reset;
+            EditSet t;TRY(t.prepare(*this,2+reset));TRY(t.add(*this,id));
+            TRY(retire(j.data,t.retired.p));TRY(parent_edit(t,11,id,nullptr,true));
+            u16 seq=r16(rec(id)+16);
+            build_record(t.record(0),id,seq==65535?1:seq+1,0,0);
+            mark(t.mft_bits.p,id,false);
+            for(u32 k=0;k<count;k++)if(needs_reset(k)){
+                if(cancelled(h))return busy;
+                if(!t.has(k)) {TRY(t.add(*this,k));memcpy(t.record(t.n-1),rec(k),g.R);}
+                for(u32 a=0;a<t.n;a++)if(t.id(a)==k)w64(attr(t.record(a),standard).value()+64,0);
+            }
+            TRY(commit(t,false,true));journal_slot=0;return ok;
+        }
+        if(!id){
+            if(logical_attr(11,reparse)||listed(11))return unsupported;
+            for(id=first_user;id<count&&active(id);id++){}
+            if(id==count)TRY(grow_mft());
+            TRY(load_through(id+1));
+            TRY(ifs_fs_host_random_bytes_v2(&h,&j.serial,8));
+            if(!j.serial)j.serial=stamp(h);
+        }
+        j.limit=r64(raw);j.delta=r64(raw+8);
+        EditSet t;TRY(t.prepare(*this,2));
+        TRY(stage_journal(t,id,j,nullptr,0));TRY(commit(t,false,true));
+        journal_slot=id;return ok;
+    }
+    struct UsnScope {
+        u32&target;u32 previous;
+        UsnScope(u32&value,u32 next):target(value),previous(value){target=next;}
+        ~UsnScope(){target=previous;}
+    };
+    u32 usn_reason=0x800;
+    int journal_edit(EditSet&t){
+        if(!journal_slot||!t.n)return ok;
+        if(t.has(journal_slot))return denied;
+        const auto id=t.id(0);
+        if(id<first_user||id==journal_slot)return ok;
+        auto before=rec(id),after=t.record(0);
+        const bool created=!active(id),removed=!bit(t.mft_bits.p,id);
+        if(r64((removed?before:after)+32))return unsupported;
+        Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j));
+        auto si=attr(removed?before:after,standard);
+        if(!si||si.remote()||si.size()<72)return unsupported;
+        u8 block[2048]{};u32 used=0;
+        auto emit=[&](Attr a,u32 reason){
+            if(!valid_name(a))return unsupported;
+            auto name=a.value();const u32 bytes=name[64]*2,span=align(60+bytes,8);
+            const u32 left=4096-(j.tail+used)%4096;
+            if(left<span)used+=left;
+            if(used+span>sizeof block)return full;
+            auto p=block+used;
+            w32(p,span);w16(p+4,2);
+            w64(p+8,reference(removed?before:after));w64(p+16,r64(name));
+            w64(p+24,j.tail+used);w64(p+32,stamp(h));w32(p+40,reason);
+            w32(p+48,r32(si.value()+52));
+            w32(p+52,r32(si.value()+32)|((r16((removed?before:after)+22)&2)?16:0));
+            w16(p+56,bytes);w16(p+58,60);memcpy(p+60,name+66,bytes);
+            if(!removed)w64(si.value()+64,j.tail+used);
+            used+=span;return ok;
+        };
+        Attr oldname,newname,first;
+        // Use the changed link for rename and hard-link events, even if
+        // its FILE_NAME was moved to a continuation during this edit.
+        auto new_names=[&](auto fn){
+            for(u32 k=0;k<t.n;k++)if(bit(t.mft_bits.p,t.id(k))&&
+                (t.id(k)==id||r64(t.record(k)+32)==reference(after))){
+                TRY(visit(t.record(k),g.R,[&](Attr a){
+                    if(a.type()!=filename)return ok;
+                    if(!valid_name(a))return corrupt;
+                    return a.value()[65]==2?ok:fn(a);
+                }));
+            }
+            return ok;
+        };
+        auto match=[](Attr a,Attr b){
+            return r64(a.value())==r64(b.value())&&a.value()[64]==b.value()[64]&&
+                   same(a.value()+66,b.value()+66,2*a.value()[64]);
+        };
+        if(!removed)TRY(new_names([&](Attr a){
+            if(!first)first=a;
+            bool known=false;
+            if(!created)TRY(logical_visit(id,[&](Attr b){
+                if(b.type()==filename&&valid_name(b)&&match(a,b))known=true;
+                return ok;
+            }));
+            if(!known)newname=a;
+            return ok;
+        }));
+        if(!created)TRY(logical_visit(id,[&](Attr a){
+            if(a.type()!=filename)return ok;
+            if(!valid_name(a))return corrupt;
+            if(a.value()[65]==2)return ok;
+            if(!first)first=a;
+            bool known=false;
+            if(!removed)TRY(new_names([&](Attr b){if(match(a,b))known=true;return ok;}));
+            if(!known)oldname=a;
+            return ok;
+        }));
+        if(created)TRY(emit(newname,0x80000100));
+        else if(removed)TRY(emit(oldname,0x80000200));
+        else if(usn_reason==0x1000&&oldname&&newname){
+            TRY(emit(oldname,0x1000));TRY(emit(newname,0x80002000));
+        }else{
+            u32 reason=usn_reason;
+            if(reason==1){
+                auto prior=logical_attr(id,stream),next=attr(after,stream);
+                if(prior&&next&&prior.size()!=next.size())reason=prior.size()<next.size()?2:4;
+            }
+            TRY(emit(newname?newname:oldname?oldname:first,reason|0x80000000u));
+        }
+        return stage_journal(t,journal_slot,j,block,used);
+    }

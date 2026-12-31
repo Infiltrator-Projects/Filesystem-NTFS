@@ -48,12 +48,13 @@
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
+        UsnScope reason(usn_reason,remove?0x40:(!old||off+count>old.size())?0x20:0x10);
         if(n.attrs&encrypted)
             return edit_efs(n.id,{Edit::write,nullptr,nullptr,off,data,count},false,true,old,name,remove);
         if(listed(n.id)){
             TRY(prepare_writer());
             const Change change{Edit::write,nullptr,nullptr,off,data,count};
-            if(old&&!remove&&!r16(old.p+12)&&off+count<=old.initial())
+            if(!journal_slot&&old&&!remove&&!r16(old.p+12)&&off+count<=old.initial())
                 return listed_write(n.id,old,change);
             return expand_stream(n.id,name,change,remove);
         }
@@ -62,7 +63,7 @@
         TRY(prepare_writer());
         auto p=rec(n.id);auto when=stamp(h);
         Change change{Edit::write,nullptr,nullptr,off,data,count};
-        if(!remove&&old&&old.remote()&&!old.mapped()&&off+count<=old.size())
+        if(!journal_slot&&!remove&&old&&old.remote()&&!old.mapped()&&off+count<=old.size())
             return overwrite(n.id,old,change,when);
         EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,n.id));
         auto b=build_record(t.record(0),n.id,r16(p+16),r16(p+22),r16(p+18));

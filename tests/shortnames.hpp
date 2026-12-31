@@ -80,6 +80,40 @@ static void generated_names(Driver&d,Disk&disk,u32 variant,bool exchange){
         OK(c->remove(v,"/ANOTHE~1.TXT"));read(copy,'V');OK(c->remove(v,copy));
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    // Check fixed OEM byte pairs through both the directory and EA paths.
+    struct Example {const char*option,*alias,*upper;u8 lower_byte,upper_byte;};
+    const Example samples[]={
+        {"shortnames=737","αx.txt","ΑX.TXT",0x98,0x80},
+        {"shortnames=775","äx.txt","ÄX.TXT",0x84,0x8e},
+        {"shortnames=852","čx.txt","ČX.TXT",0x9f,0xac},
+        {"shortnames=855","бx.txt","БX.TXT",0xa2,0xa3},
+        {"shortnames=857","çx.txt","ÇX.TXT",0x87,0x80},
+        {"shortnames=858","øx.txt","ØX.TXT",0x9b,0x9d},
+        {"shortnames=860","ãx.txt","ÃX.TXT",0x84,0x8e},
+        {"shortnames=861","ðx.txt","ÐX.TXT",0x8c,0x8b},
+        {"shortnames=862","אx.txt","אX.TXT",0x80,0x80},
+        {"shortnames=863","éx.txt","ÉX.TXT",0x82,0x90},
+        {"shortnames=865","øx.txt","ØX.TXT",0x9b,0x9d},
+        {"shortnames=866","жx.txt","ЖX.TXT",0xa6,0x86},
+        {"shortnames=869","αx.txt","ΑX.TXT",0xd6,0xa4},
+    };
+    for(auto&x:samples){
+        mount(x.option);OK(c->mount(&h,&v,&info));
+        auto doc="/Annual report.txt";
+        OK(c->create(v,doc,IFS_FS_ENTRY_FILE));
+        OK(m->set_xattr(v,doc,key,x.alias,std::strlen(x.alias),0));expect(doc,x.upper);
+        u8 ea[]={0,0,0,0,0,1,1,0,x.lower_byte,0,7,0},buf[16]{};u32 used=0;
+        OK(m->set_xattr(v,doc,"system.ntfs_ea_update",ea,sizeof ea,0));
+        OK(m->get_xattr(v,doc,"system.ntfs_ea",buf,sizeof buf,&used));
+        REQUIRE(used==12&&buf[8]==x.upper_byte&&buf[10]==7);
+        if(!std::strcmp(x.option,"shortnames=857")){
+            ea[8]=0xd5;auto writes=disk.io.writes;
+            REQUIRE(m->set_xattr(v,doc,"system.ntfs_ea_update",ea,sizeof ea,0)==IFS_FS_INVALID);
+            REQUIRE(disk.io.writes==writes);
+        }
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));expect(doc,x.upper);
+        OK(c->remove(v,doc));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
     mount("shortnames");OK(c->mount(&h,&v,&info));
     name(6,path);
     if(variant==1){

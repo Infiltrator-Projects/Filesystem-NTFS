@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.83
+## C++20 Common V2 provider 1.0.84
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -93,7 +93,7 @@ Renames and non-final unlinks keep the association. The last unlink retires the 
 
 METADATA get_xattr and set_xattr use the existing Common V2 interface. Use flags 0. A zero-length set removes the corresponding property. A read with insufficient capacity reports the required byte count.
 
-The NTFS provider accepts three optional mount strings. Set the existing Common V2 `options_format_id` to `ntfs` and supply `shortnames`, `shortnames=437` or `shortnames=850` in `options_data`, with the byte count excluding the terminator. The default leaves automatic alias creation disabled. All paths stay UTF-8. The first setting uses the portable ASCII subset. The numbered settings select an OEM code page for alias spelling and extended attribute names.
+The NTFS provider accepts optional short-name policies. Set the existing Common V2 `options_format_id` to `ntfs` and supply `shortnames`, `shortnames=437` or `shortnames=850` in `options_data`, with the byte count excluding the terminator. The default leaves automatic alias creation disabled. All paths stay UTF-8. The first setting uses the portable ASCII subset. The numbered settings select an OEM code page for alias spelling and extended attribute names. Supported numbers are 437, 737, 775, 850, 852, 855, 857, 858, 860, 861, 862, 863, 865, 866 and 869. Undefined bytes are rejected under the selected page. The [table generator](tools/generate-oem.py) is a development tool only.
 
 Creation, linking and rename build one combined 8.3 name when possible. Longer names use the Win32 and DOS namespaces with up to four ordinary collision numbers followed by a four-digit checksum and a decimal tail. On a second long hard link into the same directory, an existing pair takes precedence. The additional name remains independent. See Microsoft's [RtlGenerate8dot3Name contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlgenerate8dot3name) and the [ReactOS interoperability examples](https://github.com/reactos/reactos/blob/master/modules/rostests/apitests/ntdll/RtlGenerate8dot3Name.c). The fixed single-byte mappings exclude multibyte pages, locale-specific best fits and per-directory Windows policy.
 
@@ -166,6 +166,16 @@ On explicit VOLUME repair with flag `2`, the offline writer requires a clean exc
 
 The tests simulate read errors in memory, check that a transient failure causes no change and compare the full image after each injected write and flush error. Recovery from power loss during a metadata switch remains unqualified. See the [NTFS format description of $BadClus](https://flatcap.github.io/linux-ntfs/ntfs/files/badclus.html).
 
+### Change journal on NTFS 3.x
+
+The metadata group exposes the native `$Extend/$UsnJrnl` streams. All control fields are little-endian. Opening a volume without a journal leaves it that way.
+
+- Set `system.ntfs_usn_journal` on the root with two unsigned 64-bit byte counts for maximum size and allocation delta. This creates or resizes the journal. Use zero payload bytes to delete it and clear the stored file counters. Close all handles before these operations.
+- Read that property for the 56-byte [USN_JOURNAL_DATA_V0](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_journal_data_v0). Read `system.ntfs_usn` on a file for its 8-byte number.
+- Append the decimal first USN to `system.ntfs_usn_records.` and read the root property. The first 8 bytes give the next cursor, followed by whole [V2](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2) or V3 records. Stop at the next USN from the header. A trimmed cursor returns `IFS_FS_NOT_FOUND`. Recheck the journal ID when resuming.
+
+The writer stages V2 changes together with the FILE and allocation map, including both rename events. A trim releases complete leading pages while offsets remain stable. Ordinary changes close immediately. The writer requires the single-record stream layout and 32-byte $Max header. Split records, extended header formats, V4 range tracking, whole-session reason coalescing and full power-loss replay remain unqualified. This change journal serves a different purpose from the native recovery log below.
+
 ### Native journal replay
 
 On NTFS 1.1 an exclusive repair can recover a committed NT 3.1 valid-data-length update on an ordinary nonresident file. It requires an unwrapped LFS 1.0 log, one dirty MFT page, matching old and new sizes, the correct physical mapping and no other transaction. The provider verifies the full log and allocation ownership again before writing. It saves and rereads the FILE, appends an empty checkpoint in unused log space and then updates the older and newer restart pages with a barrier between them. Both normal access and read-only mounts remain blocked during recovery. See [historical media](docs/HISTORICAL-MEDIA.md) for the tested disk, limits and reproduction.
@@ -226,7 +236,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.83-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.84-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

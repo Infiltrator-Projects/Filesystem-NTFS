@@ -145,7 +145,8 @@
         return true;
     }
     int ea_summary(const u8*raw,u32 bytes,u8*info)const{
-        if(oem_table(short_policy(h)))TRY(load_case());
+        const auto table=oem_table(short_policy(h));
+        if(table)TRY(load_case());
         if(!raw||!bytes||bytes>ea_limit)return invalid;
         u32 packed=0,need=0;
         for(u32 off=0;off<bytes;){
@@ -156,7 +157,7 @@
                 (r32(p)&&(span>left||r32(p)!=span)))return invalid;
             for(u32 j=0;j<n;j++){
                 const u8 c=p[8+j];
-                if(c<32)return invalid;
+                if(c<32||(c>=128&&table&&!table[c-128]))return invalid;
                 for(auto bad="\"*+,/:;<=>?[\\]|";*bad;bad++)if(c==u8(*bad))return invalid;
             }
             for(u32 pos=0;pos<off;pos+=r32(raw+pos))

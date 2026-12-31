@@ -371,6 +371,9 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,Volume::usn_control)||equal(key,"system.ntfs_usn")||
+       (len(key)>=sizeof(Volume::usn_cursor)-1&&same(key,Volume::usn_cursor,sizeof(Volume::usn_cursor)-1)))
+        return v.journal_query(n,key,out,cap,size);
     if(equal(key,"system.ntfs_allocation_size")||equal(key,"system.ntfs_valid_data_length")){
         if(!v.user_record(n.id)||n.type!=file)return denied;
         const auto a=v.logical_attr(n.id,stream);if(!a)return missing;
@@ -402,6 +405,14 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
     if(!key||(!data&&bytes))return invalid;
+    if(equal(key,Volume::usn_control)){
+        if(flags)return unsupported;
+        ACTIVE;
+        if(readonly(v.h))return denied;
+        if(slot->first||v.plan_id||cancelled(v.h))return busy;
+        Node root;TRY(v.find(path,root));
+        return v.configure_journal(root,data,bytes);
+    }
     const bool dos=equal(key,"system.ntfs_dos_name"),ea=equal(key,"system.ntfs_ea");
     const bool object=equal(key,"system.ntfs_object_id"),extended=equal(key,"system.ntfs_object_id_extended");
     const bool ensure=equal(key,"system.ntfs_object_id_ensure"),patch=equal(key,"system.ntfs_ea_update");
@@ -420,6 +431,8 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
         if(end>INT64_MAX||first>end)return invalid;
         return v.change({reserve?Edit::reserve:Edit::zero,path,nullptr,first,nullptr,0,end});
     }
+    Volume::UsnScope reason(v.usn_reason,ensure||object||extended?0x80000:
+                            patch||ea?0x400:dos?0x800:0x100000);
     if(ensure)return v.ensure_object(n);
     if(patch)return v.update_eas(n.id,(const u8*)data,bytes);
     if(object||extended)return v.write_object(n,(const u8*)data,bytes,extended);
@@ -436,6 +449,7 @@ static int set_acl(void*handle,const char*path,const void*data,u32 size){
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
+    Volume::UsnScope reason(v.usn_reason,0x8000);
     Node n;TRY(v.find(path,n));return v.change_security(n.id,(const u8*)data,size);
 }
 constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,

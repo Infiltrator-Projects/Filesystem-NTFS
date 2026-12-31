@@ -302,7 +302,7 @@
     int prepare_writer(){
         if(readonly(h))return denied;
         if(!write_ready){
-            TRY(audit(false,true));write_ready=true;
+            TRY(audit(false,true));TRY(locate_journal(journal_slot));write_ready=true;
         }
         return ok;
     }

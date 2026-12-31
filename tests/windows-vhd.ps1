@@ -3,7 +3,7 @@
 # disk object from each attached image and check the one partition by extent.
 param(
     [switch]$VerifyReturn,
-    [ValidateSet('all','native','provider','earlier','units')][string]$Group = 'all'
+    [ValidateSet('all','native','provider','earlier','units','units-8192','units-65536','units-131072','units-2097152','journal')][string]$Group = 'all'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -75,17 +75,18 @@ $bytes = 128MB
 [System.Environment]::OSVersion.VersionString
 $failed = $false
 $hasEfs = $false
-$kinds = switch ($Group) {
-    'native'   { 'native'; 'efs' }
-    'provider' { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
-    'earlier'  { 'early-30'; 'early-12' }
-    'units'    { 'reference-8192'; 'reference-65536'; 'reference-131072'; 'reference-2097152'
-                 'large-8192'; 'large-65536'; 'large-131072'; 'large-2097152' }
-    'all'      { 'native'; 'provider'; 'early-30'; 'early-12'
-                 'reference-8192'; 'reference-65536'; 'reference-131072'; 'reference-2097152'
-                 'large-8192'; 'large-65536'; 'large-131072'; 'large-2097152'
-                 'mft-512'; 'mft-full-512'; 'mft-external-512'; 'efs' }
-}
+$sizes = @(8192,65536,131072,2097152)
+$kinds = @(
+    if ($Group -in 'all','native') { 'native' }
+    if ($Group -in 'all','provider') { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
+    if ($Group -in 'all','earlier') { 'early-30'; 'early-12' }
+    if ($Group -in 'all','journal') { 'journal'; 'journal-native' }
+    foreach ($size in $sizes) {
+        if ($Group -in 'all','units',"units-$size") { "reference-$size"; "large-$size" }
+    }
+    if ($Group -in 'all','native') { 'efs' }
+)
+if (!$kinds.Count) { throw "No test images selected for $Group" }
 if ($VerifyReturn) {
     if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
     $kinds = @('native','provider','early-30','early-12')
@@ -95,6 +96,7 @@ foreach ($kind in $kinds) {
         if (!$hasEfs) { Write-Output 'No Windows EFS fixture. Certificate check not run.'; continue }
         & ./tests/windows-efs.ps1 -Work $work
     }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     Write-Output "Creating disposable $kind VHD"
     $check = $null
     $start = if ($kind -match '^(large|reference)-') { 2MB } else { 1MB }
@@ -113,7 +115,7 @@ foreach ($kind in $kinds) {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($VerifyReturn -or ($kind -ne 'native' -and $kind -notlike 'reference-*')) {
+        if ($VerifyReturn -or ($kind -notin 'native','journal-native' -and $kind -notlike 'reference-*')) {
             $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
             if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
@@ -140,7 +142,7 @@ foreach ($kind in $kinds) {
             $allocation = [int]$kind.Substring(10)
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize $allocation -NewFileSystemLabel REFERENCE -Force -Confirm:$false | Out-Null
         }
-        if (!$VerifyReturn -and $kind -eq 'native') {
+        if (!$VerifyReturn -and $kind -in 'native','journal-native') {
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
         }
         if (![char]::IsLetter($part.DriveLetter)) {
@@ -158,7 +160,29 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($kind -like 'large-*' -or $kind -like 'reference-*') {
+        if ($kind -in 'journal','journal-native') {
+            if ($kind -eq 'journal-native') {
+                fsutil.exe usn createjournal m=8388608 a=1048576 $drive
+                if ($LASTEXITCODE -ne 0) { throw 'Windows journal creation failed' }
+            }
+            fsutil.exe usn queryjournal $drive
+            if ($LASTEXITCODE -ne 0) { throw "Windows rejected the USN header on $kind" }
+            if ($kind -eq 'journal') {
+                $entries = fsutil.exe usn readjournal $drive csv
+                if ($LASTEXITCODE -ne 0 -or !($entries -match 'from-provider\.txt')) {
+                    throw 'Windows could not enumerate provider USN records'
+                }
+                if ([IO.File]::ReadAllText("$drive\from-provider.txt") -cne 'provider') {
+                    throw 'Journalled file data mismatch'
+                }
+            }
+            [IO.File]::WriteAllText("$drive\from-windows.txt",'changes')
+            $entries = fsutil.exe usn readjournal $drive csv
+            if ($LASTEXITCODE -ne 0 -or !($entries -match 'from-windows\.txt')) {
+                throw 'Windows did not journal the new file'
+            }
+            Write-Output "Native USN journal exchange succeeded on $kind"
+        } elseif ($kind -like 'large-*' -or $kind -like 'reference-*') {
             $unit = [int]($kind.Split('-')[1])
             fsutil.exe fsinfo ntfsinfo $drive
             $actualUnit = (Get-Volume -DriveLetter $letter).AllocationUnitSize
@@ -547,7 +571,10 @@ foreach ($kind in $kinds) {
             chkdsk.exe $drive
         }
         $failed = $true
-    } finally { Dismount-DiskImage -ImagePath $image | Out-Null }
+    } finally {
+        Dismount-DiskImage -ImagePath $image | Out-Null
+        Write-Output ("{0} detached after {1:F1}s" -f $kind,$timer.Elapsed.TotalSeconds)
+    }
     if ($VerifyReturn -or $kind -in 'mft-512','mft-full-512','mft-external-512','efs') { continue }
     $src = [IO.File]::OpenRead($image)
     try {
@@ -561,5 +588,13 @@ foreach ($kind in $kinds) {
             }
         } finally { $out.Dispose() }
     } finally { $src.Dispose() }
+}
+if (!$VerifyReturn) {
+    foreach ($kind in $kinds) {
+        if ($kind -in 'mft-512','mft-full-512','mft-external-512','efs') { continue }
+        if ((Get-Item -LiteralPath "media/$kind-return.img").Length -ne $bytes) {
+            throw "Incomplete return image for $kind"
+        }
+    }
 }
 if ($failed) { throw 'Windows found an inconsistent image' }

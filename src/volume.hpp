@@ -45,7 +45,14 @@ struct Volume : Session {
     u32 scan_start()const{return mixed_files?16:first_user;}
     bool user_record(u32 slot)const{
         if(slot>=count)return false;
-        if(slot>=first_user)return true;
+        if(slot>=first_user){
+            if(slot==journal_slot)return false;
+            if(!nt4&&slot<loaded&&active(slot)&&!r64(rec(slot)+32)){
+                auto name=logical_attr(slot,filename);
+                if(valid_name(name)&&(r64(name.value())&0xffffffffffffULL)==11)return false;
+            }
+            return true;
+        }
         if(!mixed_files||slot<16||slot>=24||!active(slot)||!short_record(slot))return false;
         const auto p=rec(slot);
         if((r16(p+22)&~3u)||!r16(p+18)||r64(p+32))return false;
@@ -570,6 +577,7 @@ struct Volume : Session {
 #include "resize.hpp"
 #include "defects.hpp"
 #include "case_upgrade.hpp"
+#include "usn.hpp"
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"

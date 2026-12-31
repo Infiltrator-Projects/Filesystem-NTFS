@@ -100,6 +100,8 @@ jobs:
           for unit in 8192 65536 131072 2097152; do
             build/large build/NTFS.so create "$unit" "media/large-$unit.img"
           done
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/usn-exchange.cpp -ldl -o build/usn-exchange
+          build/usn-exchange build/NTFS.so create media/journal.img
           build/exchange build/NTFS.so create media/provider.img
           build/exchange build/NTFS.so create media/early-30.img 3.0
           build/exchange build/NTFS.so create media/early-12.img 1.2
@@ -109,6 +111,7 @@ jobs:
         with:
           name: ntfs-provider-volume
           path: |
+            media/journal.img
             media/provider.img
             media/large-*.img
             media/early-30.img
@@ -124,7 +127,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [native, provider, earlier, units]
+        # Separate Windows hosts for each pair. Retain both format origins
+        # and both Linux reopens for every allocation size.
+        group: [native, provider, earlier, units-8192, units-65536, units-131072, units-2097152, journal]
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -170,6 +175,11 @@ jobs:
             build/large build/native/NTFS.so returned "$unit" "media/large-$unit-return.img"
             build/large build/NTFS.so returned "$unit" "media/reference-$unit-return.img"
             build/large build/native/NTFS.so returned "$unit" "media/reference-$unit-return.img"
+          done
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/usn-exchange.cpp -ldl -o build/usn-exchange
+          for kind in journal journal-native; do
+            build/usn-exchange build/NTFS.so returned "media/$kind-return.img"
+            build/usn-exchange build/native/NTFS.so returned "media/$kind-return.img"
           done
           for kind in early-30 early-12; do
             build/exchange build/NTFS.so migrated "media/$kind-return.img" "media/$kind-edited.img"
@@ -294,7 +304,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 NTFS driver with offline installer. Add optional DOS short-name generation, collision checks and CP437 and CP850 support for explicit aliases and extended attributes. See the specification audit for coverage limits."
+              --notes "Freestanding Common V2 NTFS driver with offline installer. Add USN change journal operations, Windows journal exchanges, independent allocation-size checks and fifteen OEM pages for DOS aliases and EAs. See the specification audit for coverage limits."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
