@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.90
+## C++20 Common V2 provider 1.0.91
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -134,7 +134,9 @@ For original 1.x records, `system.ntfs_volume_version` reads the eight-byte type
 
 A host can initialise a native LFS 1.1 log on an NTFS 3.1 volume with 4096-byte clusters. For this format option, set `options_format_id` to `ntfs` and supply the eleven bytes `logresident`. The formatter verifies the initial checkpoint, both tail pages and both restart copies before publishing the boot sector. Other cluster sizes are refused before the first write. The default formatter still creates a blank log.
 
-On a writable mount, put `logresident` first, optionally followed by a comma and the existing creation policy. The option logs fixed-length overwrites of resident file data and named streams on regular user files. It requires an audited MFT, no active USN journal and a supported clean checkpoint. It can also create, extend and remove resident named streams on plain long-header files without attribute lists or active quota tracking. Extension clears gaps. Changes must fit the FILE record and one log transaction page. Unsupported writes fail without a fallback. Unnamed data growth, nonresident writes and encrypted writes are outside this mode. File creation, unlink, truncation and general metadata and allocation operations retain their offline algorithms.
+On a writable mount, put `logresident` first, optionally followed by a comma and the existing creation policy. The option logs fixed-length overwrites of resident file data and named streams on regular user files. It requires an audited MFT, no active USN journal and a supported clean checkpoint. It can also create, extend and remove resident named streams on plain long-header files without attribute lists or active quota tracking.
+
+The same mode supports growing, appending and truncating unnamed resident data when every link has a matching entry in a resident leaf of a regular user directory. It zeroes gaps and logs the file size and allocation in every FILE_NAME and parent `$I30` key in the same transaction. A parent with an external index, including a typical volume root, cannot participate. Changes must fit the FILE record and one log transaction page. Unsupported writes and truncations fail without falling back to unlogged changes. Nonresident and encrypted data writes are outside this mode. File creation, unlink and general metadata and allocation operations retain their offline algorithms.
 
 The driver protects the files and subdirectories under `$Extend` against ordinary user mutations, including writes through other names. The read-only property `system.ntfs_txf_data` returns the native 56-byte resident `$TXF_DATA` value where present. On the root, `system.ntfs_txf_manager` returns the 16-byte manager GUID in disk byte order after checking the version 10 `$Tops` record and associated resource manager files. The root property `system.ntfs_repair_config` returns the eight bytes of the version 1 `$Repair:$Config` stream. These properties leave Windows transactions and the self-healing queue under Windows control.
 
@@ -260,7 +262,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.90-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.91-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

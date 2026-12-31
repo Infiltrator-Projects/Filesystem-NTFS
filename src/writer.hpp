@@ -431,8 +431,9 @@
             Attr si=attr(rec(i),standard);
             if(!si||si.remote()||si.size()<36)return corrupt;
             if(r32(si.value()+32)&1)return unsupported;
-            if(creation.resident_log&&ch.op==Edit::write)
-                return log_resident(i,logical_attr(i,stream),ch.offset,ch.data,ch.count);
+            if(creation.resident_log&&(ch.op==Edit::write||ch.op==Edit::shrink))
+                return log_resident(i,logical_attr(i,stream),ch.offset,ch.data,ch.count,
+                                    nullptr,false,ch.op==Edit::shrink);
             if(r32(si.value()+32)&encrypted){
                 if(ch.op==Edit::write||ch.op==Edit::shrink){
                     auto a=logical_attr(i,stream);if(!a)return corrupt;

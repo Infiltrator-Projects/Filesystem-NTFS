@@ -287,7 +287,7 @@
         u32 touched=0;
         auto changes=(Update*)history.p;
         auto slots=(Transaction*)transactions.p;
-        u32 n=0,used_slots=0;
+        u32 n=0,used_slots=0;bool directory_update=false;
         Buffer stitched,zero;
         u32 page=0,at=328;
         u64 completed=client;
@@ -343,7 +343,7 @@
             u32 redo=r16(op+4),newlen=r16(op+6),back=r16(op+8),oldlen=r16(op+10);
             const u32 operation=r16(op);
             if(staged||activating){
-                const bool change=operation==5||operation==6||operation==7;
+                const bool change=operation==5||operation==6||operation==7||operation==19;
                 if(transaction!=24||(lsn==current?operation!=27:completed==client?operation!=28:!change))
                     return unsupported;
             }
@@ -356,12 +356,16 @@
                 if(r32(opened)!=UINT32_MAX||r32(opened+8)!=stream||r64(opened+16)!=reference(rec(0))||
                    r32(opened+12)||r64(opened+32))return unsupported;
                 tx->target=r16(op+12);if(tx->target<24||(tx->target-24)%40)return corrupt;
-            }else if(operation==5||operation==6||operation==7||operation==11){
+            }else if(operation==5||operation==6||operation==7||operation==11||operation==19){
                 if(!tx->target||tx->committed||n>=capacity||r16(op+12)!=tx->target||
                    r16(op+14)!=1||(!newlen&&!oldlen)||newlen>g.R||oldlen>g.R||
                    (!zu&&oldlen&&back<40)||(!zr&&!zu&&oldlen&&newlen&&back<redo+newlen)||
                    r64(frame+16)!=tx->undo||g.R>g.C)return unsupported;
-                if(operation==7){
+                const bool parent=operation==19;
+                if(parent){
+                    if(zr||zu||r16(op+2)!=19||newlen!=56||oldlen!=56)return unsupported;
+                    directory_update=true;
+                }else if(operation==7){
                     if(r16(op+2)!=7)return unsupported;
                 }else if(operation==11){
                     if(zr||zu||r16(op+18)||r16(op+2)!=11||newlen!=24||oldlen!=24)return unsupported;
@@ -370,7 +374,7 @@
                 const u64 vcn=r64(op+24),within=u64(r16(op+20))*512;
                 if(vcn>=g.clusters||within%g.R||within+g.R>g.C)return corrupt;
                 const u64 pos=vcn*g.C+within,id=pos/g.R;
-                if(id<27||!active(id)||r16(rec(id)+22)!=1)return unsupported;
+                if(id<27||!active(id)||r16(rec(id)+22)!=(parent?3:1))return unsupported;
                 if(short_files||mixed_files){
                     // A short header stores USA words at byte 44. The
                     // decoded record number must come from this MFT slot.
@@ -380,7 +384,7 @@
                 }
                 const u64 ref=r64(rec(id)+32);
                 const u64 base_id=ref?(ref&0xffffffffffffULL):id;
-                if(base_id<27||!active(base_id)||!user_record(base_id)||r16(rec(base_id)+22)!=1||
+                if(base_id<27||!active(base_id)||!user_record(base_id)||r16(rec(base_id)+22)!=(parent?3:1)||
                    (ref&&(reference(rec(base_id))!=ref||!listed(base_id))))return unsupported;
                 u64 lcn=0;TRY(physical(pos,lcn));
                 if(lcn/g.C!=r64(op+32))return corrupt;
@@ -408,7 +412,52 @@
             completed=tx->previous=lsn;
         }
         if(completed!=current)return corrupt;
-        if(!n||((staged||activating)&&(n>2||used_slots!=1||!slots[0].forgotten)))return unsupported;
+        if(!n||((staged||activating)&&((n>2&&!directory_update)||used_slots!=1||!slots[0].forgotten)))
+            return unsupported;
+        // A resident EOF change is a closed, single-transaction set.
+        // All link names and index offsets must be proven from the live
+        // MFT. Only the two times and two sizes may change in each copy.
+        // No directory address or namespace bytes are supplied by redo.
+        if(directory_update){
+            if(used_slots!=1||!slots[0].forgotten||!slots[0].committed||tracking||
+               journal_slot||short_files||mixed_files||n<3||n>20)return unsupported;
+            const auto&write=changes[0];const u32 id=write.id;
+            auto r=rec(id);auto data=attr(r,stream),si=attr(r,standard);
+            if(write.kind!=7||!data||data.remote()||r16(data.p+12)||listed(id)||r64(r+32)||
+               !si||si.remote()||si.size()<36||r32(si.value()+32)&0xa01||
+               write.offset!=u32(data.p-r)||write.within<r16(data.p+20)||
+               write.newlen==write.oldlen)return unsupported;
+            const u32 length=write.within-r16(data.p+20)+write.newlen;
+            if(length>g.R)return corrupt;
+            u32 step=1;const u8*times=nullptr;
+            if(changes[step].id==id&&changes[step].offset==u32(si.p-r)){
+                const auto&edit=changes[step++];
+                if(edit.kind!=7||edit.within!=u32(r16(si.p+20))+8||
+                   edit.newlen!=16||edit.oldlen!=16)return corrupt;
+                times=edit.after;
+            }
+            u32 links=0;
+            TRY(visit(r,g.R,[&](Attr fn){
+                if(fn.type()!=filename)return ok;
+                u32 parent;Attr root{};const u8*entry=nullptr;
+                TRY(log_name_index(id,fn,parent,root,entry));
+                auto require=[&](u32 kind,u32 slot,Attr a,u32 within){
+                    if(step>=n)return corrupt;
+                    const auto&edit=changes[step++];
+                    if(edit.kind!=kind||edit.id!=slot||edit.offset!=u32(a.p-rec(slot))||
+                       edit.within!=within||edit.newlen!=56||edit.oldlen!=56)return corrupt;
+                    const auto old=edit.before,after=edit.after;
+                    if(!same(after,old,8)||!same(after+24,old+24,8)||!same(after+48,old+48,8)||
+                       !same(after+8,times?times:old+8,16)||r64(after+32)!=align(length,8)||
+                       r64(after+40)!=length)return corrupt;
+                    return ok;
+                };
+                TRY(require(7,id,fn,r16(fn.p+20)+8));
+                TRY(require(19,parent,root,entry-root.p));
+                ++links;return ok;
+            }));
+            if(!links||links!=r16(r+18)||step!=n)return corrupt;
+        }
         for(u32 j=0;j<used_slots;j++)if(!slots[j].undo)return unsupported;
         TRY(plan.images.alloc(h,u64(touched)*(g.R+4)));plan.count=0;
         // Each operation is reversible on a scratch FILE image. Check
@@ -424,6 +473,11 @@
                 end=(item.p-r)+r32(item.p+4);
                 return ok;
             }));
+            if(op.kind==19){
+                if(!directory_update||!a||a.type()!=rootkey||a.remote()||
+                   op.within+80>r32(a.p+4)||!same(a.p+op.within+24,before,56))return corrupt;
+                memcpy(a.p+op.within+24,after,56);return ok;
+            }
             if(op.kind==11){
                 // LOG_NEW_ATTRIBUTE_SIZES orders the fields as allocation,
                 // valid data, EOF. The nonresident header stores EOF first.
@@ -476,7 +530,7 @@
             }
             if(!a||a.remote()||r16(a.p+12))return unsupported;
             const u32 begin=op.within,value=r16(a.p+20);
-            if(a.type()!=stream){
+            if(a.type()!=stream&&!(directory_update&&a.type()==filename)){
                 if(a.type()!=standard||r64(r+32)||from!=to||begin+to>value+32)return unsupported;
             }
             if(begin<value||begin+from>value+a.size()||

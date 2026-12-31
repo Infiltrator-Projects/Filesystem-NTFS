@@ -387,6 +387,19 @@ foreach ($kind in $kinds) {
                 throw "Logged stream creation, extension or removal mismatch on $kind"
             }
             Write-Output "Windows verified logged unnamed and named stream overwrites on $kind"
+            foreach ($loggedPath in @("$drive\box\logfile", "$drive\links\alias")) {
+                if ([IO.File]::ReadAllText($loggedPath) -cne 'abc-logged' -or
+                    [IO.File]::ReadAllText("${loggedPath}:keep") -cne 'kept' -or
+                    (Get-Item -LiteralPath $loggedPath).Length -ne 10) {
+                    throw "Windows observed inconsistent logged sizes on $kind at $loggedPath"
+                }
+                $loggedParent = Split-Path -Parent $loggedPath
+                $loggedRows = @(Get-ChildItem -LiteralPath $loggedParent | Where-Object { $_.FullName -ieq $loggedPath })
+                if ($loggedRows.Count -ne 1 -or $loggedRows[0].Length -ne 10) {
+                    throw "Directory index length mismatch on $kind at $loggedPath"
+                }
+            }
+            Write-Output "Windows verified logged growth, truncation, both directory indexes and named data on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"

@@ -30,9 +30,27 @@
         TRY(put(2*page,p));TRY(put(3*page,p));TRY(flush());
         TRY(put(page,header));return put(0,header);
     }
-    // Append to the page immediately following a closed LFS checkpoint.
-    // Keep that checkpoint and its restart client intact until the redo
-    // and undo images are durable. Nothing is stored outside $LogFile.
+    // Locate the exact directory key by parent, full file reference,
+    // namespace and native name. A folded lookup cannot distinguish
+    // aliases. Only an in-record leaf can use UpdateFileNameRoot.
+    int log_name_index(u32 id,Attr fn,u32&parent,Attr&root,const u8*&entry)const{
+        if(!valid_name(fn)||r16(fn.p+12))return unsupported;
+        auto value=fn.value();const u64 key=r64(value),index=key&0xffffffffffffULL;
+        if(index<27||!active(index)||!user_record(index)||listed(index)||
+           r16(rec(index)+22)!=3||r64(rec(index)+32)||reference(rec(index))!=key)
+            return unsupported;
+        parent=index;root=attr(rec(parent),rootkey,"$I30");
+        if(!root||root.remote()||root.size()<32||r16(root.p+12)||root.value()[28]||
+           attr(rec(parent),indexdata,"$I30"))return unsupported;
+        entry=nullptr;
+        TRY(entries(parent,[&](u32 child,const u8*k){
+            if(child!=id||r64(k)!=key||k[64]!=value[64]||
+               !same(k+64,value+64,fn.size()-64))return ok;
+            if(entry||r16(k-4))return corrupt;
+            entry=k-16;return ok;
+        }));
+        return entry?ok:corrupt;
+    }
     struct LogChange {
         u32 op,slot,attr_offset,within;
         const void*after;
@@ -40,22 +58,27 @@
         const void*before;
         u32 original;
     };
+    // Append to the page immediately following a closed LFS checkpoint.
+    // Keep that checkpoint and its restart client intact until the redo
+    // and undo images are durable. Nothing is stored outside $LogFile.
     int log_resident(u32 id,Attr a,u64 offset,const void*data,u32 bytes,
-                     const StreamKey*key=nullptr,bool remove=false){
+                     const StreamKey*key=nullptr,bool remove=false,bool resize=false){
         if(id<27||!user_record(id)||r16(rec(id)+22)!=1||nt4||
            g.R>g.C||g.C>4096||journal_slot||dirty||log_active)return unsupported;
         if(a&&(a.remote()||a.type()!=stream||r16(a.p+12)))return unsupported;
-        if(!key&&(!a||remove||offset>a.size()||bytes>a.size()-offset))return unsupported;
-        if(a&&!remove&&!bytes)return ok;
+        if(!key&&(!a||remove))return unsupported;
+        if(a&&!remove&&!resize&&!bytes)return ok;
         if(offset>g.R||bytes>g.R-offset)return unsupported;
+        if(resize&&offset==a.size())return ok;
+        const bool eof=!key&&(resize||offset+bytes>a.size());
         TRY(load_through(count));
         auto si=attr(rec(id),standard);
         if(!si||si.remote()||si.size()<36||r32(si.value()+32)&0x4401)return unsupported;
         LogChange change{};Buffer payload;
-        if(!a||remove||offset+bytes>a.size()){
-            // A named stream can change size without changing any $I30
-            // entry. Do not bypass live quota or list bookkeeping.
-            if(!key||tracking||short_files||mixed_files||listed(id)||r32(si.value()+32)&0xa00)
+        if(!a||remove||eof||offset+bytes>a.size()){
+            // Size changes must fit the base record and must not bypass
+            // a list, active quota tracking or compression policy.
+            if(tracking||short_files||mixed_files||listed(id)||r32(si.value()+32)&0xa00)
                 return unsupported;
             auto file=rec(id);
             const u32 slack=g.R-r32(file+24);
@@ -81,7 +104,8 @@
                 const u32 value=r16(a.p+20),old=a.size(),begin=min(offset,old);
                 if(align(value+offset+bytes,8)>r32(a.p+4)+slack)return full;
                 const u32 length=offset+bytes-begin;
-                TRY(payload.alloc(h,length));memcpy(payload.p+offset-begin,data,bytes);
+                if(length)TRY(payload.alloc(h,length));
+                if(bytes)memcpy(payload.p+offset-begin,data,bytes);
                 change={7,id,u32(a.p-file),value+begin,payload.p,length,a.value()+begin,old-begin};
             }
         }else{
@@ -141,7 +165,7 @@
             if(!same(live.p,rec(slot),g.R))return corrupt;
             auto q=frame(op.op,size);
             w64(q-32,undo);undo=previous;
-            w16(q+2,op.op==7?7:11-op.op);w16(q+6,op.bytes);w16(q+8,back);w16(q+10,op.original);
+            w16(q+2,op.op==5||op.op==6?11-op.op:op.op);w16(q+6,op.bytes);w16(q+8,back);w16(q+10,op.original);
             w16(q+14,1);w16(q+16,op.attr_offset);w16(q+18,op.within);
             w16(q+20,(logical%g.C)/512);w16(q+22,g.R/512);
             w64(q+24,logical/g.C);w64(q+32,address/g.C);
@@ -150,11 +174,31 @@
             return ok;
         };
         TRY(update(change));
+        u8 times[16]{};
         if(h.realtime_ns){
-            const u64 now=stamp(h);u8 times[16];w64(times,now);w64(times+8,now);
+            const u64 now=stamp(h);w64(times,now);w64(times+8,now);
             const LogChange stamp_edit{7,id,u32(si.p-rec(id)),u32(r16(si.p+20)+8),
                                        times,16,si.value()+8,16};
             TRY(update(stamp_edit));
+        }
+        if(eof){
+            const u64 length=offset+bytes;
+            u32 links=0;
+            TRY(visit(rec(id),g.R,[&](Attr fn){
+                if(fn.type()!=filename)return ok;
+                u32 parent;Attr root{};const u8*entry=nullptr;
+                TRY(log_name_index(id,fn,parent,root,entry));
+                auto duplicate=[&](u32 op,u32 slot,Attr a,u32 within,const u8*old){
+                    u8 fresh[56];memcpy(fresh,old,56);
+                    if(h.realtime_ns)memcpy(fresh+8,times,sizeof times);
+                    w64(fresh+32,align(length,8));w64(fresh+40,length);
+                    return update({op,slot,u32(a.p-rec(slot)),within,fresh,56,old,56});
+                };
+                TRY(duplicate(7,id,fn,r16(fn.p+20)+8,fn.value()+8));
+                TRY(duplicate(19,parent,root,entry-root.p,entry+24));
+                ++links;return ok;
+            }));
+            if(!links||links!=r16(rec(id)+18))return corrupt;
         }
         auto finish=frame(27,40);w16(finish+2,1);
         w64(p+8,previous);w64(p+32,previous);w16(p+24,at);protect(p);
