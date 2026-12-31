@@ -373,6 +373,11 @@ foreach ($kind in $kinds) {
             [NativeEA]::Exchange("$drive\Quarterly report.txt",$false)
             [NativeEA]::Exchange("$drive\ea-windows",$false)
             Write-Output "Windows verified both origins of PROJECT extended attributes on $kind"
+            if ([IO.File]::ReadAllText("$drive\ledger") -cne 'journal.' -or
+                [IO.File]::ReadAllText("$drive\ledger:detail") -cne 'recorded') {
+                throw "Native foreground transaction mismatch on $kind"
+            }
+            Write-Output "Windows verified logged unnamed and named stream overwrites on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"

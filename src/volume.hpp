@@ -588,6 +588,7 @@ struct Volume : Session {
 #include "security.hpp"
 #include "efs.hpp"
 #include "log_replay.hpp"
+#include "log_writer.hpp"
 #include "boot_recovery.hpp"
 #include "relocation.hpp"
 };

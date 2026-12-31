@@ -4,6 +4,7 @@
 // $MFT extents and retain the recovered volume for native CHKDSK.
 #pragma once
 #include "host.hpp"
+#include "log-write.hpp"
 static void active_log(Driver&d,Disk&disk,u32 migrated=0){
     auto c=d.c;auto rw=disk.host(),ro=disk.host(true);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
@@ -90,6 +91,9 @@ static void active_log(Driver&d,Disk&disk,u32 migrated=0){
         if(trial<6)REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);
         else{OK(c->mount(&rw,&v,&info));OK(c->unmount(v));}
         REQUIRE(writes==disk.io.writes&&!disk.allocated);
+        // Exercise the same foreground commit and all interrupted states
+        // with the 2.0 ring and tail-bank layout before restoring 1.1.
+        if(!migrated&&trial==6)log_write(d,disk);
     }
     std::puts("Controlled clean LFS 2.0 checkpoint and both tail banks PASS");
     for(int trial=0;trial<(migrated?10:9);trial++){

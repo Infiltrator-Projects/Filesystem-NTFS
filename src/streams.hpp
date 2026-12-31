@@ -48,6 +48,10 @@
         StreamKey key;TRY(stream_key(name,key));
         Attr old;int rc=stream_find(n,key,old);
         if(rc&&(rc!=missing||remove))return rc;
+        if(creation.resident_log&&!remove){
+            TRY(prepare_writer());
+            return log_resident(n.id,old,off,data,count);
+        }
         UsnScope reason(usn_reason,remove?0x40:(!old||off+count>old.size())?0x20:0x10);
         if(n.attrs&encrypted)
             return edit_efs(n.id,{Edit::write,nullptr,nullptr,off,data,count},false,true,old,name,remove);

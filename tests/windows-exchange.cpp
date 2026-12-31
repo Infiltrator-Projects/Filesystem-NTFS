@@ -6,6 +6,7 @@
 #include "security.hpp"
 #include "deep.hpp"
 #include "replay.hpp"
+#include "log-write.hpp"
 #include "native_metadata.hpp"
 #include "shortnames.hpp"
 #include "mirror.hpp"
@@ -444,6 +445,7 @@ int main(int argc,char**argv){
         if(argc==6&&(!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea"))){
             paired_names(driver,disk);
             active_log(driver,disk);
+            log_write(driver,disk);
             native_metadata(driver,disk,true,!std::strcmp(argv[5],"reparse-ea"));
             generated_names(driver,disk,1,true);
         }

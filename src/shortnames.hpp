@@ -1,18 +1,24 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // The input namespace stays UTF-8. OEM tables are used
     // only when the host explicitly selects a short-name policy.
-    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;};
+    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;bool resident_log=false;};
     static bool creation_policy(const Host&host,CreationPolicy&policy){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return true;
         if(!host.options_data||!ifs_fs_format_id_equal(host.options_format_id,id))return false;
         const auto p=(const u8*)host.options_data;const auto n=host.options_bytes;
         u32 pos=0;
-        if(n>=10&&same(p,"shortnames",10)){
-            pos=10;policy.page=1;
+        if(n>=11&&same(p,"logresident",11)){
+            policy.resident_log=true;pos=11;
+            if(n==pos)return true;
+            if(p[pos++]!=',')return false;
+        }
+        if(n-pos>=10&&same(p+pos,"shortnames",10)){
+            pos+=10;policy.page=1;
             if(n>pos&&p[pos]=='='){
-                if(n<14)return false;
+                if(n-pos<4)return false;
                 policy.page=0;
-                for(pos=11;pos<14;pos++){
+                const u32 stop=pos+4;
+                for(++pos;pos<stop;pos++){
                     if(p[pos]<'0'||p[pos]>'9')return false;
                     policy.page=policy.page*10+p[pos]-'0';
                 }

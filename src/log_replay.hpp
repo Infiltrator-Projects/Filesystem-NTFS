@@ -13,7 +13,7 @@
         u32 base=0;
         u32 count=0,next_page=0,resume=0;
         u64 first=0;
-        bool banked=false,version10=false;
+        bool banked=false,version10=false,activating=false;
         u32 data_start()const{return (banked?34u:4u)*4096;}
         u32 second_tail()const{return (banked?18u:3u)*4096;}
         void make_tail(u8*p,u32 physical)const{
@@ -79,9 +79,9 @@
         // would be read back on a restart after this individual page.
         memcpy(decoded,entry+4,4096);return restore(decoded,4096,"RCRD");
     }
-    int prepare_log(Attr log,const u8*restart,bool banked){
+    int prepare_log(Attr log,const u8*restart,bool banked,const u8*staged=nullptr,bool activating=false){
         auto&plan=log_plan;
-        plan.banked=banked;
+        plan.banked=banked;plan.activating=activating;
         const auto ring=plan.data_start();
         const u64 current=r64(restart),client=r64(restart+72);
         const u32 shift=r32(restart+16);
@@ -128,6 +128,7 @@
             TRY(advance(pages[total],pages[total+1]));
             ++total;tail-=4032;
         }
+        if((activating||staged)&&(total!=2||final_len!=40))return unsupported;
         const u32 bytes=4096*total;
         TRY(plan.source.alloc(h,8192+bytes,false));
         TRY(transfer(log,0,plan.source.p,8192));
@@ -138,9 +139,16 @@
             if(cancelled(h))return busy;
             auto raw=plan.source.p+8192+j*4096;
             TRY(transfer(log,pages[j].physical,raw,4096));
+            if(staged&&j==1){
+                // No unrecognised newer page may be overwritten.
+                if(same(raw,"RCRD",4)){
+                    if(r64(raw+8)>=client||r64(raw+32)>=client)return busy;
+                }else if(r32(raw)&&r32(raw)!=UINT32_MAX)return unsupported;
+                memcpy(raw,staged,4096);
+            }
             auto q=p+4096*j;memcpy(q,raw,4096);
             if(restore(q,4096,"RCRD")){
-                if(!banked||!same(restart,restart+4096,224))return corrupt;
+                if(staged||activating||!banked||!same(restart,restart+4096,224))return corrupt;
                 TRY(restore_log_page(log,raw,q,pages[j].physical,client-13,current));
             }
             u32 end=r16(q+24),span=r16(q+20),part=r16(q+22);
@@ -155,6 +163,8 @@
         }
         if(positions||r64(p+bytes-4096+8)!=current||
            r64(p+bytes-4096+32)!=current)return corrupt;
+        if((activating||staged)&&(r64(p+8)!=client||r64(p+32)!=client||
+           r16(p+24)!=328||r16(p+20)!=1||r16(p+4096+20)!=1))return corrupt;
         const auto start=client-13;
         if(r64(restart+64)!=start||r64(p+64)!=start||r32(p+88)!=56||r32(p+96)!=1||
            r16(p+112)||r64(p+168)!=client||r32(p+192)!=112||r32(p+200)!=2||
@@ -190,6 +200,7 @@
                 if(r32(q)&&r32(q)!=UINT32_MAX)return unsupported;
                 continue;
             }
+            if((staged||activating)&&r64(q+32)>client)return unsupported;
             if(r64(q+32)==first+13){
                 const u32 part=i==pages[total].physical?1:i==8192?2:i==plan.second_tail()?4:0;
                 if(!part||!same(q,part==1?expected:tail_copy,4096))return corrupt;
@@ -331,6 +342,8 @@
             if(r64(frame+8)!=tx->previous)return corrupt;
             u32 redo=r16(op+4),newlen=r16(op+6),back=r16(op+8),oldlen=r16(op+10);
             const u32 operation=r16(op);
+            if((staged||activating)&&(transaction!=24||
+               operation!=(lsn==current?27u:(completed==client?28u:7u))))return unsupported;
             const bool zr=r16(frame+40)&2,zu=r16(frame+40)&4;
             if(redo%8||back%8||redo>length||back>length||
                (!zr&&newlen&&(redo<40||newlen>length-redo))||(!zu&&oldlen>length-back))return corrupt;
@@ -392,7 +405,7 @@
             completed=tx->previous=lsn;
         }
         if(completed!=current)return corrupt;
-        if(!n)return unsupported;
+        if(!n||((staged||activating)&&(n>2||used_slots!=1||!slots[0].forgotten)))return unsupported;
         for(u32 j=0;j<used_slots;j++)if(!slots[j].undo)return unsupported;
         TRY(plan.images.alloc(h,u64(touched)*(g.R+4)));plan.count=0;
         // Each operation is reversible on a scratch FILE image. Check
@@ -572,6 +585,18 @@
             return same(verify.p,page,4096)?ok:io;
         };
         failed=true;
+        // If the second restart was made durable first, complete the
+        // activation before touching a FILE or publishing a checkpoint.
+        if(plan.activating){
+            Buffer active;TRY(active.alloc(h,8192,false));
+            memcpy(active.p,plan.source.p,8192);
+            TRY(restore(active.p,4096,"RSTR"));TRY(restore(active.p+4096,4096,"RSTR"));
+            memcpy(active.p+48,active.p+4096+48,224);protect(active.p);
+            TRY(write_page(0,active.p));
+            // Derive the final primary from this new USA generation.
+            memcpy(heads.p,active.p,4096);TRY(restore(heads.p,4096,"RSTR"));
+            finish_restart(heads.p+48,plan.first);protect(heads.p);
+        }
         // Each primary must be durable and re-read before touching any
         // FILE or overwriting either bank with the new checkpoint.
         for(u32 j=0;j<plan.damaged;j++){
@@ -593,6 +618,6 @@
         TRY(write_page(0,heads.p));
         TRY(checkpoint_log(log));TRY(check());
         number=plan.count;dirty=failed=log_active=false;plan.images.reset();plan.source.reset();
-        plan.proof.reset();plan.repairs.reset();plan.damaged=0;
+        plan.proof.reset();plan.repairs.reset();plan.damaged=0;plan.activating=false;
         return ok;
     }

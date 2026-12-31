@@ -251,7 +251,17 @@
         }
         auto r=pages.p+48;
         const bool banked=r16(pages.p+28)==2;
-        if(r16(r+14)==2){
+        const bool activating=r16(r+14)==2&&r16(r+4096+14)==0;
+        if(activating){
+            // Prove the exact transition from a clean checkpoint. The
+            // client, oldest LSN and every other restart field must agree.
+            if(r64(r)<13||r64(r+4096)<=r64(r)||r32(r+4096+32)!=40)return unsupported;
+            u8 prior[224];memcpy(prior,r+4096,224);
+            finish_restart(prior,r64(r)-13);
+            if(!same(prior,r,224)||r64(r+4096+72)!=r64(r)||r64(r+4096+64)!=r64(r)-13)
+                return unsupported;
+            memcpy(r,r+4096,224);
+        }else if(r16(r+14)==2){
             if(!same(r,r+4096,224))return unsupported;
             return banked?clean_log2(log,r):ok;
         }
@@ -265,7 +275,7 @@
         // can be resumed. Never elect a winner by LSN alone.
         if(r16(r+4096+14)!=2&&!same(r,r+4096,224))return unsupported;
         if(r16(attr(rec(3),volinfo).value()+10)&1)return unsupported;
-        TRY(prepare_log(log,r,banked));log_active=true;dirty=true;return ok;
+        TRY(prepare_log(log,r,banked,nullptr,activating));log_active=true;dirty=true;return ok;
     }
     int check_log(u64 limit){
         Attr log=attr(rec(2),stream);
