@@ -21,7 +21,8 @@
     struct EditSet {
         Buffer map,retired,changes,mft_bits,parents;
         bool repacked_parent=false;
-        u32 n=0,stride=0;
+        u32 new_sd=0;u8 new_owner[68]{};
+        u32 n=0,stride=0,highest=0;
         // Keep all parental indexes of the same file in one transaction.
         // A single allocation keeps earlier record pointers stable.
         int prepare(const Volume&v,u32 capacity=1){
@@ -47,13 +48,14 @@
         u32 id(u32 j)const{return r32(slot(j));}
         u8*record(u32 j)const{return slot(j)+8;}
         bool has(u32 i)const{
+            if(i>highest)return false;
             for(u32 j=0;j<n;j++)if(id(j)==i)return true;
             return false;
         }
         int add(Volume&v,u32 i){
             if(i>=v.count||has(i))return corrupt;
             if(u64(n+1)*stride>changes.size+parents.size)return full;
-            w32(slot(n++),i);return ok;
+            highest=max(highest,i);w32(slot(n++),i);return ok;
         }
     };
     u64 take(u8*map,u64 count,u64 gap=0)const{
@@ -78,7 +80,7 @@
         });
     }
     int commit(EditSet&t,bool erase=false,bool control=false){
-        if(!control)TRY(journal_edit(t));
+        if(!control){TRY(quota_edit(t));TRY(journal_edit(t));}
         if(cancelled(h))return busy;
         TRY(flush());failed=true;TRY(set_dirty(true));
         TRY(store_map(t.map.p));TRY(flush());

@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-release-${{ github.ref }}
+  group: native-release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   qualify:
@@ -102,6 +102,8 @@ jobs:
           done
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/usn-exchange.cpp -ldl -o build/usn-exchange
           build/usn-exchange build/NTFS.so create media/journal.img
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/quota-exchange.cpp -ldl -o build/quota-exchange
+          build/quota-exchange build/NTFS.so create media/quota.img
           build/exchange build/NTFS.so create media/provider.img
           build/exchange build/NTFS.so create media/early-30.img 3.0
           build/exchange build/NTFS.so create media/early-12.img 1.2
@@ -112,6 +114,7 @@ jobs:
           name: ntfs-provider-volume
           path: |
             media/journal.img
+            media/quota.img
             media/provider.img
             media/large-*.img
             media/early-30.img
@@ -129,7 +132,7 @@ jobs:
       matrix:
         # Separate Windows hosts for each pair. Retain both format origins
         # and both Linux reopens for every allocation size.
-        group: [native, provider, earlier, units-8192, units-65536, units-131072, units-2097152, journal]
+        group: [native, provider, earlier, units-8192, units-65536, units-131072, units-2097152, journal, quota]
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -142,7 +145,12 @@ jobs:
           path: media
       - name: Check disposable VHDs with native Windows NTFS
         shell: pwsh
-        run: ./tests/windows-vhd.ps1 -Group ${{ matrix.group }}
+        run: |
+          if ('${{ matrix.group }}' -like 'units-*') {
+            ./tests/windows-units.ps1 -Group ${{ matrix.group }}
+          } else {
+            ./tests/windows-vhd.ps1 -Group ${{ matrix.group }}
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -177,6 +185,11 @@ jobs:
             build/large build/native/NTFS.so returned "$unit" "media/reference-$unit-return.img"
           done
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/usn-exchange.cpp -ldl -o build/usn-exchange
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/quota-exchange.cpp -ldl -o build/quota-exchange
+          for kind in quota quota-native; do
+            build/quota-exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img"
+            build/quota-exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img"
+          done
           for kind in journal journal-native; do
             build/usn-exchange build/NTFS.so returned "media/$kind-return.img"
             build/usn-exchange build/native/NTFS.so returned "media/$kind-return.img"
@@ -253,6 +266,9 @@ jobs:
         run: bash tests/uefi.sh .boot .boot-common/include .candidate
 
   publish:
+    concurrency:
+      group: ntfs-assets-${{ github.ref }}
+      cancel-in-progress: false
     needs: [qualify, recheck, signed-boot]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
@@ -304,7 +320,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 NTFS driver with offline installer. Add USN change journal operations, Windows journal exchanges, independent allocation-size checks and fifteen OEM pages for DOS aliases and EAs. See the specification audit for coverage limits."
+              --notes "Freestanding Common V2 NTFS driver with offline installer. Add per-owner quota tracking, usage reconciliation, limits, Windows quota exchange and bounded independent VHD setup for allocation-size checks. See the specification audit for coverage limits."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

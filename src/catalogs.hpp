@@ -1,7 +1,7 @@
     // The native $Reparse and $Secure indexes use arrays of little-endian
     // ULONGs as keys. Child pointers are layout, never part of a saved key.
     struct EntryKey {
-        u8 bytes[88];
+        u8 bytes[136];
         u32 slot()const{return r16(bytes+8);}
         void emit(u8*p)const{memcpy(p,bytes,slot());}
     };
@@ -12,6 +12,11 @@
         Catalog(const char*s,u32 r,u32 n):name(s),rule(r),words(n){}
         EntryKey*data()const{return (EntryKey*)storage.p;}
         int compare_key(const u8*a,const u8*b)const{
+            if(rule==0x11){
+                const u32 na=r16(a+10),nb=r16(b+10);
+                for(u32 j=0;j<min(na,nb);j++)if(a[16+j]!=b[16+j])return a[16+j]<b[16+j]?-1:1;
+                return int(na)-int(nb);
+            }
             for(u32 j=0;j<words;j++){
                 const u32 x=r32(a+16+4*j),y=r32(b+16+4*j);
                 if(x!=y)return x<y?-1:1;
@@ -49,9 +54,14 @@
         table.page_size=block;
         u32 left=walk_budget(pages,block);
         auto entry=[&](u8*item,u32 n,u32 key){
-            const u32 value=table.rule==0x13?(table.words==4?56:0):20;
-            if(key!=4*table.words||n>sizeof(EntryKey)||n!=align(16+key+value,8)||
+            const bool sid=table.rule==0x11,quota=table.rule==0x10&&equal(table.name,"$Q");
+            u32 value=table.rule==0x13?(table.words==4?56:0):20;
+            if(quota)value=r16(item+2);
+            if(sid)value=4;
+            if((!sid&&key!=4*table.words)||n>sizeof(EntryKey)||n!=align(16+key+value,8)||
                r16(item)!=16+key||r16(item+2)!=value)return corrupt;
+            if(sid&&(!key||sid_size(item+16,key)!=key))return corrupt;
+            if(quota&&(value<48||(value>48&&sid_size(item+68,value-48)!=value-48)))return corrupt;
             EntryKey saved{};memcpy(saved.bytes,item,n);
             w16(saved.bytes+8,n);w16(saved.bytes+12,0);
             return table.change(h,saved,false,true);

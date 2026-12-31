@@ -6,8 +6,8 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 |---|---:|---|
 | Native | 21 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 68 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 37 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
-| Open | 6 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Partial | 38 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Open | 5 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 132 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
@@ -192,7 +192,7 @@ The NTFS metadata log, the user-visible change journal and transactional NTFS ar
 | L-12 | Partial | General replay coverage | Nonempty restart tables, arbitrary open-attribute state, allocation bitmap and general index operations, conflicting history and independent dirty flags remain unsupported. | [log_replay.hpp](../src/log_replay.hpp) |
 | L-13 | Open | Full native write-ahead log generation | The offline writer uses staged updates and barriers. It does not emit the native transaction history for arbitrary foreground changes. | [writer.hpp](../src/writer.hpp) |
 | L-14 | Partial | Arbitrary crash recovery | No complete original-OS power-loss corpus for every operation. A rejected log cannot be classified as successful recovery. | [relocation.hpp](../src/relocation.hpp), [replay.hpp](../tests/replay.hpp) |
-| L-15 | Partial | $Extend/$UsnJrnl | Create, query, append V2 records with file USNs, enumerate by cursor, trim sparse pages, resize and delete. Cold tests on 3.0 and 3.1 at both sector sizes. General fragmented journals, V4, all native reason accumulation and crash recovery remain open. | [usn.hpp](../src/usn.hpp), [lifecycle](../tests/usn.hpp), [exchange](../tests/usn-exchange.cpp), [Windows](../tests/windows-vhd.ps1) |
+| L-15 | Partial | $Extend/$UsnJrnl | Create, query, append V2 records with file USNs, enumerate by cursor, trim sparse pages, resize and delete. Cold tests on 3.0 and 3.1 at both sector sizes. Windows read the provider journal, appended native records and passed CHKDSK on both origins. General fragmented journals, V4, all native reason accumulation and crash recovery remain open. | [usn.hpp](../src/usn.hpp), [lifecycle](../tests/usn.hpp), [exchange](../tests/usn-exchange.cpp), [Windows](../tests/windows-vhd.ps1) |
 | L-16 | Open | $TXF_DATA and transaction manager | No general TxF implementation for $RmMetadata, $Tops, $Txf or $TxfLog and no transaction enlistment. | [volume.hpp](../src/volume.hpp) |
 
 ## Administration, space management and repair
@@ -201,8 +201,8 @@ Use the Windows functionality table sections on limits and quotas and [change jo
 
 | ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
 |---|---|---|---|---|
-| Q-01 | Partial | $Extend/$Quota catalogue | The formatter seeds quota metadata and protects its files. This does not account for writes, owner transfer or storage releases. | [format.hpp](../src/format.hpp) |
-| Q-02 | Open | Per-user quotas | No complete owner mapping, usage reconciliation, limits, warning thresholds or enforcement for active quota volumes. | [writer.hpp](../src/writer.hpp) |
+| Q-01 | Partial | $Extend/$Quota catalogue | Read, validate and rebuild the paired $O and $Q version 2 indexes. Test SID allocation and growth into external pages. Mixed legacy records and pending deletion state still require native maintenance. | [quotas.hpp](../src/quotas.hpp), [catalogs.hpp](../src/catalogs.hpp) |
+| Q-02 | Partial | Per-user quotas | Reconcile owner SID, record and stream charges. Track or enforce defaults and per-owner limits. Test thresholds, ACL transfers, named data, links and denial. Live warning delivery, native rebuild states and arbitrary historical conversions remain unqualified. | [tests](../tests/quotas.hpp), [exchange](../tests/quota-exchange.cpp) |
 | Q-03 | Open | $Config, $Delete, $Repair and $Repair.log | No Windows self-healing or repair-queue implementation for these additional reserved names. | [volume.hpp](../src/volume.hpp) |
 | Q-04 | Tested | Allocation enumeration | Report partition-relative used and free ranges and map resident, sparse and remote extents. | [maintenance.hpp](../tests/maintenance.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
 | Q-05 | Tested | Relocation and free-space policy | Exercise contiguous placement and a free growth gap, verify contents before publication and recheck after remount. | [move_extents.hpp](../src/move_extents.hpp), [test_contract.cpp](../tests/test_contract.cpp) |

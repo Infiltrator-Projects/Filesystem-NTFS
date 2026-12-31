@@ -124,6 +124,11 @@
         }
         if(key==UINT32_MAX)return full;
         ++key;next=align(next,16);
+        if(tracking){
+            const u32 offset=r32(value+4);if(!offset||offset>n)return unsupported;
+            const u32 bytes=sid_size(value+offset,n-offset);if(!bytes)return unsupported;
+            t.new_sd=key;memcpy(t.new_owner,value+offset,bytes);
+        }
         if(next%bank+n+20>bank)next=align(next,2*bank);
         if(next&bank)next=align(next,2*bank);
         if(next+bank+n+20>256*MiB)return full;

@@ -3,7 +3,9 @@
 # disk object from each attached image and check the one partition by extent.
 param(
     [switch]$VerifyReturn,
-    [ValidateSet('all','native','provider','earlier','units','units-8192','units-65536','units-131072','units-2097152','journal')][string]$Group = 'all'
+    [string]$Only = '',
+    [string]$PhaseFile = '',
+    [ValidateSet('all','native','provider','earlier','units','units-8192','units-65536','units-131072','units-2097152','journal','quota')][string]$Group = 'all'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -81,15 +83,22 @@ $kinds = @(
     if ($Group -in 'all','provider') { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
     if ($Group -in 'all','earlier') { 'early-30'; 'early-12' }
     if ($Group -in 'all','journal') { 'journal'; 'journal-native' }
+    if ($Group -in 'all','quota') { 'quota'; 'quota-native' }
     foreach ($size in $sizes) {
         if ($Group -in 'all','units',"units-$size") { "reference-$size"; "large-$size" }
     }
     if ($Group -in 'all','native') { 'efs' }
 )
+if ($Only) {
+    if ($Group -notlike 'units-*' -or $Only -notin $kinds -or !$PhaseFile -or $VerifyReturn) {
+        throw 'Invalid isolated allocation-size image'
+    }
+    $kinds = @($Only)
+}
 if (!$kinds.Count) { throw "No test images selected for $Group" }
 if ($VerifyReturn) {
     if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
-    $kinds = @('native','provider','early-30','early-12')
+    $kinds = @('native','provider','early-30','early-12','quota','quota-native')
 }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
@@ -115,7 +124,7 @@ foreach ($kind in $kinds) {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($VerifyReturn -or ($kind -notin 'native','journal-native' -and $kind -notlike 'reference-*')) {
+        if ($VerifyReturn -or ($kind -notin 'native','journal-native','quota-native' -and $kind -notlike 'reference-*')) {
             $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
             if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
@@ -140,9 +149,10 @@ foreach ($kind in $kinds) {
         $part = $part[0]
         if ($kind -like 'reference-*') {
             $allocation = [int]$kind.Substring(10)
+            Write-Output "Formatting $kind at $allocation bytes per cluster"
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize $allocation -NewFileSystemLabel REFERENCE -Force -Confirm:$false | Out-Null
         }
-        if (!$VerifyReturn -and $kind -in 'native','journal-native') {
+        if (!$VerifyReturn -and $kind -in 'native','journal-native','quota-native') {
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
         }
         if (![char]::IsLetter($part.DriveLetter)) {
@@ -152,6 +162,7 @@ foreach ($kind in $kinds) {
         $check = Get-Partition -DriveLetter $letter
         if ($check.DiskNumber -ne $disk[0].Number -or $check.Offset -ne $start) { throw 'Drive mismatch' }
         $drive = "$letter`:"
+        if ($PhaseFile) { [IO.File]::WriteAllText($PhaseFile,'volume verification') }
         $path = "$drive\lab\proof.bin"
         $stream = "$path`:test"
         $packed = "$drive\lab\packed"
@@ -160,7 +171,25 @@ foreach ($kind in $kinds) {
         $source = "$drive\lab\source"
         $aliasPath = "$drive\alias"
         $pattern = 'abcdefgh' * 24576
-        if ($kind -in 'journal','journal-native') {
+        if ($kind -in 'quota','quota-native') {
+            if (!$VerifyReturn) {
+                if ($kind -eq 'quota-native') {
+                    fsutil.exe quota track $drive
+                    if ($LASTEXITCODE -ne 0) { throw 'Could not enable native quota tracking' }
+                } elseif ([IO.File]::ReadAllText("$drive\from-provider.txt") -cne 'quota') {
+                    throw 'Incorrect quota fixture'
+                }
+                $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                fsutil.exe quota modify $drive 5242880 10485760 $account
+                if ($LASTEXITCODE -ne 0) { throw 'Could not set the Windows per-user limit' }
+                [IO.File]::WriteAllText("$drive\from-windows.txt",'native')
+            } elseif ([IO.File]::ReadAllText("$drive\from-linux.txt") -cne 'reopen') {
+                throw 'Incorrect offline edit under quota tracking'
+            }
+            fsutil.exe quota query $drive
+            if ($LASTEXITCODE -ne 0) { throw "Windows rejected $kind quota metadata" }
+            Write-Output "Native quota exchange succeeded on $kind"
+        } elseif ($kind -in 'journal','journal-native') {
             if ($kind -eq 'journal-native') {
                 fsutil.exe usn createjournal m=8388608 a=1048576 $drive
                 if ($LASTEXITCODE -ne 0) { throw 'Windows journal creation failed' }
@@ -572,6 +601,7 @@ foreach ($kind in $kinds) {
         }
         $failed = $true
     } finally {
+        if ($PhaseFile) { [IO.File]::WriteAllText($PhaseFile,'dismount') }
         Dismount-DiskImage -ImagePath $image | Out-Null
         Write-Output ("{0} detached after {1:F1}s" -f $kind,$timer.Elapsed.TotalSeconds)
     }

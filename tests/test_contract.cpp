@@ -15,6 +15,7 @@
 #include "space.hpp"
 #include "shortnames.hpp"
 #include "usn.hpp"
+#include "quotas.hpp"
 #include "objects.hpp"
 #include "handles.hpp"
 static constexpr char file[]="/PROOF.BIN";
@@ -384,6 +385,7 @@ int main(int argc,char**argv){
     nt31_restart(driver);
     for(u32 key:{11u,12u,30u,1u})space_controls(driver,key);
     for(u32 unit:{512u,4096u})for(u32 version:{1u,30u,12u})change_journal(driver,unit,version);
+    for(u32 unit:{512u,4096u})for(u32 version:{1u,30u,12u})owner_quotas(driver,unit,version);
     for(u32 key:{11u,12u,30u,1u}){Disk sample(512,32u<<20);generated_names(driver,sample,key,false);}
     for(u32 s:{512u,4096u}){run(driver,s);historical_read(driver,s);}
     for(u32 s:{512u,1024u,2048u,4096u})historical_read(driver,s,false,true);

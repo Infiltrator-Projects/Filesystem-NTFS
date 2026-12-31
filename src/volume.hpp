@@ -581,6 +581,7 @@ struct Volume : Session {
 #include "streams.hpp"
 #include "expansion.hpp"
 #include "catalogs.hpp"
+#include "quotas.hpp"
 #include "object_id.hpp"
 #include "native_metadata.hpp"
 #include "security.hpp"

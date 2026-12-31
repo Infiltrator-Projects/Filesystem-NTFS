@@ -371,6 +371,8 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,Volume::quota_policy)||equal(key,Volume::quota_rows)||equal(key,Volume::quota_file))
+        return v.quota_query(n,key,out,cap,size);
     if(equal(key,Volume::usn_control)||equal(key,"system.ntfs_usn")||
        (len(key)>=sizeof(Volume::usn_cursor)-1&&same(key,Volume::usn_cursor,sizeof(Volume::usn_cursor)-1)))
         return v.journal_query(n,key,out,cap,size);
@@ -405,6 +407,14 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
     if(!key||(!data&&bytes))return invalid;
+    if(equal(key,Volume::quota_policy)||equal(key,Volume::quota_rows)){
+        if(flags)return unsupported;
+        ACTIVE;
+        if(readonly(v.h))return denied;
+        if(slot->first||v.plan_id||cancelled(v.h))return busy;
+        Node root;TRY(v.find(path,root));
+        return v.configure_quota(root,key,data,bytes);
+    }
     if(equal(key,Volume::usn_control)){
         if(flags)return unsupported;
         ACTIVE;

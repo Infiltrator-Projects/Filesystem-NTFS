@@ -192,10 +192,16 @@
             u16 seq=r16(rec(id)+16);
             build_record(t.record(0),id,seq==65535?1:seq+1,0,0);
             mark(t.mft_bits.p,id,false);
+            const u32 staged=t.n;
             for(u32 k=0;k<count;k++)if(needs_reset(k)){
                 if(cancelled(h))return busy;
-                if(!t.has(k)) {TRY(t.add(*this,k));memcpy(t.record(t.n-1),rec(k),g.R);}
-                for(u32 a=0;a<t.n;a++)if(t.id(a)==k)w64(attr(t.record(a),standard).value()+64,0);
+                u32 pos=0;while(pos<staged&&t.id(pos)!=k)++pos;
+                if(pos==staged){
+                    pos=t.n;TRY(t.add(*this,k));memcpy(t.record(pos),rec(k),g.R);
+                }
+                auto si=attr(t.record(pos),standard);
+                if(!si||si.remote()||si.size()<72)return corrupt;
+                w64(si.value()+64,0);
             }
             TRY(commit(t,false,true));journal_slot=0;return ok;
         }
