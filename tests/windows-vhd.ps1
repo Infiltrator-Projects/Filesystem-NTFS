@@ -416,6 +416,25 @@ foreach ($kind in $kinds) {
                 }
             }
             Write-Output "Windows verified preallocated truncation, zero regrowth and both directory entries on $kind"
+            if ([IO.File]::ReadAllText("$drive\pending\Long Delete Name.txt") -cne 'safe' -or
+                (Test-Path -LiteralPath "$drive\shifted\Long Delete Name.txt") -or
+                (Test-Path -LiteralPath "$drive\shifted\LONGDE~1.TXT") -or
+                (Test-Path -LiteralPath "$drive\retire\copy")) {
+                throw "Windows found an incorrect pending-delete result on $kind"
+            }
+            if ([IO.Directory]::GetFiles("$drive\ceiling").Length -ne 1024 -or
+                (Test-Path -LiteralPath "$drive\ceiling\excess") -or
+                (Test-Path -LiteralPath "$drive\ceiling\n0512") -or
+                [IO.File]::ReadAllText("$drive\ceiling\first") -cne 'alias') {
+                throw "Hard-link count or contents mismatch on $kind"
+            }
+            [IO.File]::WriteAllBytes("$drive\ceiling\last", [Text.Encoding]::ASCII.GetBytes("proof"))
+            foreach ($linkedName in @("first","n0001","n1023")) {
+                if ([IO.File]::ReadAllText("$drive\ceiling\$linkedName") -cne 'proof') {
+                    throw "Hard-link update failed on $kind through $linkedName"
+                }
+            }
+            Write-Output "Windows verified deferred deletion, the replacement and 1024 live links on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"

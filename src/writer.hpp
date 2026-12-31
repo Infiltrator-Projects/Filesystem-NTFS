@@ -394,12 +394,13 @@
     int change_once(const Change&ch,u64 open_ref){
         u32 parent,i;char name[768];
         if(open_ref){
-            if(ch.op!=Edit::write&&ch.op!=Edit::shrink)return invalid;
+            if(ch.op!=Edit::write&&ch.op!=Edit::shrink&&ch.op!=Edit::unlink)return invalid;
             TRY(reference_name(open_ref,parent,name));
         }else TRY(resolve(ch.path,parent,name));
         TRY(editable_name(name));TRY(prepare_writer());
         int status=lookup(parent,name,i);
         if(open_ref&&!status&&reference(rec(i))!=open_ref)return missing;
+        if(!open_ref&&!status&&delete_pending(i))return busy;
         bool inherit_efs=false,inherit_compression=false;
         if(ch.op==Edit::create){
             if(nt4&&ch.to)return unsupported;
@@ -479,6 +480,20 @@
             TRY(alias_partner(i,parent,selected,partner));
         const u32 pair=partner?1:0;
         if(!creating&&directory&&links!=1+pair)return unsupported;
+        if(ch.op==Edit::unlink&&!open_ref&&creation.share_delete&&handles){
+            const auto ref=reference(rec(i));
+            for(auto f=*handles;f;f=f->next)if(f->ref==ref){
+                if(directory||f->directory)return busy;
+                // Removing a different hard link is immediately safe.
+                // A paired DOS alias belongs to the same directory link.
+                if(links==1+pair){
+                    for(auto other=*handles;other;other=other->next)
+                        if(other->ref==ref)other->pending=true;
+                    return ok;
+                }
+                break;
+            }
+        }
         u32 dest_parent=parent;
         if(ch.op==Edit::rename||link){
             TRY(resolve(ch.to,dest_parent,name,directory?i:0));TRY(editable_name(name));

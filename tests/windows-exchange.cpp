@@ -9,6 +9,7 @@
 #include "log-write.hpp"
 #include "log-eof.hpp"
 #include "log-allocation.hpp"
+#include "share-delete.hpp"
 #include "resource-manager.hpp"
 #include "native_metadata.hpp"
 #include "shortnames.hpp"
@@ -466,6 +467,8 @@ int main(int argc,char**argv){
             log_eof(driver,disk);
             log_allocation(driver,disk);
             native_metadata(driver,disk,true,!std::strcmp(argv[5],"reparse-ea"));
+            share_delete(driver,disk);
+            link_ceiling(driver,disk);
             generated_names(driver,disk,1,true);
         }
         saved_manager.match(driver,disk);

@@ -4,8 +4,22 @@
 #include "efs_cipher.hpp"
 #include "efs_legacy.hpp"
 namespace fs {
+struct OpenFile {
+    static void* operator new(size_t,void*storage) noexcept{return storage;}
+    OpenFile*next;uintptr_t token;u64 ref;
+    u32 flags,position;bool directory,pending=false;
+};
 struct Volume : Session {
     using Session::Session;
+    // The mount owns the token chain across MFT growth and resize.
+    // A pending request is volatile. No orphan is written to disk.
+    OpenFile**handles=nullptr;
+    bool delete_pending(u32 id)const{
+        if(!handles||!*handles||!creation.share_delete)return false;
+        const auto ref=reference(rec(id));
+        for(auto f=*handles;f;f=f->next)if(f->ref==ref&&f->pending)return true;
+        return false;
+    }
     static constexpr char id[]="ntfs";
     // The existing format selector 1 remains NTFS 3.1. Explicit
     // historical selectors are provider choices, never disk markers.
@@ -492,6 +506,7 @@ struct Volume : Session {
     int find(const char*path,Node&n)const{
         if(path&&equal(path,"/"))return node(5,"/",n);
         char name[768];u32 parent,i;TRY(resolve(path,parent,name));TRY(lookup(parent,name,i));
+        if(delete_pending(i))return busy;
         return node(i,name,n);
     }
     // Return the native substitute name. Preserve NT prefixes, separators

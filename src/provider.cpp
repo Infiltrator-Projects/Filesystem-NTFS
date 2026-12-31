@@ -9,11 +9,6 @@ struct Gate {
     bool entered=!__atomic_test_and_set(&held,__ATOMIC_ACQUIRE);
     ~Gate(){if(entered)__atomic_clear(&held,__ATOMIC_RELEASE);}
 };
-struct OpenFile {
-    static void* operator new(size_t,void*storage) noexcept{return storage;}
-    OpenFile*next;uintptr_t token;u64 ref;
-    u32 flags,position;bool directory;
-};
 struct Slot {uintptr_t id;Volume*v;OpenFile*first;u8*options;};
 static constinit Slot slots[32]{};
 static uintptr_t next_id;
@@ -70,7 +65,8 @@ static int mount(const Host*h,void**out,Info*info){
         v->~Volume();if(options)h->release(h->context,options);
         h->release(h->context,p);return rc;
     }
-    *empty={++next_id,v,nullptr,options};*out=(void*)next_id;*info=v->info;
+    *empty={++next_id,v,nullptr,options};v->handles=&empty->first;
+    *out=(void*)next_id;*info=v->info;
     return ok;
 }
 static int unmount(void*handle){
@@ -110,9 +106,8 @@ static int edit(void*handle,const Change&ch){
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!ch.path||!ch.path[0]||(ch.op==Edit::write&&((!ch.data&&ch.count)||ch.offset>UINT64_MAX-ch.count)))return invalid;
-    // The portable flags have no share-delete request. Retain the
-    // referenced object until every local handle has closed.
-    if(ch.op==Edit::unlink&&slot->first){
+    // Ordinary mounts retain the existing deny-delete policy.
+    if(ch.op==Edit::unlink&&slot->first&&!v.creation.share_delete){
         Node n;TRY(v.find(ch.path,n));
         for(auto f=slot->first;f;f=f->next)if(f->ref==reference(v.rec(n.id)))return busy;
     }
@@ -151,7 +146,7 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     TRY(edit.resize_volume(v,bytes));
     if(!v.failed)return ok;
     const Host host=v.h;const auto creation=v.creation;
-    v.~Volume();auto*next=new(&v)Volume(host);next->creation=creation;
+    v.~Volume();auto*next=new(&v)Volume(host);next->creation=creation;next->handles=&slot->first;
     int rc=next->open();
     if(!rc)rc=next->available();
     if(rc)next->failed=true;

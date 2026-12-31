@@ -320,7 +320,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Journal size-only changes within a dense nonresident allocation with logresident. Preserve hard links, named streams and valid data length. Test every write and flush interruption and verify zero-filled regrowth in Windows."
+              --notes "Freestanding Common V2 driver and offline installer. Enable sharedelete for mount-wide deletion of open files. Preserve active handles until last close, resolve moved parents by FILE reference and handle paired DOS aliases. Check the 1024-name link limit, reuse and Windows kernel updates through distant names."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

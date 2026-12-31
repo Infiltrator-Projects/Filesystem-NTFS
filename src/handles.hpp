@@ -10,8 +10,24 @@ static int close_token(void*handle,void*token,bool directory){
     LEASE;
     auto p=open_slot(*slot,token);
     if(!*p||(*p)->directory!=directory)return invalid;
-    auto old=*p;*p=old->next;old->~OpenFile();v.h.release(v.h.context,old);
-    return ok;
+    auto old=*p;int rc=ok;
+    if(old->pending){
+        bool last=true;
+        for(auto f=slot->first;f;f=f->next)
+            if(f!=old&&f->ref==old->ref){last=false;break;}
+        if(last){
+            rc=v.available();
+            if(!rc){
+                if(v.plan_id||cancelled(v.h))return busy;
+                // Resolve the remaining name by sequence-qualified FILE
+                // reference, including after a parent directory move.
+                rc=v.change({Edit::unlink,nullptr},old->ref);
+                if(rc==busy&&!v.failed)return busy;
+            }
+        }
+    }
+    *p=old->next;old->~OpenFile();v.h.release(v.h.context,old);
+    return rc;
 }
 static int open_token(void*handle,const char*path,u32 flags,void**out,bool directory){
     if(!out)return invalid;
@@ -28,6 +44,7 @@ static int open_token(void*handle,const char*path,u32 flags,void**out,bool direc
     int state=native?v.by_id(path,n):v.find(path,n);
     if(state&&!(state==missing&&(flags&IFS_FS_OPEN_CREATE)))return state;
     if(!state){
+        if(v.delete_pending(n.id))return busy;
         if((flags&IFS_FS_OPEN_EXCLUSIVE)&&(flags&IFS_FS_OPEN_CREATE))return exists;
         if(n.type==IFS_FS_ENTRY_LINK)return unsupported;
         if(n.type!=(directory?dir:file))return invalid;

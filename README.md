@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.92
+## C++20 Common V2 provider 1.0.93
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -42,7 +42,11 @@ The registry issues opaque session and plan tokens. A non-blocking gate prevents
 
 The HANDLES group supports absolute paths, directory iteration and two NTFS-specific input forms. Read `system.ntfs_file_reference` on a user file or directory to get its eight little-endian reference bytes. The low 48 bits identify the FILE slot and the high 16 bits hold its sequence. Format that unsigned number as 16 hexadecimal digits after `fileid:`. For a 3.x object ID, append 32 hexadecimal digits to `objectid:` using the first 16 bytes of `system.ntfs_object_id` in stored byte order. These two strings encode the identifier choices in [FILE_ID_DESCRIPTOR](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_descriptor) at the provider boundary. They never create files or introduce names on the volume.
 
-Each file token retains the reference across path and record moves. The driver validates the current link and parent reference on each positioned write or resize. A stale sequence, a foreign mount token or a closed handle fails. A read at or past EOF succeeds with zero bytes. A short directory name buffer does not advance the cursor. Links and reparse stubs are never followed. Close all handles before unmount. While an object is open the offline writer returns busy on unlink, including through another name. The interface does not carry Windows share-delete, delete-pending, oplock or mapping requests.
+Each file token retains the reference across path and record moves. The driver validates the current link and parent reference on each positioned write or resize. A stale sequence, a foreign mount token or a closed handle fails. A read at or past EOF succeeds with zero bytes. A short directory name buffer does not advance the cursor. Links and reparse stubs are never followed. Close all handles before unmount. By default the offline writer returns busy on unlink while an object is open, including through another name.
+
+To allow deletion of open files for one mount, supply the ASCII option `sharedelete` with `options_format_id` set to `ntfs`. Put it after an optional `logresident` and before any `shortnames` or `creator=` field, separating fields with commas. It applies to all file handles on this mount. Open directories keep the default rule.
+
+With `sharedelete`, removing one of several hard links is immediate. For the last link, a paired DOS alias and Win32 name count as one. The name remains in the directory while new opens by path or identifier and pathname edits return busy. Existing handles can read, write and resize. The final close resolves the current name from the original FILE reference and removes it, even when its parent has moved. A cancelled close can be retried. Check the close result for errors. The pending request lives in memory and an interruption before final close leaves the link on disk. The Common interface has no per-handle Windows sharing flags, oplocks or mapped-section lifecycle.
 
 ### Earlier NTFS layouts
 
@@ -264,7 +268,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.92-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.93-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
