@@ -41,6 +41,8 @@ public static class NativeLongPath {
             if (reader.ReadToEnd()!=value) throw new IOException("Wrong long-path content");
         }
     }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern bool MoveFileW(string oldName,string newName);
     public static void Check(string drive) {
         string parent = @"\\?\" + drive;
         string part = @"\" + new string('p',255);
@@ -62,6 +64,23 @@ public static class NativeLongPath {
             else if (error!=123 && error!=206) throw new IOException("32766-unit open failed " + error);
             Console.WriteLine("32766-unit absolute open result " + (direct.IsInvalid ? error : 0));
         }
+        CheckRelative(parent,leaf,true);
+        // The kernel can also account for the full path on a relative
+        // open. Rename just one ancestor on this disposable test image.
+        // Do not replace, copy or truncate the original file.
+        string root=@"\\?\" + drive;
+        if (!MoveFileW(root+part,root+@"\p"))
+            throw new IOException("Ancestor rename failed " + Marshal.GetLastWin32Error());
+        parent=root+@"\p"+parent.Substring(root.Length+part.Length);
+        string moved=parent+@"\"+leaf;
+        if (moved.Length!=32512) throw new IOException("Unexpected renamed path length");
+        using (var opened=CreateFileW(moved,0x80000000,7,IntPtr.Zero,3,0,IntPtr.Zero)) {
+            if (opened.IsInvalid) throw new IOException("Read after rename failed " + Marshal.GetLastWin32Error());
+            Expect(opened,"limit");
+        }
+        CheckRelative(parent,leaf,false);
+    }
+    private static void CheckRelative(string parent,string leaf,bool atLimit) {
         using (var dir=CreateFileW(parent,0x80000000,7,IntPtr.Zero,3,0x02000000,IntPtr.Zero)) {
             if (dir.IsInvalid) throw new IOException("Directory open failed " + Marshal.GetLastWin32Error());
             var name=new Name();
@@ -78,6 +97,10 @@ public static class NativeLongPath {
                 IntPtr raw;
                 StatusBlock status;
                 int result=NtOpenFile(out raw,0x120089,ref attr,out status,7,0x60);
+                if (atLimit) {
+                    Console.WriteLine("32766-unit parent-relative result " + result.ToString("X8"));
+                    if (unchecked((uint)result)==0xc0000033u) return; // STATUS_OBJECT_NAME_INVALID
+                }
                 if (result!=0) throw new IOException("Relative open failed " + result.ToString("X8"));
                 using (var handle=new SafeFileHandle(raw,true)) Expect(handle,"limit");
             } finally {
@@ -513,7 +536,7 @@ foreach ($kind in $kinds) {
             [IO.File]::WriteAllText($restoredName, 'reopened')
             if ([IO.File]::ReadAllText($restoredName) -cne 'reopened') { throw 'Recovered file write failed' }
             [NativeLongPath]::Check($drive)
-            Write-Output "Windows verified 32704 absolute units and the 32766-unit file through its parent on $kind"
+            Write-Output "Windows verified 32704 absolute units and read the same 32766-unit file at 32512 after ancestor rename on $kind"
             $boundaryName = ([string][char]0x6587 * 253) + [char]::ConvertFromUtf32(0x1f30f)
             if ($boundaryName.Length -ne 255 -or [IO.File]::ReadAllText("\\?\$drive\names\$boundaryName") -cne 'edge') {
                 throw "Wrong 255-unit component on $kind"
