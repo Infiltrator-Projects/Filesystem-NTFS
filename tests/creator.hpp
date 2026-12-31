@@ -21,7 +21,8 @@ static void creator_security(Driver&d,u32 sector,u32 version){
     };
     const auto header=sector==512?"shortnames=850,creator=":"creator=";
     const u32 prefix=std::strlen(header);
-    std::vector<u8> opt(header,header+prefix);opt.insert(opt.end(),token,token+sizeof token);
+    std::vector<u8> opt(prefix+sizeof token);
+    std::memcpy(opt.data(),header,prefix);std::memcpy(opt.data()+prefix,token,sizeof token);
     h.options_format_id="ntfs";h.options_bytes=opt.size();h.options_data=opt.data();
     Info info{sizeof(Info)};void*v=nullptr;
     auto before=disk.io.writes;
