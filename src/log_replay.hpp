@@ -343,7 +343,7 @@
             u32 redo=r16(op+4),newlen=r16(op+6),back=r16(op+8),oldlen=r16(op+10);
             const u32 operation=r16(op);
             if(staged||activating){
-                const bool change=operation==5||operation==6||operation==7||operation==19;
+                const bool change=operation==5||operation==6||operation==7||operation==11||operation==19;
                 if(transaction!=24||(lsn==current?operation!=27:completed==client?operation!=28:!change))
                     return unsupported;
             }
@@ -414,7 +414,9 @@
         if(completed!=current)return corrupt;
         if(!n||((staged||activating)&&((n>2&&!directory_update)||used_slots!=1||!slots[0].forgotten)))
             return unsupported;
-        // A resident EOF change is a closed, single-transaction set.
+        if((staged||activating)&&!directory_update)
+            for(u32 j=0;j<n;j++)if(changes[j].kind==11)return unsupported;
+        // A logged EOF change is a closed, single-transaction set.
         // All link names and index offsets must be proven from the live
         // MFT. Only the two times and two sizes may change in each copy.
         // No directory address or namespace bytes are supplied by redo.
@@ -423,12 +425,25 @@
                journal_slot||short_files||mixed_files||n<3||n>20)return unsupported;
             const auto&write=changes[0];const u32 id=write.id;
             auto r=rec(id);auto data=attr(r,stream),si=attr(r,standard);
-            if(write.kind!=7||!data||data.remote()||r16(data.p+12)||listed(id)||r64(r+32)||
+            if(!data||r16(data.p+12)||listed(id)||r64(r+32)||
                !si||si.remote()||si.size()<36||r32(si.value()+32)&0xa01||
-               write.offset!=u32(data.p-r)||write.within<r16(data.p+20)||
-               write.newlen==write.oldlen)return unsupported;
-            const u32 length=write.within-r16(data.p+20)+write.newlen;
-            if(length>g.R)return corrupt;
+               write.offset!=u32(data.p-r))return unsupported;
+            u64 length,allocation;
+            if(data.remote()){
+                if(write.kind!=11||data.p[9]||r64(data.p+16))return unsupported;
+                const auto before=write.before,after=write.after;
+                length=r64(after+16);allocation=r64(data.p+40);
+                if(!allocation||allocation!=r64(before)||allocation!=r64(after)||
+                   length==r64(before+16)||length>allocation||
+                   r64(before+8)>r64(before+16)||r64(before+16)>allocation||
+                   r64(after+8)!=min(length,r64(before+8)))return corrupt;
+            }else{
+                if(write.kind!=7||write.within<r16(data.p+20)||write.newlen==write.oldlen)
+                    return unsupported;
+                length=write.within-r16(data.p+20)+write.newlen;
+                if(length>g.R)return corrupt;
+                allocation=align(length,8);
+            }
             u32 step=1;const u8*times=nullptr;
             if(changes[step].id==id&&changes[step].offset==u32(si.p-r)){
                 const auto&edit=changes[step++];
@@ -448,7 +463,7 @@
                        edit.within!=within||edit.newlen!=56||edit.oldlen!=56)return corrupt;
                     const auto old=edit.before,after=edit.after;
                     if(!same(after,old,8)||!same(after+24,old+24,8)||!same(after+48,old+48,8)||
-                       !same(after+8,times?times:old+8,16)||r64(after+32)!=align(length,8)||
+                       !same(after+8,times?times:old+8,16)||r64(after+32)!=allocation||
                        r64(after+40)!=length)return corrupt;
                     return ok;
                 };

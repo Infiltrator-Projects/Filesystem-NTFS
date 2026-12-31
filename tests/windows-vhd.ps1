@@ -400,6 +400,22 @@ foreach ($kind in $kinds) {
                 }
             }
             Write-Output "Windows verified logged growth, truncation, both directory indexes and named data on $kind"
+            foreach ($reservedPath in @("$drive\storage\bulk", "$drive\aliases\second")) {
+                $reservedBytes = [IO.File]::ReadAllBytes($reservedPath)
+                $reservedParent = Split-Path -Parent $reservedPath
+                $reservedRows = @(Get-ChildItem -LiteralPath $reservedParent | Where-Object { $_.FullName -ieq $reservedPath })
+                if ($reservedRows.Count -ne 1 -or $reservedRows[0].Length -ne 29001 -or
+                    $reservedBytes.Length -ne 29001 -or [IO.File]::ReadAllText("${reservedPath}:check") -cne 'side') {
+                    throw "Nonresident length or stream mismatch on $kind at $reservedPath"
+                }
+                for ($pos = 0; $pos -lt $reservedBytes.Length; $pos++) {
+                    $expectedByte = if ($pos -lt 4097) { 0x51 } else { 0 }
+                    if ($reservedBytes[$pos] -ne $expectedByte) {
+                        throw "Incorrect nonresident data on $kind at $reservedPath offset $pos"
+                    }
+                }
+            }
+            Write-Output "Windows verified preallocated truncation, zero regrowth and both directory entries on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"

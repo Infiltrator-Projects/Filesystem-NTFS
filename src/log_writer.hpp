@@ -61,20 +61,24 @@
     // Append to the page immediately following a closed LFS checkpoint.
     // Keep that checkpoint and its restart client intact until the redo
     // and undo images are durable. Nothing is stored outside $LogFile.
-    int log_resident(u32 id,Attr a,u64 offset,const void*data,u32 bytes,
+    int log_stream_change(u32 id,Attr a,u64 offset,const void*data,u32 bytes,
                      const StreamKey*key=nullptr,bool remove=false,bool resize=false){
         if(id<27||!user_record(id)||r16(rec(id)+22)!=1||nt4||
            g.R>g.C||g.C>4096||journal_slot||dirty||log_active)return unsupported;
-        if(a&&(a.remote()||a.type()!=stream||r16(a.p+12)))return unsupported;
+        if(a&&(a.type()!=stream||r16(a.p+12)))return unsupported;
         if(!key&&(!a||remove))return unsupported;
+        const bool external=a&&a.remote();
+        if(external){
+            if(!resize||key||bytes||remove||a.p[9]||r64(a.p+16)||offset>r64(a.p+40))
+                return unsupported;
+        }else if(offset>g.R||bytes>g.R-offset)return unsupported;
         if(a&&!remove&&!resize&&!bytes)return ok;
-        if(offset>g.R||bytes>g.R-offset)return unsupported;
         if(resize&&offset==a.size())return ok;
         const bool eof=!key&&(resize||offset+bytes>a.size());
         TRY(load_through(count));
         auto si=attr(rec(id),standard);
         if(!si||si.remote()||si.size()<36||r32(si.value()+32)&0x4401)return unsupported;
-        LogChange change{};Buffer payload;
+        LogChange change{};Buffer payload;u8 sizes[48]{};
         if(!a||remove||eof||offset+bytes>a.size()){
             // Size changes must fit the base record and must not bypass
             // a list, active quota tracking or compression policy.
@@ -82,7 +86,17 @@
                 return unsupported;
             auto file=rec(id);
             const u32 slack=g.R-r32(file+24);
-            if(remove){
+            if(external){
+                // SetNewAttributeSizes changes neither the run list nor
+                // the bitmap. A longer EOF exposes zeros until a data
+                // writer explicitly extends the valid byte range.
+                const u64 allocation=r64(a.p+40);
+                if(!allocation||allocation%g.C||r64(a.p+24)+1!=allocation/g.C||
+                   a.initial()>a.size()||a.size()>allocation)return corrupt;
+                w64(sizes,allocation);w64(sizes+8,min(offset,a.initial()));w64(sizes+16,offset);
+                w64(sizes+24,allocation);w64(sizes+32,a.initial());w64(sizes+40,a.size());
+                change={11,id,u32(a.p-file),0,sizes,24,sizes+24,24};
+            }else if(remove){
                 if(!a||!a.p[9])return missing;
                 change={6,id,u32(a.p-file),0,nullptr,0,a.p,r32(a.p+4)};
             }else if(!a){
@@ -182,7 +196,7 @@
             TRY(update(stamp_edit));
         }
         if(eof){
-            const u64 length=offset+bytes;
+            const u64 length=offset+bytes,allocated_size=external?r64(a.p+40):align(length,8);
             u32 links=0;
             TRY(visit(rec(id),g.R,[&](Attr fn){
                 if(fn.type()!=filename)return ok;
@@ -191,7 +205,7 @@
                 auto duplicate=[&](u32 op,u32 slot,Attr a,u32 within,const u8*old){
                     u8 fresh[56];memcpy(fresh,old,56);
                     if(h.realtime_ns)memcpy(fresh+8,times,sizeof times);
-                    w64(fresh+32,align(length,8));w64(fresh+40,length);
+                    w64(fresh+32,allocated_size);w64(fresh+40,length);
                     return update({op,slot,u32(a.p-rec(slot)),within,fresh,56,old,56});
                 };
                 TRY(duplicate(7,id,fn,r16(fn.p+20)+8,fn.value()+8));

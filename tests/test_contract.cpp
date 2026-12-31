@@ -13,6 +13,7 @@
 #include "checkpoint.hpp"
 #include "log-write.hpp"
 #include "log-eof.hpp"
+#include "log-allocation.hpp"
 #include "log_v10.hpp"
 #include "space.hpp"
 #include "shortnames.hpp"
@@ -401,6 +402,7 @@ int main(int argc,char**argv){
         OK(driver.v->format(&h,1,"LOGGED",0));
         log_write(driver,disk);
         log_eof(driver,disk);
+        log_allocation(driver,disk);
     }
     for(u32 s:{512u,4096u})for(u32 v:{1u,30u,12u})handle_exchange(driver,s,v);
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_SNAPSHOTS,2,2));

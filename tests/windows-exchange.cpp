@@ -8,6 +8,7 @@
 #include "replay.hpp"
 #include "log-write.hpp"
 #include "log-eof.hpp"
+#include "log-allocation.hpp"
 #include "resource-manager.hpp"
 #include "native_metadata.hpp"
 #include "shortnames.hpp"
@@ -463,6 +464,7 @@ int main(int argc,char**argv){
             active_log(driver,disk);
             log_write(driver,disk);
             log_eof(driver,disk);
+            log_allocation(driver,disk);
             native_metadata(driver,disk,true,!std::strcmp(argv[5],"reparse-ea"));
             generated_names(driver,disk,1,true);
         }
