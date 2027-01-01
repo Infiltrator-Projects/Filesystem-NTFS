@@ -26,8 +26,8 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 root=$work/root
 mkdir -p "$root/DEBIAN" dist
-install -Dm755 "$so" "$root/System/Filesystems/$name.so"
-install -Dm644 "$pdf" "$root/System/Resources/Documentation/Filesystem-$name.pdf"
+install -Dm755 "$so" "$root/System/Libraries/Filesystems/NTFS.so"
+install -Dm644 "$pdf" "$root/System/Resources/Manuals/Filesystems/NTFS.pdf"
 digest(){ sha256sum "$1" |cut -d' ' -f1; }
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: $pkg
@@ -52,6 +52,6 @@ find "$root" -exec touch --date="@$SOURCE_DATE_EPOCH" '{}' +
 out="dist/${pkg}_${version}_amd64.deb"
 dpkg-deb --root-owner-group -Zxz -z9 --build "$root" "$out"
 dpkg-deb -x "$out" "$work/out"
-cmp "$so" "$work/out/System/Filesystems/$name.so"
-cmp "$pdf" "$work/out/System/Resources/Documentation/Filesystem-$name.pdf"
+cmp "$so" "$work/out/System/Libraries/Filesystems/NTFS.so"
+cmp "$pdf" "$work/out/System/Resources/Manuals/Filesystems/NTFS.pdf"
 [[ $(find "$work/out" -type f |wc -l) == 2 ]]

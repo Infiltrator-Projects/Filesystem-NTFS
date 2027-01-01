@@ -44,7 +44,7 @@ jobs:
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/portable"
           dpkg-deb -x "$RUNNER_TEMP/native/"*.deb "$RUNNER_TEMP/aggressive"
           for profile in portable aggressive; do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
             for test in pending-group log-wrap mft-capacity windowed usn-v4 usn-fragments leaf-repair quota-deletes directory-case reparse-repair inheritance shrink-index replace share-modes log-basic relocation-faults; do
@@ -94,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           for profile in portable aggressive;do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/NTFS.so"
             if grep -qw aes /proc/cpuinfo; then
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/efs.cpp -ldl -lcrypto -o build/efs
               build/efs "$so"

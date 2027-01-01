@@ -48,8 +48,8 @@ if (( build_only )); then
     exit 0
 fi
 if (( EUID == 0 ));then dpkg --install "$deb";else sudo dpkg --install "$deb";fi
-so=/System/Filesystems/$name.so
-pdf=/System/Resources/Documentation/Filesystem-$name.pdf
+so=/System/Libraries/Filesystems/NTFS.so
+pdf=/System/Resources/Manuals/Filesystems/NTFS.pdf
 [[ $(dpkg-query -W -f='${Status}' "$package") == 'install ok installed' ]]
 [[ $(dpkg-query -W -f='${Version}' "$package") == "$version" ]]
 [[ $(dpkg-query -W -f='${X-Infiltrator-Native-Profile}' "$package") == "$profile" ]]

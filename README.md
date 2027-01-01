@@ -326,7 +326,7 @@ make -s exchange BASELINE=/absolute/path/to/released/NTFS.so
 
 Tests use disposable images. Each driver edits the other version's image during the exchange test. The benchmark alternates execution order and checks bytes after a fresh mount. Its memory host counts barriers and excludes physical storage latency. The combined rows include mount plus first create, read-only mount plus the first 64 KiB read, and a defrag session from mount through the initial map, relocation and unmount. As an optional fourth argument after the two module paths and format ID, the benchmark executable accepts an earlier build path to run all six orderings of three drivers.
 
-The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resources/Documentation/Filesystem-NTFS.pdf`. The offline RUN from make run produces a CPU-native DEB offline with native tuning and link-time optimisation. It uses a writable /Temporary when available and otherwise a disposable temporary directory. It performs no installation, profiling, functional tests or media creation. The package tests run separately under an isolated dpkg root.
+The portable DEB installs only `/System/Libraries/Filesystems/NTFS.so` and `/System/Resources/Manuals/Filesystems/NTFS.pdf`. The offline RUN from make run produces a CPU-native DEB offline with native tuning and link-time optimisation. It uses a writable /Temporary when available and otherwise a disposable temporary directory. It performs no installation, profiling, functional tests or media creation. The package tests run separately under an isolated dpkg root.
 
 ### GitHub releases
 

@@ -22,9 +22,9 @@ test -f "$deb"
 test "$(dpkg-deb -f "$deb" Package)" = "$pkg"
 sha256sum "$deb"
 dpkg-deb -x "$deb" "$work/tree"
-mapfile -t modules < <(find "$work/tree/System/Filesystems" -maxdepth 1 -name '*.so')
+mapfile -t modules < <(find "$work/tree/System/Libraries/Filesystems" -maxdepth 1 -name '*.so')
 test "${#modules[@]}" -eq 1
-test "${modules[0]}" = "$work/tree/System/Filesystems/$name.so"
+test "${modules[0]}" = "$work/tree/System/Libraries/Filesystems/NTFS.so"
 driver="$out/$id/$name.so"
 test ! -L "${modules[0]}"
 cp "${modules[0]}" "$driver"
