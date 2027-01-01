@@ -10,7 +10,10 @@ static void generated_names(Driver&d,Disk&disk,u32 variant,bool exchange){
         h.options_format_id="ntfs";h.options_data=value;h.options_bytes=std::strlen(value);
     };
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
-    mount("shortnames=000");REQUIRE(c->mount(&h,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
+    for(auto bad:{"shortnames=000","shortnames=0437","shortnames=125","shortnames=12520",
+                  "shortnames=1259","shortnames=1125x","shortnames=1252,"}){
+        mount(bad);REQUIRE(c->mount(&h,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
+    }
     mount("shortnames");OK(c->mount(&h,&v,&info));
     const auto key="system.ntfs_dos_name";
     auto expect=[&](const char*path,const char*want){
@@ -83,6 +86,19 @@ static void generated_names(Driver&d,Disk&disk,u32 variant,bool exchange){
     // Check fixed OEM byte pairs through both the directory and EA paths.
     struct Example {const char*option,*alias,*upper;u8 lower_byte,upper_byte;};
     const Example samples[]={
+        {"shortnames=720","بx.txt","بX.TXT",0xa0,0xa0},
+        {"shortnames=864","ﺑx.txt","ﺑX.TXT",0xc8,0xc8},
+        {"shortnames=874","กx.txt","กX.TXT",0xa1,0xa1},
+        {"shortnames=1125","їx.txt","ЇX.TXT",0xf9,0xf8},
+        {"shortnames=1250","čx.txt","ČX.TXT",0xe8,0xc8},
+        {"shortnames=1251","жx.txt","ЖX.TXT",0xe6,0xc6},
+        {"shortnames=1252","éx.txt","ÉX.TXT",0xe9,0xc9},
+        {"shortnames=1253","αx.txt","ΑX.TXT",0xe1,0xc1},
+        {"shortnames=1254","şx.txt","ŞX.TXT",0xfe,0xde},
+        {"shortnames=1255","אx.txt","אX.TXT",0xe0,0xe0},
+        {"shortnames=1256","بx.txt","بX.TXT",0xc8,0xc8},
+        {"shortnames=1257","āx.txt","ĀX.TXT",0xe2,0xc2},
+        {"shortnames=1258","đx.txt","ĐX.TXT",0xf0,0xd0},
         {"shortnames=737","αx.txt","ΑX.TXT",0x98,0x80},
         {"shortnames=775","äx.txt","ÄX.TXT",0x84,0x8e},
         {"shortnames=852","čx.txt","ČX.TXT",0x9f,0xac},
@@ -106,6 +122,12 @@ static void generated_names(Driver&d,Disk&disk,u32 variant,bool exchange){
         OK(m->set_xattr(v,doc,"system.ntfs_ea_update",ea,sizeof ea,0));
         OK(m->get_xattr(v,doc,"system.ntfs_ea",buf,sizeof buf,&used));
         REQUIRE(used==12&&buf[8]==x.upper_byte&&buf[10]==7);
+        if(!std::strcmp(x.option,"shortnames=864")){
+            auto writes=disk.io.writes;
+            REQUIRE(m->set_xattr(v,doc,key,"%a",2,0)==IFS_FS_INVALID&&disk.io.writes==writes);
+            OK(m->set_xattr(v,doc,key,"٪a",3,0));expect(doc,"٪A");
+            OK(m->set_xattr(v,doc,key,x.alias,std::strlen(x.alias),0));
+        }
         if(!std::strcmp(x.option,"shortnames=857")){
             ea[8]=0xd5;auto writes=disk.io.writes;
             REQUIRE(m->set_xattr(v,doc,"system.ntfs_ea_update",ea,sizeof ea,0)==IFS_FS_INVALID);

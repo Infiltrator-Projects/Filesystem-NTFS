@@ -70,11 +70,78 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
     REQUIRE(entry==insert+bytes&&bool(slot)==bool(key));
     fix(r,true);return key;
 }
+// Relocate both system values above a new end, split the case table
+// across FILEs and retain only the original list keys. A shrink must
+// preserve the entire definition and case tables, including late pages.
+static void system_tail(Driver&d,u32 sector,u32 version){
+    constexpr u64 unit=4096,smaller=12u<<20;
+    const u32 rs=sector==512?1024:4096;
+    Disk disk(sector,16u<<20);auto h=disk.host(),ro=disk.host(true);
+    auto c=d.c;
+    OK(d.v->format(&h,version,"SYSTEM",0));
+    auto mft=disk.image.data()+4*unit;
+    auto data=[](u8*r){
+        auto a=r+get(r+20,2);
+        while(get(a,4)!=128||a[9]){
+            REQUIRE(get(a,4)!=UINT32_MAX&&get(a+4,4)>=24);
+            a+=get(a+4,4);
+        }
+        return a;
+    };
+    auto bitmap=mft+6*rs;fix(bitmap,false);
+    auto b=data(bitmap);REQUIRE(b[64]==0x11);auto map=disk.image.data()+unit*b[66];
+    u64 sizes[2]{};
+    for(u32 id:{4u,10u}){
+        auto r=mft+rs*id;fix(r,false);
+        auto a=data(r);sizes[id==10]=get(a+48);const auto target=id==4?3584:3648;
+        REQUIRE((a[64]&15)==1&&a[65]&&a[65]<=32);
+        const auto start=get(a+66,a[64]>>4);
+        for(u32 k=0;k<a[65];k++){
+            const u32 was=start+k,to=target+k;
+            REQUIRE((map[was/8]&(1u<<(was%8)))&&!(map[to/8]&(1u<<(to%8))));
+            map[was/8]&=~(1u<<(was%8));map[to/8]|=1u<<(to%8);
+            std::memcpy(disk.image.data()+unit*to,disk.image.data()+unit*was,unit);
+            std::memset(disk.image.data()+unit*was,0,unit);
+        }
+        a[64]=0x21;put(a+66,target,2);a[68]=0;
+        fix(r,true);
+    }
+    fix(bitmap,true);
+    list(disk,rs,4,0);list(disk,rs,10,29);
+    void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+    OK(c->mount(&h,&v,&info));
+    OK(c->create(v,"/\xef\xbd\x81",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/\xef\xbd\x81",0,"case",4));
+    OK(c->unmount(v));const auto backup=disk.image;
+    auto check=[&](u64 bytes){
+        ro.volume_bytes=bytes;OK(c->mount(&ro,&v,&info));
+        char value[4];OK(c->read(v,"/\xef\xbc\xa1",0,value,4));REQUIRE(!std::memcmp(value,"case",4));
+        for(auto path:{"/$AttrDef","/$UpCase"}){
+            const bool up=path[2]=='U';
+            std::vector<u8> content(sizes[up]);
+            OK(c->read(v,path,0,content.data(),content.size()));
+            REQUIRE(!std::memcmp(content.data(),backup.data()+(up?3648:3584)*unit,content.size()));
+        }
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    };
+    OK(c->mount(&h,&v,&info));disk.io={};OK(d.v->resize(v,smaller,0));
+    auto io=disk.io;OK(c->unmount(v));check(smaller);
+    for(bool write:{false,true})for(u64 j=1;j<=(write?io.writes:io.flushes);++j){
+        disk.image=backup;OK(c->mount(&h,&v,&info));disk.io={};
+        (write?disk.fail_write:disk.fail_flush)=j;
+        REQUIRE(d.v->resize(v,smaller,0)==IFS_FS_IO_ERROR);
+        disk.fail_write=disk.fail_flush=0;OK(c->unmount(v));check(h.volume_bytes);
+    }
+    std::printf("NTFS variant %u sector %u listed system shrink and %llu interruptions PASS\n",
+                version,sector,(unsigned long long)(io.writes+io.flushes));
+}
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);
     Driver d(argv[1],"ntfs");auto c=d.c;
     for(u32 sector:{512u,4096u})for(u32 version:{1u,30u}){
         const u32 rs=sector==512?1024:4096;
+        system_tail(d,sector,version);
         Disk disk(sector,160ull<<20);
         auto h=disk.host(),ro=disk.host(true);
         OK(d.v->format(&h,version,"SYSTEM",0));

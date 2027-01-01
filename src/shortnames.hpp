@@ -62,14 +62,14 @@
         if(!policy.posix_names&&n-pos>=10&&same(p+pos,"shortnames",10)){
             pos+=10;policy.page=1;
             if(n>pos&&p[pos]=='='){
-                if(n-pos<4)return false;
+                const auto begin=++pos;
+                if(pos==n||p[pos]=='0')return false;
                 policy.page=0;
-                const u32 stop=pos+4;
-                for(++pos;pos<stop;pos++){
-                    if(p[pos]<'0'||p[pos]>'9')return false;
-                    policy.page=policy.page*10+p[pos]-'0';
+                while(pos<n&&p[pos]>='0'&&p[pos]<='9'){
+                    if(pos-begin==4)return false;
+                    policy.page=policy.page*10+p[pos++]-'0';
                 }
-                if(!oem_table(policy.page))return false;
+                if(pos-begin<3||!oem_table(policy.page))return false;
             }
             if(pos==n)return true;
             if(p[pos++]!=',')return false;
@@ -102,7 +102,11 @@
         return (equal(stem,"COM")||equal(stem,"LPT"))&&
                ((c>='1'&&c<='9')||c==0xb9||c==0xb2||c==0xb3);
     }
-    static u8 oem_byte(const u16*table,u16 c){
+    u8 oem_byte(const u16*table,u16 c)const{
+        if(creation.page==864){
+            if(c==0x066a)return 0x25;
+            if(c==0x25)return 0;
+        }
         if(c<128)return c;
         if(table)for(u32 j=0;j<128;j++)if(table[j]==c)return 128+j;
         return 0;

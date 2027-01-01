@@ -225,15 +225,20 @@
                                            u8*remaining,u8*next,Reserve reserve,
                                            u8*root,bool&root_changed){
         Buffer preview;TRY(preview.alloc(h,g.R,false));
-        for(u32 id=5;id<loaded;id=id==5?scan_start():id+1){
-            if(!active(id)||(id!=5&&!user_record(id)))continue;
-            if(cancelled(h))return busy;
+        for(u32 id=4;id<loaded;id=id==5?10:id==10?scan_start():id+1){
+            if(!active(id))continue;
             auto record=rec(id);const u64 parent=r64(record+32);
-            if(parent&&!user_record(u32(parent)))continue;
+            const u32 base=parent?u32(parent):id;
+            // Preserve the FILE reference and list key of each system
+            // extent. Only the dense unnamed data has a relocatable map.
+            const bool system=!nt4&&(base==4||base==10);
+            if(!system&&id!=5&&(!user_record(id)||(parent&&!user_record(base))))continue;
+            if(cancelled(h))return busy;
             bool changed=false;
             TRY(visit(record,g.R,[&](Attr a){
                 const bool directory=(a.type()==indexdata||a.type()==bits)&&a.named("$I30");
                 if(!a.remote()||(!directory&&(id==5||a.type()!=stream)))return ok;
+                if(system&&(a.type()!=stream||a.p[9]||r16(a.p+12)))return ok;
                 if(r16(a.p+12)&&!a.mapped()&&r16(a.p+12)!=encrypted)return ok;
                 if(r64(a.p+24)==UINT64_MAX)return ok;
                 // This driver also bounds the logical run span on open.
@@ -292,7 +297,7 @@
            !same(live.bitmap.p,bitmap.p,bitmap.size))return busy;
         for(u32 i=0;i<=8;i++){
             if(!active(i)||!live.active(i)||!same(rec(i),live.rec(i),g.R))return busy;
-            if(listed(i)&&i!=0)return unsupported;
+            if(listed(i)&&i!=0&&i!=4)return unsupported;
         }
         TRY(prepare_writer());
         Buffer boot,other;TRY(boot.alloc(h,g.sector,false));TRY(other.alloc(h,g.sector,false));
@@ -321,7 +326,7 @@
             });
         };
         TRY(retire(map));
-        struct SystemCopy {Attr data{};u64 to=0,blocks=0;Buffer record;};
+        struct SystemCopy {Attr data{};u64 blocks=0;Buffer record;Spans dest;};
         SystemCopy copy[2];
         for(u32 id=1;id<=2;id++){
             auto&part=copy[id-1];part.data=attr(rec(id),stream);
@@ -356,20 +361,39 @@
             }
             return full;
         };
-        for(u32 id=2;id;id--){
+        // Keep the boot-referenced mirror contiguous. The clean log and
+        // bitmap can use multiple gaps if their original FILEs can hold
+        // every mapping. Never take an old live cluster or either boot.
+        auto reserve_system=[&](u64 blocks,Spans&dest,bool split){
+            TRY(dest.init(h));u64 start=0;
+            const int rc=reserve(blocks,start);
+            if(!rc)return dest.append(start,blocks);
+            if(rc!=full||!split)return rc;
+            for(u64 at=1;at<target&&blocks;){
+                if(cancelled(h))return busy;
+                const auto begin=at;
+                while(at<target&&at-begin<blocks&&!bit(next.p,at)&&
+                      (at>=g.clusters||!bit(bitmap.p,at))&&at!=g.bytes/g.C){
+                    mark(next.p,at,true);++at;
+                }
+                if(at!=begin){TRY(dest.append(begin,at-begin));blocks-=at-begin;}
+                else ++at;
+            }
+            return blocks?full:ok;
+        };
+        for(u32 id=1;id<=2;id++){
             auto&part=copy[id-1];if(!part.blocks)continue;
-            TRY(reserve(part.blocks,part.to));TRY(part.record.alloc(h,g.R,false));
-            memcpy(part.record.p,rec(id),g.R);const Run destination{part.to,part.blocks};
-            TRY(size_pairs(part.record.p,attr(part.record.p,stream),&destination,1,
+            TRY(reserve_system(part.blocks,part.dest,id==2));TRY(part.record.alloc(h,g.R,false));
+            memcpy(part.record.p,rec(id),g.R);
+            TRY(size_pairs(part.record.p,attr(part.record.p,stream),part.dest.list,part.dest.count,
                            part.data.size(),part.data.initial()));
         }
-        u64 start=0;TRY(reserve(units,start));
+        Spans where;TRY(reserve_system(units,where,true));
         Buffer root,bitmap_file,bad_file;
         TRY(root.alloc(h,g.R,false));TRY(bitmap_file.alloc(h,g.R,false));TRY(bad_file.alloc(h,g.R,false));
         memcpy(root.p,rec(5),g.R);memcpy(bitmap_file.p,rec(6),g.R);memcpy(bad_file.p,rec(8),g.R);
         TRY(size_bad(bad_file.p,target));
-        const Run where{start,units};
-        TRY(size_pairs(bitmap_file.p,attr(bitmap_file.p,stream),&where,1,length,length));
+        TRY(size_pairs(bitmap_file.p,attr(bitmap_file.p,stream),where.list,where.count,length,length));
         auto name=attr(bitmap_file.p,filename);
         if(!name||name.remote()||name.size()<66)return corrupt;
         if(r64(name.value()+40)||r64(name.value()+48)){
@@ -379,7 +403,7 @@
         const auto block=r32(top.value()+8);if(!power(block)||block<512||block>65536)return unsupported;
         SizeChange edit(*this);TRY(edit.file_record(3,nullptr));
         if(copy[0].blocks){
-            edit.mirror=copy[0].to;w64(boot.p+56,edit.mirror);
+            edit.mirror=copy[0].dest.list[0].at;w64(boot.p+56,edit.mirror);
         }
         for(u32 id=1;id<=2;id++)if(copy[id-1].blocks)TRY(edit.file_record(id,copy[id-1].record.p));
         bool changed=false;
@@ -397,16 +421,33 @@
         for(auto&part:copy)if(part.blocks){
             const u64 capacity=part.blocks*g.C;
             Buffer data_copy;TRY(data_copy.alloc(h,min(1*MiB,capacity)));
-            for(u64 pos=0;pos<capacity;pos+=data_copy.size){
-                if(cancelled(h))return busy;
-                const u64 n=min(data_copy.size,capacity-pos);
-                const u64 size=part.data.size();
-                if(pos+n>size)memset(data_copy.p,0,n);
-                if(pos<size)TRY(transfer(part.data,pos,data_copy.p,min(n,size-pos)));
-                TRY(write(part.to*g.C+pos,data_copy.p,n));TRY(verify(part.to*g.C+pos,data_copy.p,n));
+            u64 pos=0;
+            for(u32 j=0;j<part.dest.count;j++){
+                const auto run=part.dest.list[j];
+                for(u64 off=0;off<run.count*g.C;){
+                    if(cancelled(h))return busy;
+                    const u64 n=min(data_copy.size,run.count*g.C-off);
+                    const u64 size=part.data.size(),at=run.at*g.C+off;
+                    if(pos+n>size)memset(data_copy.p,0,n);
+                    if(pos<size)TRY(transfer(part.data,pos,data_copy.p,min(n,size-pos)));
+                    TRY(write(at,data_copy.p,n));TRY(verify(at,data_copy.p,n));
+                    pos+=n;off+=n;
+                }
             }
+            if(pos!=capacity)return corrupt;
         }
-        TRY(write(start*g.C,next.p,next.size));TRY(flush());TRY(verify(start*g.C,next.p,next.size));
+        for(unsigned compare=0;compare<2;compare++){
+            u64 off=0;
+            for(u32 j=0;j<where.count;j++){
+                const auto run=where.list[j];const u64 n=run.count*g.C;
+                if(off>next.size||n>next.size-off)return corrupt;
+                if(compare)TRY(verify(run.at*g.C,next.p+off,n));
+                else TRY(write(run.at*g.C,next.p+off,n));
+                off+=n;
+            }
+            if(off!=next.size)return corrupt;
+            if(!compare)TRY(flush());
+        }
         TRY(verify(0,other.p,g.sector));TRY(verify(g.bytes,other.p,g.sector));
         if(cancelled(h))return busy;
         const int rc=edit.commit();
