@@ -33,6 +33,7 @@
 #include "object-recovery.hpp"
 #include "handles.hpp"
 #include "share-delete.hpp"
+#include "delay-atime.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -420,6 +421,7 @@ int main(int argc,char**argv){
     for(u32 s:{512u,4096u})for(u32 v:{1u,30u,12u}){
         handle_exchange(driver,s,v);
         Disk links(s,32u<<20);auto host=links.host();OK(driver.v->format(&host,v,"LINKS",0));
+        delayed_time(driver,links);
         share_delete(driver,links);
         if(v==1&&s==512)link_ceiling(driver,links);
     }

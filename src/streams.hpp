@@ -130,6 +130,29 @@
         }
         return ok;
     }
+    // Handle reads coalesce per FILE reference. Resolve it again at
+    // publication so that renames cannot redirect a delayed update.
+    void discard_access(u64 ref){
+        if(handles)for(auto f=*handles;f;f=f->next)if(f->ref==ref)f->access_ns=0;
+    }
+    int save_access(u64 ref){
+        if(!creation.delay_atime||!handles||readonly(h))return ok;
+        u64 latest=0;
+        for(auto f=*handles;f;f=f->next)if(f->ref==ref)latest=max(latest,f->access_ns);
+        if(!latest)return ok;
+        TRY(available());
+        if(plan_id||cancelled(h))return busy;
+        Node n;TRY(live_node(ref,n));
+        if(user_record(n.id)&&!delete_pending(n.id)&&!listed(n.id)&&
+           n.type==file&&!(n.attrs&(0x401|encrypted))){
+            Meta value{};TRY(get_meta(n,value));
+            if((value.mask&IFS_FS_METADATA_ACCESSED)&&value.accessed_ns<int64_t(latest)){
+                value.mask=IFS_FS_METADATA_ACCESSED;value.accessed_ns=latest;
+                TRY(set_meta(n,value));
+            }
+        }
+        discard_access(ref);return ok;
+    }
     int set_meta(const Node&n,const Meta&m){
         if(!user_record(n.id)||(n.attrs&0x400))return denied;
         if(nt4&&(m.mask&IFS_FS_METADATA_ATTRIBUTES)&&((m.attributes^n.attrs)&0x6600))return unsupported;

@@ -26,6 +26,15 @@ static int close_token(void*handle,void*token,bool directory){
             }
         }
     }
+    if(!directory&&!old->pending&&old->access_ns){
+        auto other=slot->first;
+        while(other&&(other==old||other->ref!=old->ref))other=other->next;
+        if(other)other->access_ns=max(other->access_ns,old->access_ns);
+        else{
+            rc=v.save_access(old->ref);
+            if(rc==busy&&!v.failed)return busy;
+        }
+    }
     *p=old->next;old->~OpenFile();v.h.release(v.h.context,old);
     return rc;
 }
@@ -85,7 +94,13 @@ static int file_read(void*handle,void*token,u64 off,void*dst,u32 cap,u32*got){
     Node n;TRY(v.live_node(f->ref,n));if(n.type!=file)return unsupported;
     if(off>=n.size||!cap)return ok;
     const u32 take=min(n.size-off,cap);
-    TRY(v.data(n,off,dst,take));*got=take;return ok;
+    TRY(v.data(n,off,dst,take));*got=take;
+    if(v.creation.delay_atime&&!readonly(v.h)&&!f->pending&&v.user_record(n.id)&&
+       !(n.attrs&(0x401|Volume::encrypted))&&!v.listed(n.id)){
+        const auto at=now(v.h);
+        if(at<=INT64_MAX)f->access_ns=max(f->access_ns,at-at%100);
+    }
+    return ok;
 }
 static int file_modify(void*handle,void*token,const Change&ch){
     ACTIVE;auto f=*open_slot(*slot,token);
@@ -107,6 +122,7 @@ static int file_sync(void*handle,void*token,u32 flags){
     if(flags&~IFS_FS_SYNC_ALL)return invalid;
     ACTIVE;auto f=*open_slot(*slot,token);if(!f||f->directory)return invalid;
     Node n;TRY(v.live_node(f->ref,n));
+    if(!(flags&IFS_FS_SYNC_DATA_ONLY))TRY(v.save_access(f->ref));
     return readonly(v.h)?ok:v.flush();
 }
 constexpr IfsFsHandlesV2 handles{{2,sizeof(handles),IFS_FS_GROUP_HANDLES,0,IFS_FS_HANDLE_ALL},

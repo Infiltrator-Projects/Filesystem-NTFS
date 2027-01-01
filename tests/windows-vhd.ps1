@@ -120,6 +120,21 @@ public static class NativeEA {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
         IntPtr security,uint mode,uint flags,IntPtr template);
+    // FSCTL_USN_TRACK_MODIFIED_RANGES on this test's disposable VHD.
+    public static void EnableRanges(string drive) {
+        using (var vol=CreateFileW(@"\\.\"+drive,0xc0000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
+            if (vol.IsInvalid) throw new IOException("Open test volume " + Marshal.GetLastWin32Error());
+            var input=Marshal.AllocHGlobal(24);
+            try {
+                Marshal.WriteInt64(input,0,1);
+                Marshal.WriteInt64(input,8,65536);
+                Marshal.WriteInt64(input,16,1048576);
+                uint actual;
+                if (!DeviceIoControl(vol,0x902f4,input,24,new byte[8],8,out actual,IntPtr.Zero))
+                    throw new IOException("Enable range tracking " + Marshal.GetLastWin32Error());
+            } finally { Marshal.FreeHGlobal(input); }
+        }
+    }
     public static void VerifyLx(string path) {
         // Read the point itself. Windows does not need to run a WSL guest.
         using (var file=CreateFileW(path,0,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero)) {
@@ -192,7 +207,7 @@ $kinds = @(
     if ($Group -in 'all','native') { 'native' }
     if ($Group -in 'all','provider') { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
     if ($Group -in 'all','earlier') { 'early-30'; 'early-12' }
-    if ($Group -in 'all','journal') { 'journal'; 'journal-native' }
+    if ($Group -in 'all','journal') { 'journal'; 'journal-native'; 'ranges' }
     if ($Group -in 'all','quota') { 'quota'; 'quota-native' }
     foreach ($size in $sizes) {
         if ($Group -in 'all','units',"units-$size") { "reference-$size"; "large-$size" }
@@ -234,7 +249,7 @@ foreach ($kind in $kinds) {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($VerifyReturn -or ($kind -notin 'native','journal-native','quota-native' -and $kind -notlike 'reference-*')) {
+        if ($VerifyReturn -or ($kind -notin 'native','journal-native','quota-native','ranges' -and $kind -notlike 'reference-*')) {
             $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
             if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
@@ -262,7 +277,7 @@ foreach ($kind in $kinds) {
             Write-Output "Formatting $kind at $allocation bytes per cluster"
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize $allocation -NewFileSystemLabel REFERENCE -Force -Confirm:$false | Out-Null
         }
-        if (!$VerifyReturn -and $kind -in 'native','journal-native','quota-native') {
+        if (!$VerifyReturn -and $kind -in 'native','journal-native','quota-native','ranges') {
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
         }
         if (![char]::IsLetter($part.DriveLetter)) {
@@ -312,6 +327,23 @@ foreach ($kind in $kinds) {
             fsutil.exe quota query $drive
             if ($LASTEXITCODE -ne 0) { throw "Windows rejected $kind quota metadata" }
             Write-Output "Native quota exchange succeeded on $kind"
+        } elseif ($kind -eq 'ranges') {
+            fsutil.exe usn createjournal m=8388608 a=1048576 $drive
+            if ($LASTEXITCODE -ne 0) { throw 'Native range journal creation failed' }
+            [NativeEA]::EnableRanges($drive)
+            $path = "$drive\ranges.bin"
+            [IO.File]::WriteAllBytes($path,[byte[]]::new(8MB))
+            $stream = [IO.File]::Open($path,'Open','Write','None')
+            try {
+                foreach ($pos in @(131072,4194304,7340032)) {
+                    $stream.Position = $pos
+                    $stream.WriteByte(88)
+                }
+                $stream.Flush($true)
+            } finally { $stream.Dispose() }
+            fsutil.exe usn queryjournal $drive
+            if ($LASTEXITCODE -ne 0) { throw 'Native range query failed' }
+            Write-Output 'Windows generated a range-tracked USN journal on the test volume'
         } elseif ($kind -in 'journal','journal-native') {
             if (!$VerifyReturn -and $kind -eq 'journal-native') {
                 fsutil.exe usn createjournal m=8388608 a=1048576 $drive
@@ -586,6 +618,11 @@ foreach ($kind in $kinds) {
             Write-Output "Windows verified reparse retargeting, detach and ordinary writes on $kind"
             Write-Output "Windows verified recovered index key, 255 UTF-16 units, temporary and offline flags on $kind"
             Write-Output "Windows verified deferred deletion, the replacement and 1024 live links on $kind"
+            foreach ($clockName in 'clock-new','clock-alias') {
+                $observed = [IO.File]::GetLastAccessTimeUtc("$drive\$clockName").ToFileTimeUtc()
+                if ($observed -ne 134044736000000009L) { throw "Access time on $kind $clockName was $observed" }
+            }
+            Write-Output "Windows verified delayed access time on both names on $kind"
             if ([IO.File]::ReadAllText("$drive\replayed") -cne 'verified-and-expanded' -or
                 [IO.File]::ReadAllText("$drive\replayed:more") -cne 'stream') {
                 throw "NTFS recovery mismatch on $kind"

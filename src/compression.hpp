@@ -53,7 +53,7 @@
                 if(hole){padding=true;return ok;}
                 if(padding)return corrupt;
                 const u64 lcn=block+lo-v;
-                for(u64 j=0;j<hi-lo;j++)if(!bit(bitmap.p,lcn+j))return corrupt;
+                TRY(allocated_range(lcn,hi-lo));
                 TRY(read(lcn*g.C,packed.p+live*g.C,(hi-lo)*g.C));live+=hi-lo;return ok;
             }));
             if(covered!=16)return corrupt;

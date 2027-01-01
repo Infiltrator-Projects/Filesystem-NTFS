@@ -155,6 +155,8 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
 static int sync(void*handle){
     ACTIVE;
     if(readonly(v.h))return denied;
+    if(v.creation.delay_atime)for(auto f=slot->first;f;f=f->next)
+        if(f->access_ns)TRY(v.save_access(f->ref));
     return v.flush();
 }
 static int format(const Host*h,u32 variant,const char*name,u32 flags){
@@ -196,7 +198,7 @@ static int allocation(void*handle,u64 at,Region*out,u32 cap,u32*written){
     if(at==v.h.volume_bytes)return end;
     u32 used=0;
     while(at<v.h.volume_bytes&&used<cap){
-        u64 stop=at;u32 type=v.region(at,stop);
+        u64 stop=at;u32 type=0;TRY(v.region(at,stop,type));
         if(!type||stop<=at||stop>v.h.volume_bytes)return corrupt;
         out[used++]={at,stop-at,type,0};at=stop;
     }
@@ -306,7 +308,7 @@ static int trim(void*handle,u64 offset,u64 length){
     for(u64 pos=max(offset,8192);pos<limit;){
         if(cancelled(h))return busy;
         u64 end=0;
-        const auto state=snapshot.region(pos,end);
+        u32 state=0;TRY(snapshot.region(pos,end,state));
         if(end<=pos||end>h.volume_bytes)return corrupt;
         if(state==IFS_FS_SPACE_FREE){
             u64 begin=align(pos,unit);
@@ -370,7 +372,9 @@ static int set_times(void*handle,const char*path,const Meta*m){
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
-    Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
+    Node n;TRY(v.find(path,n));TRY(v.set_meta(n,*m));
+    if(v.creation.delay_atime&&(m->mask&IFS_FS_METADATA_ACCESSED))v.discard_access(reference(v.rec(n.id)));
+    return ok;
 }
 static int symlink(void*h,const char*path,const char*target){
     return target&&*target?edit(h,{Edit::create,path,target,file}):invalid;

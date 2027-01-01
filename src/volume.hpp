@@ -7,7 +7,7 @@ namespace fs {
 struct OpenFile {
     static void* operator new(size_t,void*storage) noexcept{return storage;}
     OpenFile*next;uintptr_t token;u64 ref;
-    u32 flags,position;bool directory,pending=false;
+    u32 flags,position;bool directory,pending=false;u64 access_ns=0;
 };
 struct Volume : Session {
     using Session::Session;
@@ -83,6 +83,10 @@ struct Volume : Session {
     }
     Buffer records,used,bitmap;
     mutable Buffer uppercase;
+    // Writers keep a full bitmap for staging. A read-only lease keeps
+    // one aligned window, published only after a successful transfer.
+    bool windowed=false;
+    mutable u64 bitmap_base=UINT64_MAX;
     u32 count=0,loaded=0;
     // Skip trailing unused FILE slots on open. Keep every active record and
     // read each reused slot, including its native sequence, before changing it.
@@ -387,10 +391,21 @@ struct Volume : Session {
         if(dirty&&readonly(h))return unsupported;
         const Attr allocation=attr(rec(6),stream);
         if(!allocation||!allocation.remote()||allocation.size()<ceildiv(g.clusters,8))return corrupt;
-        TRY(load(allocation,bitmap,512*MiB));
+        if(r16(allocation.p+12)||allocation.initial()!=allocation.size())return unsupported;
+        windowed=readonly(h)&&allocation.size()>256*1024;
+        if(windowed)TRY(bitmap.alloc(h,64*1024,false));
+        else TRY(load(allocation,bitmap,512*MiB));
         Attr up=attr(rec(10),stream);
         if(!up||up.size()!=131072||up.initial()!=up.size())return unsupported;
-        info={sizeof(Info),nt4?original_revision:short_files?ntfs30:ntfs31,255,g.C,g.bytes,0};recount();
+        info={sizeof(Info),nt4?original_revision:short_files?ntfs30:ntfs31,255,g.C,g.bytes,0};
+        if(windowed){
+            u64 free=g.clusters;
+            for(u64 base=0; base<g.clusters;){
+                u64 start,stop;TRY(bitmap_view(base,start,stop));
+                free-=set_bits(bitmap.p,stop-start);base=stop;
+            }
+            info.free_bytes=free*g.C;
+        }else recount();
         // A clean volume bit can coexist with a pending LFS undo. Never
         // expose the uncommitted FILE image to Boot or another reader.
         if(readonly(h))TRY(check_log(8192));
@@ -414,12 +429,54 @@ struct Volume : Session {
     void recount(){
         info.free_bytes=(g.clusters-set_bits(bitmap.p,g.clusters))*g.C;
     }
-    u32 region(u64 at,u64&stop)const{
+    int bitmap_view(u64 cluster,u64&base,u64&end)const{
+        if(cluster>=g.clusters||!bitmap.size)return corrupt;
+        base=0;end=g.clusters;
+        if(!windowed)return ok;
+        if(cancelled(h))return busy;
+        const auto span=u64(bitmap.size)*8;
+        base=cluster-cluster%span;end=min(g.clusters,base+span);
+        if(bitmap_base!=base){
+            bitmap_base=UINT64_MAX;
+            TRY(transfer(attr(rec(6),stream),base/8,bitmap.p,ceildiv(end-base,8)));
+            bitmap_base=base;
+        }
+        return ok;
+    }
+    int allocated_range(u64 cluster,u64 blocks)const{
+        if(cluster>=g.clusters||blocks>g.clusters-cluster)return corrupt;
+        const u64 stop=cluster+blocks;
+        while(cluster<stop){
+            u64 base,limit;TRY(bitmap_view(cluster,base,limit));
+            const auto next=min(stop,limit);
+            while(cluster<next&&cluster%8){
+                if(!bit(bitmap.p,cluster-base))return corrupt;
+                ++cluster;
+            }
+            if(cluster<next){
+                if(set_bits(bitmap.p+(cluster-base)/8,next-cluster)!=next-cluster)return corrupt;
+                cluster=next;
+            }
+        }
+        return ok;
+    }
+    int region(u64 at,u64&stop,u32&type)const{
         u64 cluster=at/g.C;
-        if(cluster>=g.clusters){stop=h.volume_bytes;return IFS_FS_SPACE_RESERVED;}
-        const bool owned=bit(bitmap.p,cluster);
-        while(++cluster<g.clusters&&bit(bitmap.p,cluster)==owned){}
-        stop=cluster*g.C;return owned?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
+        if(cluster>=g.clusters){stop=h.volume_bytes;type=IFS_FS_SPACE_RESERVED;return ok;}
+        u64 base,limit;TRY(bitmap_view(cluster,base,limit));
+        const bool owned=bit(bitmap.p,cluster-base);
+        for(;;){
+            while(cluster<limit){
+                if(!(cluster%64)&&limit-cluster>=64&&
+                   r64(bitmap.p+(cluster-base)/8)==(owned?UINT64_MAX:0)){cluster+=64;continue;}
+                if(bit(bitmap.p,cluster-base)!=owned)break;
+                ++cluster;
+            }
+            if(cluster<limit||limit==g.clusters)break;
+            TRY(bitmap_view(cluster,base,limit));
+        }
+        stop=cluster*g.C;type=owned?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
+        return ok;
     }
     int load_case()const{
         if(uppercase.p)return ok;
@@ -636,7 +693,7 @@ struct Volume : Session {
                 const u64 begin=v*g.C,stop=min(a.size(),begin+blocks*g.C);
                 if(stop<=begin)return ok;
                 if(!hole&&begin<a.initial()){
-                    for(u64 k=0;k<blocks;k++)if(!bit(bitmap.p,l+k))return corrupt;
+                    TRY(allocated_range(l,blocks));
                     page.add(begin,l*g.C,min(stop,a.initial())-begin);
                 }
                 const u64 zero=hole?begin:max(begin,a.initial());

@@ -10,6 +10,7 @@
 #include "log-eof.hpp"
 #include "log-allocation.hpp"
 #include "share-delete.hpp"
+#include "delay-atime.hpp"
 #include "resource-manager.hpp"
 #include "native_metadata.hpp"
 #include "shortnames.hpp"
@@ -480,6 +481,7 @@ int main(int argc,char**argv){
             link_ceiling(driver,disk);
             generated_names(driver,disk,1,true);
             drive_limit(driver,disk);
+            delayed_time(driver,disk);
         }
         saved_manager.match(driver,disk);
         auto out=std::fopen(argv[4],"wbx");REQUIRE(out);

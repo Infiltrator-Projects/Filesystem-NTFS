@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.99
+## C++20 Common V2 provider 1.0.100
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -43,6 +43,8 @@ The registry issues opaque session and plan tokens. A non-blocking gate prevents
 The HANDLES group supports absolute paths, directory iteration and two NTFS-specific input forms. Read `system.ntfs_file_reference` on a user file or directory to get its eight little-endian reference bytes. The low 48 bits identify the FILE slot and the high 16 bits hold its sequence. Format that unsigned number as 16 hexadecimal digits after `fileid:`. For a 3.x object ID, append 32 hexadecimal digits to `objectid:` using the first 16 bytes of `system.ntfs_object_id` in stored byte order. These two strings encode the identifier choices in [FILE_ID_DESCRIPTOR](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_descriptor) at the provider boundary. They never create files or introduce names on the volume.
 
 Each file token retains the reference across path and record moves. The driver validates the current link and parent reference on each positioned write or resize. A stale sequence, a foreign mount token or a closed handle fails. A read at or past EOF succeeds with zero bytes. A short directory name buffer does not advance the cursor. Links and reparse stubs are never followed. Close all handles before unmount. By default the offline writer returns busy on unlink while an object is open, including through another name.
+
+Set the optional `delayatime` field after `sharedelete` and before `followlinks` to record access through successful, nonempty file-handle reads. A writable mount and the host clock are required for updates. Pending times follow the file reference across renames and hard links. A full file or volume sync, or the final close, writes the newest access time at 100 ns precision. Data-only sync leaves it pending. An explicit access time takes precedence over earlier reads. This policy excludes read-only, encrypted, listed, reparse and pending-deletion files. It cannot be combined with `logresident`. Ordinary path reads and default mounts keep the existing access time.
 
 To allow deletion of open files for one mount, supply the ASCII option `sharedelete` with `options_format_id` set to `ntfs`. Put it after an optional `logresident` and before any `followlinks`, `win32names`, `shortnames` or `creator=` field, separating fields with commas. It applies to all file handles on this mount. Open directories keep the default rule.
 
@@ -86,6 +88,8 @@ The writer preserves each existing record layout and writes new records with the
 The release test edits hard links and named streams with Windows, checks both volumes with CHKDSK and reopens them with both builds. It tests incorrect file numbers and missing checkpoints before any edit. The driver changes data and names, adds files and a hard link, grows the MFT and reopens each image. Windows then checks the returned edits, appends through the new link and repeats CHKDSK. This measures interoperability with the current Windows runner. Original NT 4.0 and Windows 2000 formatter output, uppercase tables and operating-system qualification remain outstanding.
 
 ### NTFS 3.1
+
+Read-only mounts scan allocation bitmaps over 256 KiB in 64 KiB windows. Free counts, mapped extents, compressed reads, free-space scans and ownership checks use the same window bounds. The [large-volume test](tests/windowed.cpp) formats an 81 GiB sparse backing file, limits the reader to 512 KiB per allocation and retries an interrupted window load. A writable mount or a full relocation plan still needs the complete bitmap.
 
 The reader checks boot geometry, file and index update sequences, attribute limits, duplicate singleton attributes, UTF-16 names and runlists. A resident value can span a protected 512-byte boundary. The mapping operation locates the corresponding bytes in the update sequence array. Sparse reads return zeroes. A read-only mount of an MFT without an attribute list reads its record bitmap first and retains only the prefix through the last active slot, including at least the first sixteen records. The writer and segmented bootstrap still reserve space for the complete table. The table must fit its 32-bit byte offsets and the host memory budget. The volume bitmap is bounded at 512 MB. The [large MFT test](tests/mft-capacity.cpp) grows beyond 260 MB and checks a cold reader with a 2 MB single-allocation limit.
 
@@ -226,9 +230,9 @@ The metadata group exposes the native `$Extend/$UsnJrnl` streams. All control fi
 
 - Set `system.ntfs_usn_journal` on the root with two unsigned 64-bit byte counts for maximum size and allocation delta. This creates or resizes the journal. Use zero payload bytes to delete it and clear the stored file counters. Close all handles before these operations.
 - Read that property for the 56-byte [USN_JOURNAL_DATA_V0](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_journal_data_v0). Read `system.ntfs_usn` on a file for its 8-byte number.
-- Append the decimal first USN to `system.ntfs_usn_records.` and read the root property. The first 8 bytes give the next cursor, followed by whole [V2](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2) or V3 records. Stop at the next USN from the header. A trimmed cursor returns `IFS_FS_NOT_FOUND`. Recheck the journal ID when resuming.
+- Append the decimal first USN to `system.ntfs_usn_records.` and read the root property. The first 8 bytes give the next cursor, followed by whole [V2](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2), V3 or [V4](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v4) records. The reader validates the V4 extent count, stride and byte ranges. Each continuation is returned whole and retains its remaining-extent count. Stop at the next USN from the header. A trimmed cursor returns `IFS_FS_NOT_FOUND`. Recheck the journal ID when resuming.
 
-The writer stages V2 changes together with the FILE and allocation map, including both rename events. A trim releases complete leading pages while offsets remain stable. Ordinary changes close immediately. The writer requires the single-record stream layout and 32-byte $Max header. Split records, extended header formats, V4 range tracking, whole-session reason coalescing and full power-loss replay remain unqualified. This change journal serves a different purpose from the native recovery log below.
+The writer stages V2 changes together with the FILE and allocation map, including both rename events. A trim releases complete leading pages while offsets remain stable. Ordinary changes close immediately. The writer requires the single-record stream layout and 32-byte $Max header. Split records, extended header formats for writes, generating V4 range records, whole-session reason coalescing and full power-loss replay remain unqualified. This change journal serves a different purpose from the native recovery log below.
 
 ### Native journal replay
 
@@ -292,7 +296,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.99-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.100-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

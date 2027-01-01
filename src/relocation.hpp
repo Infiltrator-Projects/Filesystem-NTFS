@@ -353,39 +353,49 @@
         }
         Buffer owned,eligible;TRY(owned.alloc(h,bitmap.size));
         if(recoverable)TRY(eligible.alloc(h,bitmap.size));
-        for(u32 i=0;i<count;i++)if(active(i)){
-            TRY(visit(rec(i),g.R,[&](Attr a){
-                if(!a.remote())return ok;
-                if(r16(a.p+12)&encrypted){
-                    if(r16(a.p+12)!=encrypted||a.type()!=stream)return unsupported;
-                    const auto ref=r64(rec(i)+32);
-                    const u32 base=ref?u32(ref):i;
-                    auto si=attr(rec(base),standard);
-                    if(!si||si.remote()||si.size()<36||!(r32(si.value()+32)&encrypted)||
-                       !logical_attr(base,utility,"$EFS"))return corrupt;
-                }
-                if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1)&&
-                   !directory_continuation(a))return unsupported;
-                const bool can_move=user_record(i)&&(!r64(rec(i)+32)||user_record(u32(r64(rec(i)+32))))&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
-                    (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
-                return a.runs(g.clusters,nt4||preserved_bad(i,a),[&](u64,u64 l,u64 n,bool hole){
-                    if(hole)return ok;
-                    for(u64 j=0;j<n;j++){
-                        if(!bit(bitmap.p,l+j)||bit(owned.p,l+j))return corrupt;
-                        mark(owned.p,l+j,true);
-                        if(can_move&&recoverable)mark(eligible.p,l+j,true);
-                    }
-                    return ok;
-                });
-            }));
-        }
+        if(recoverable&&windowed)return denied;
         surplus=0;
-        if(!recoverable){
-            if(!same(owned.p,bitmap.p,g.clusters/8))return corrupt;
-            for(u64 k=g.clusters&~u64(7);k<g.clusters;k++)
-                if(bit(owned.p,k)!=bit(bitmap.p,k))return corrupt;
-            return ok;
+        // Compare ownership against every window, including unused bits
+        // in a partial final byte only up to the declared cluster count.
+        for(u64 at=0;at<g.clusters;){
+            u64 base,limit;TRY(bitmap_view(at,base,limit));
+            if(at)memset(owned.p,0,owned.size);
+            for(u32 i=0;i<loaded;i++)if(active(i)){
+                TRY(visit(rec(i),g.R,[&](Attr a){
+                    if(!a.remote())return ok;
+                    if(r16(a.p+12)&encrypted){
+                        if(r16(a.p+12)!=encrypted||a.type()!=stream)return unsupported;
+                        const auto ref=r64(rec(i)+32);
+                        const u32 base=ref?u32(ref):i;
+                        auto si=attr(rec(base),standard);
+                        if(!si||si.remote()||si.size()<36||!(r32(si.value()+32)&encrypted)||
+                           !logical_attr(base,utility,"$EFS"))return corrupt;
+                    }
+                    if((r16(a.p+12)&0xff)&&(a.type()!=stream||r16(a.p+12)!=1)&&
+                       !directory_continuation(a))return unsupported;
+                    const bool can_move=user_record(i)&&(!r64(rec(i)+32)||user_record(u32(r64(rec(i)+32))))&&(!r16(a.p+12)||a.mapped()||r16(a.p+12)==encrypted)&&
+                        (a.type()==stream||(a.type()==indexdata&&a.named("$I30")));
+                    return a.runs(g.clusters,nt4||preserved_bad(i,a),[&](u64,u64 l,u64 n,bool hole){
+                        if(hole)return ok;
+                        const auto stop=min(limit,l+n);
+                        for(u64 j=max(base,l);j<stop;j++){
+                            const u64 k=j-base;
+                            if(!bit(bitmap.p,k)||bit(owned.p,k))return corrupt;
+                            mark(owned.p,k,true);
+                            if(can_move&&recoverable)mark(eligible.p,k,true);
+                        }
+                        return ok;
+                    });
+                }));
+            }
+            if(!recoverable){
+                const auto n=limit-base;
+                if(!same(owned.p,bitmap.p,n/8))return corrupt;
+                for(u64 k=n&~u64(7);k<n;k++)if(bit(owned.p,k)!=bit(bitmap.p,k))return corrupt;
+            }
+            at=limit;
         }
+        if(!recoverable)return ok;
         for(u64 i=0;i<g.clusters;i++)if(bit(owned.p,i)!=bit(bitmap.p,i))++surplus;
         if(!surplus||surplus>262144)return unsupported;
         // Link surplus clusters by a cheap content fingerprint. The final
@@ -558,8 +568,13 @@
             TRY(visit(rec(i),g.R,[&](Attr a){if(movable(a)&&(a.size()||a.remote()))++slots;return ok;}));
         }
         if(!slots)return ok;
-        TRY(jobs.alloc(h,u64(slots)*sizeof(Move)));TRY(placement.alloc(h,bitmap.size,false));
-        memcpy(placement.p,bitmap.p,bitmap.size);
+        TRY(jobs.alloc(h,u64(slots)*sizeof(Move)));
+        if(windowed){
+            // An explicit relocation plan still needs random access.
+            TRY(load(attr(rec(6),stream),placement,512*MiB));
+        }else{
+            TRY(placement.alloc(h,bitmap.size,false));memcpy(placement.p,bitmap.p,bitmap.size);
+        }
         Buffer preview,extents;TRY(preview.alloc(h,g.R));
         if(segments.p){
             TRY(extents.alloc(h,segments.size/4*sizeof(Move)));

@@ -47,7 +47,7 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
-            for test in pending-group log-wrap mft-capacity; do
+            for test in pending-group log-wrap mft-capacity windowed usn-v4; do
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule "tests/$test.cpp" -ldl -o "build/$test"
               "build/$test" "$so"
             done
@@ -195,6 +195,10 @@ jobs:
             build/quota-exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img"
             build/quota-exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img"
           done
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/usn-v4.cpp -ldl -o build/usn-v4
+          for so in build/NTFS.so build/native/NTFS.so; do
+            build/usn-v4 "$so" media/ranges-return.img
+          done
           for kind in journal journal-native; do
             build/usn-exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img"
             build/usn-exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img"
@@ -325,7 +329,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Exact POSIX name lookup and case-only directory entries. Sparse DATA beyond volume size, multi-record mapping pairs, relocation and zero-range tests. Includes independent NTFS-3G checks. See the specification audit for remaining limitations."
+              --notes "Windowed allocation bitmap on large read-only volumes, V4 change journal range reads and delayed access time for file handles. Includes 81 GiB and Windows exchange checks. See the specification audit for remaining limits."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

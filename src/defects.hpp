@@ -7,9 +7,11 @@
         number=0;
         for(u64 i=0;i<g.clusters;){
             if(cancelled(h))return busy;
-            if(bit(bitmap.p,i)){++i;continue;}
+            u64 base,limit;TRY(bitmap_view(i,base,limit));
+            if(windowed&&i==base)memset(found.p,0,found.size);
+            if(bit(bitmap.p,i-base)){++i;continue;}
             const u64 first=i++;
-            while(i<g.clusters&&(i-first+1)*g.C<=data.size&&!bit(bitmap.p,i))++i;
+            while(i<limit&&(i-first+1)*g.C<=data.size&&!bit(bitmap.p,i-base))++i;
             for(u64 pos=first*g.C;pos<i*g.C;){
                 const u32 bytes=min(i*g.C-pos,data.size);
                 int rc=read(pos,data.p,bytes);
@@ -26,7 +28,7 @@
                         TRY(read(0,data.p,g.sector));
                         const u64 cluster=at/g.C;
                         if(!cluster)return corrupt;
-                        if(!bit(found.p,cluster)){mark(found.p,cluster,true);++number;}
+                        if(!bit(found.p,cluster-base)){mark(found.p,cluster-base,true);++number;}
                         reproduced=true;
                     }
                     if(!reproduced)return io;
@@ -39,7 +41,13 @@
     int verify_free_view(const Volume&live)const{
         if(g.bytes!=live.g.bytes||g.C!=live.g.C||g.sector!=live.g.sector||
            g.R!=live.g.R||g.mft!=live.g.mft||g.mirror!=live.g.mirror||
-           bitmap.size!=live.bitmap.size||!same(bitmap.p,live.bitmap.p,bitmap.size))return busy;
+           windowed!=live.windowed||bitmap.size!=live.bitmap.size||g.clusters!=live.g.clusters)return busy;
+        for(u64 at=0;at<g.clusters;){
+            u64 base,end,other,stop;
+            TRY(bitmap_view(at,base,end));TRY(live.bitmap_view(at,other,stop));
+            if(base!=other||stop!=end||!same(bitmap.p,live.bitmap.p,ceildiv(end-base,8)))return busy;
+            at=end;
+        }
         for(u32 id=0;id<=8;id++)
             if(!active(id)||!live.active(id)||!same(rec(id),live.rec(id),g.R))return busy;
         return ok;

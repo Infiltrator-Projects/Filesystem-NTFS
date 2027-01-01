@@ -82,11 +82,28 @@
                 at+=left;continue;
             }
             const auto version=r16(header+4);
-            if(version!=2&&version!=3)return unsupported;
-            const u32 extra=version==3?16:0;
-            if(bytes<60+extra||bytes>left||bytes%8||r64(header+24+extra)!=at)return corrupt;
-            const u32 len=r16(header+56+extra),off=r16(header+58+extra);
-            if(off<60+extra||off%2||len%2||off>bytes||len>bytes-off)return corrupt;
+            if(bytes>left||bytes%8)return corrupt;
+            if(version==4){
+                // V4 stores two 128-bit references followed by the USN
+                // and a variable extent array. It has no filename field.
+                if(bytes<64||r64(header+40)!=at)return corrupt;
+                const u32 count=r16(header+60),stride=r16(header+62);
+                if(!count||stride<16||count>(bytes-64)/stride)return corrupt;
+                if(r16(header+6)==0&&(stride!=16||64+count*stride!=bytes))return corrupt;
+                Buffer record;TRY(record.alloc(h,bytes,false));
+                TRY(transfer(j.data,at,record.p,bytes));
+                for(u32 i=0;i<count;i++){
+                    const auto pair=record.p+64+i*stride;
+                    const u64 off=r64(pair),length=r64(pair+8);
+                    if(off>INT64_MAX||!length||length>u64(INT64_MAX)-off)return corrupt;
+                }
+            }else{
+                if(version!=2&&version!=3)return unsupported;
+                const u32 extra=version==3?16:0;
+                if(bytes<60+extra||r64(header+24+extra)!=at)return corrupt;
+                const u32 len=r16(header+56+extra),off=r16(header+58+extra);
+                if(off<60+extra||off%2||len%2||off>bytes||len>bytes-off)return corrupt;
+            }
             if(bytes>cap-used){
                 if(used==8){*size=8+bytes;return full;}
                 break;
@@ -99,7 +116,7 @@
     // stream pair. Never discard unknown header extensions or named streams.
     int editable_journal(u32 id,const Journal&j)const{
         if(listed(id)||r16(rec(id)+18)!=1||j.maximum.remote()||j.maximum.size()!=32||
-           j.data.initial()!=j.tail||j.data.size()>g.bytes)return unsupported;
+           j.data.initial()!=j.tail||ceildiv(j.tail,g.C)>UINT32_MAX)return unsupported;
         u32 seen=0;
         TRY(visit(rec(id),g.R,[&](Attr a){
             if(a.type()!=stream)return ok;
@@ -112,7 +129,7 @@
     int stage_journal(EditSet&t,u32 id,Journal&j,const u8*add,u32 bytes){
         const bool fresh=!j.data;
         const u64 tail=j.tail+bytes,unit=max(g.C,4096);
-        if(tail>g.bytes)return full;
+        if(ceildiv(tail,g.C)>UINT32_MAX)return full;
         const u64 step=align(j.delta,unit);
         if(tail-j.low>j.limit&&tail-j.low-j.limit>=step)
             j.low+=((tail-j.low-j.limit)/step)*step;
