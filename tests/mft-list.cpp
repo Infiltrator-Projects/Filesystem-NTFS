@@ -70,11 +70,13 @@ static void isolated(Driver&d,Disk&original){
     std::printf("NTFS listed MFT sector %u growth over 192 independent gaps and sparse data PASS\n",disk.sector);
 }
 int main(int argc,char**argv){
-    REQUIRE(argc==2||argc==3);
+    const bool wide=argc>=3&&!std::strcmp(argv[2],"--wide");
+    REQUIRE(argc==2||argc==3||(wide&&argc==4));
     Driver d(argv[1],"ntfs");auto c=d.c;
     for(u32 layout:{0u,1u,2u})for(u32 sector:{512u,4096u}){
         const bool crowded=layout!=0,external=layout==2;
-        Disk disk(sector,128ull<<20);auto h=disk.host(),ro=disk.host(true);
+        if(wide&&!crowded)continue;
+        Disk disk(sector,(wide?384ull:128ull)<<20);auto h=disk.host(),ro=disk.host(true);
         OK(d.v->format(&h,1,"MFT",0));
         auto image=disk.image.data();
         const u32 rs=sector==512?1024:4096,cluster=4096;
@@ -213,7 +215,39 @@ int main(int argc,char**argv){
             REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);
             *p^=flag;
         }
-        if(external)isolated(d,disk);
+        if(wide){
+            // The packed extension holds the bitmap as its last attribute.
+            // There is space on the volume, but no room for another pair.
+            const auto step=(260u<<20)/rs;
+            for(u32 fault:{1u,2u,0u}){
+                fs::Volume vol(h);OK(vol.open());OK(vol.prepare_writer());
+                const auto old=vol.count;
+                REQUIRE(old==initial);
+                const std::vector<u8> saved(map,map+vol.bitmap.size);
+                disk.io={};
+                if(fault==1)disk.fail_write=1;
+                if(fault==2)disk.fail_flush=1;
+                const auto rc=vol.grow_mft(step);
+                disk.fail_flush=disk.fail_write=0;
+                if(fault){
+                    REQUIRE(rc==IFS_FS_IO_ERROR&&vol.count==old&&disk.io.writes==1);
+                    REQUIRE(!std::memcmp(map,saved.data(),saved.size()));
+                }else{
+                    OK(rc);REQUIRE(vol.count==old+step);
+                    initial=vol.count;
+                    REQUIRE(!(map[0]&4));
+                    auto mb=vol.logical_attr(0,fs::bits);
+                    REQUIRE(mb&&vol.owner(mb)==12&&mb.size()==initial/8);
+                    u32 runs=0;
+                    OK(vol.file_runs(mb,[&](u64 vcn,u64 lcn,u64 n,bool hole){
+                        REQUIRE(!hole&&!vcn&&lcn>2&&n>1);++runs;return fs::ok;
+                    }));
+                    REQUIRE(runs==1);
+                }
+                OK(vol.check());
+            }
+            std::printf("NTFS %u layout %u packed bitmap replacement and two failed staging attempts PASS\n",sector,layout);
+        }else if(external)isolated(d,disk);
         if(crowded){
             // The bitmap is in the first extension. The volume holds
             // many more slots than the reader can allocate at once.
@@ -237,6 +271,22 @@ int main(int argc,char**argv){
             OK(d.v->check(v,0,&problems));REQUIRE(!problems);
             OK(c->unmount(v));REQUIRE(!disk.allocated&&before==disk.io.writes);
             std::printf("NTFS listed MFT sector %u, %u bytes and 512 KiB allocation limit PASS\n",sector,initial*rs);
+        }
+        if(wide){
+            OK(c->mount(&h,&v,&info));OK(c->create(v,"/later",IFS_FS_ENTRY_FILE));
+            OK(c->write(v,"/later",0,"proof",5));OK(c->unmount(v));
+            OK(c->mount(&ro,&v,&info));char proof[5];
+            OK(c->read(v,"/later",0,proof,5));REQUIRE(!std::memcmp(proof,"proof",5));
+            u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+            if(argc==4){
+                char path[1024];
+                const int n=std::snprintf(path,sizeof path,"%s/wide-%u-%u.img",argv[3],layout,sector);
+                REQUIRE(n>0&&n<int(sizeof path));
+                auto f=std::fopen(path,"wbx");REQUIRE(f);
+                REQUIRE(std::fwrite(image,1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
+            }
+            continue;
         }
         OK(c->mount(&h,&v,&info));
         const char*path="/split-table";

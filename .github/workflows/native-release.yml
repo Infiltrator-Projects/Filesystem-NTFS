@@ -70,6 +70,13 @@ jobs:
               rm "$image"
             done
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
+            mkdir "build/wide-$profile"
+            build/mft-list "$so" --wide "build/wide-$profile"
+            for image in "build/wide-$profile"/*.img; do
+              test "$(ntfscat "$image" /later)" = proof
+              ntfsfix -n "$image"
+              rm "$image"
+            done
             mkdir "build/mft-$profile"
             build/mft-list "$so" "build/mft-$profile"
             for image in "build/mft-$profile"/*.img; do
@@ -344,7 +351,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Support segmented logs, read active file table prefixes and grow through isolated gaps."
+              --notes "Replace packed file table bitmaps during growth and bound read-only metadata queues."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

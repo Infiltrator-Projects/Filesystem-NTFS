@@ -879,6 +879,44 @@
         w64(updated.p+40,required*g.C);w64(updated.p+48,bytes);w64(updated.p+56,bytes);
         return ok;
     }
+    // The record bitmap may share a completely packed extension with
+    // an MFT data runlist. Preserve its instance, list key and FILE.
+    // If an additional mapping will not fit, use one replacement run
+    // and retain the original allocation until the switch is durable.
+    int grow_record_map(Volume&next,Attr slots,u64 bytes,u8*map,
+                        u32&tail,ListChange&change,u64&replacement)const{
+        const auto id=owner(slots);
+        const bool can_move=listed(0)&&id>=12&&slots.remote()&&!low(slots)&&
+            !r16(slots.p+12)&&r16(slots.p+32)==64&&slots.size()==slots.initial()&&
+            bytes>r64(slots.p+40)&&(r64(slots.p+24)+1)*g.C==r64(slots.p+40);
+        Buffer prior;
+        if(can_move){
+            TRY(prior.alloc(h,bitmap.size,false));memcpy(prior.p,map,bitmap.size);
+        }
+        const int rc=extend_mft_value(next,slots,bytes,map,tail);
+        if(!can_move||rc!=full)return rc;
+        if(tail!=id)return full;
+        memcpy(map,prior.p,bitmap.size);
+        auto target=attr(next.rec(id),bits);
+        if(!target||!target.remote()||r16(target.p+14)!=r16(slots.p+14)||
+           low(target)||r16(target.p+32)!=64||r32(target.p+4)<72)return corrupt;
+        const u64 units=ceildiv(bytes,g.C);
+        if(cancelled(h))return busy;
+        const u64 at=take(map,units);
+        if(!at)return full;
+        u32 w=1,k=1;
+        while(w<8&&(units>>(8*w-1)))++w;
+        while(k<8&&(at>>(8*k-1)))++k;
+        if(66+w+k>r32(target.p+4))return full;
+        if(!change.retired.p)TRY(change.retired.alloc(h,bitmap.size));
+        TRY(retire(slots,change.retired.p));
+        auto pairs=target.p+64;memset(pairs,0,r32(target.p+4)-64);
+        pairs[0]=w|(k<<4);put(pairs+1,units,w);put(pairs+1+w,at,k);
+        w64(target.p+24,units-1);w64(target.p+40,units*g.C);
+        w64(target.p+48,bytes);w64(target.p+56,bytes);
+        replacement=at;
+        return ok;
+    }
     int grow_mft(u32 additional=64){
         auto table=logical_attr(0,stream),slots=logical_attr(0,bits);
         const u64 ceiling=(min(g.bytes,UINT32_MAX)/g.R)&~63ull;
@@ -900,7 +938,8 @@
         const int rc=extend_mft_value(next,table,bytes,map.p,tail);
         if(rc==full)TRY(append_mft_segment(next,bytes,map.p,tail,change));
         else if(rc)return rc;
-        TRY(extend_mft_value(next,slots,mask,map.p,mask_tail));
+        u64 replacement=0;
+        TRY(grow_record_map(next,slots,mask,map.p,mask_tail,change,replacement));
         TRY(next.bind_lists(&change.data));
         auto data=next.logical_attr(0,stream),mb=next.logical_attr(0,bits);
         const Attr values[]={data,mb};
@@ -916,6 +955,12 @@
         if(cancelled(h))return busy;
         // Initialise the entire extent, including the last cluster's
         // unused suffix. Check through the *new* mapping before commit.
+        if(replacement){
+            Buffer staged;TRY(staged.alloc(h,align(mask,g.C)));
+            memcpy(staged.p,next.used.p,mask);
+            TRY(write(replacement*g.C,staged.p,staged.size));TRY(flush());
+            TRY(verify(replacement*g.C,staged.p,staged.size));
+        }
         if(change.data.p){
             Buffer staged,readback;
             TRY(staged.alloc(h,align(change.data.size,g.C)));
@@ -930,7 +975,7 @@
         if(mirrored>records.size)
             TRY(write(g.mirror*g.C+records.size,next.rec(count),mirrored-records.size));
         TRY(flush());failed=true;TRY(set_dirty(true));TRY(store_map(map.p));TRY(flush());
-        TRY(next.transfer(mb,0,next.used.p,mask,true));
+        if(!replacement)TRY(next.transfer(mb,0,next.used.p,mask,true));
         // The old prefix always maps its own extension records. Publish
         // each changed extension once, before increasing the base size.
         const u32 changed[]={tail,owner(slots),mask_tail};

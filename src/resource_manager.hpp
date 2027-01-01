@@ -5,7 +5,9 @@
     Buffer reserved_refs;
     int reserve_metadata(){
         if(nt4)return ok;
-        Buffer pending;TRY(pending.alloc(h,u64(count)*sizeof(u32),false));
+        // Only active directories can enter this queue. An unused
+        // suffix of the MFT does not require a queue of empty slots.
+        Buffer pending;TRY(pending.alloc(h,u64(loaded)*sizeof(u32),false));
         TRY(reserved_refs.alloc(h,ceildiv(count,8)));
         auto queue=(u32*)pending.p;u32 tail=1;
         queue[0]=11;mark(reserved_refs.p,11,true);
@@ -13,11 +15,11 @@
             if(cancelled(h))return busy;
             const auto parent=queue[head];
             TRY(entries(parent,[&](u32 child,const u8*key){
-                if(child<16||child==parent||r64(key)!=reference(rec(parent)))return corrupt;
+                if(child<16||child>=loaded||child==parent||r64(key)!=reference(rec(parent)))return corrupt;
                 if(bit(reserved_refs.p,child))return ok;
                 mark(reserved_refs.p,child,true);
                 if(r16(rec(child)+22)&2){
-                    if(tail==count)return corrupt;
+                    if(tail>=loaded)return corrupt;
                     queue[tail++]=child;
                 }
                 return ok;
