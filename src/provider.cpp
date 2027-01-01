@@ -245,7 +245,7 @@ static int recover(void*handle,u32 flags,u64*repaired){
 // audit. A clean repair request checks the current disk without writing.
 static int repair(void*handle,u32 flags,u64*repairs){
     if(!repairs)return invalid;
-    *repairs=0;if(flags&&flags!=2&&flags!=4&&flags!=8&&flags!=16&&flags!=32)return unsupported;
+    *repairs=0;if(flags&&flags!=2&&flags!=4&&flags!=8&&flags!=16&&flags!=32&&flags!=64)return unsupported;
     LEASE;
     if(readonly(v.h))return denied;
     if(v.failed)return io;
@@ -253,6 +253,7 @@ static int repair(void*handle,u32 flags,u64*repairs){
     if(flags){
         if(v.dirty||slot->first)return busy;
         Volume edit(v.h);TRY(edit.open());TRY(edit.available());
+        if(flags==64)return edit.finish_quota_deletes(v,*repairs);
         if(flags==8||flags==16||flags==32)return edit.restore_key(v,*repairs,flags);
         if(flags==4)return edit.upgrade_case(v,*repairs);
         return edit.pin_defects(v,*repairs);
