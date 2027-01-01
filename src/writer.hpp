@@ -73,7 +73,7 @@
         Buffer map,retired,changes,mft_bits,parents;
         // A range belongs to the first staged FILE in this edit only.
         u64 range_start=0,range_bytes=0;
-        bool repacked_parent=false;
+        bool repacked_parent=false,undo_metadata=false;
         u32 new_sd=0;u8 new_owner[68]{};
         u32 n=0,stride=0,highest=0;
         // Keep all parental indexes of the same file in one transaction.
@@ -166,7 +166,7 @@
         if(!control){TRY(quota_edit(t));TRY(journal_edit(t));}
         if(cancelled(h))return busy;
         TRY(flush());failed=true;
-        if(t.range_bytes){
+        if(t.range_bytes||t.undo_metadata){
             RangeUndo undo(*this);
             range_undo=&undo;
             int rc=publish_metadata(t,erase);
@@ -201,14 +201,14 @@
         for(size_t i=0;i<t.map.size;i++)t.map.p[i]&=~t.retired.p[i];
         TRY(store_map(t.map.p));TRY(flush());return set_dirty(false);
     }
-    int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false){
+    int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false,u32 discard=UINT32_MAX){
         if(parent!=5&&!user_record(parent)&&!(system&&parent==11&&!nt4))return denied;
         if(!nt4&&logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
         TRY(keys.buf.alloc(h,min(4096,u64(count)+2)*sizeof(Key),false));
         TRY(entries(parent,[&](u32 child,const u8*fn){
-            if(child==omit)return ok;
+            if(child==omit||child==discard)return ok;
             return insert(keys,reference(rec(child)),fn);
         }));
         if(replacement){
@@ -608,12 +608,28 @@
                 break;
             }
         }
-        u32 dest_parent=parent;
+        u32 dest_parent=parent,discard=UINT32_MAX;
         if(ch.op==Edit::rename||link){
             TRY(resolve(ch.to,dest_parent,name,directory?i:0));TRY(editable_name(name));
             TRY(check_destination(dest_parent,name));
             u32 other;int rc=lookup(dest_parent,name,other);
-            if(!rc){
+            if(!rc&&other!=i&&!link&&creation.rename_replace){
+                // Replace only the last name of an ordinary closed file.
+                // No other link, catalogue or open handle may be orphaned.
+                if(directory||creation.page||listed(i)||!user_record(other)||listed(other)||
+                   tracking||journal_slot||(!nt4&&attr(rec(i),reparse)))return unsupported;
+                auto victim=rec(other);
+                if(r64(victim+32)||r16(victim+18)!=1||r16(victim+22)!=1||
+                   (!nt4&&(attr(victim,object_id)||attr(victim,reparse))))return unsupported;
+                auto si=attr(victim,standard);
+                if(!si||si.remote()||si.size()<36||!attr(victim,stream))return corrupt;
+                if(r32(si.value()+32)&(encrypted|0x407))return denied;
+                Attr target;TRY(select_name(other,dest_parent,name,target));
+                if(target.value()[65]==2)return unsupported;
+                if(handles)for(auto f=*handles;f;f=f->next)
+                    if(f->ref==reference(victim))return busy;
+                discard=other;
+            }else if(!rc){
                 if(link||i!=other||dest_parent!=parent)return exists;
                 Attr existing;TRY(select_name(i,dest_parent,name,existing));
                 if(existing.p!=selected.p)return exists;
@@ -717,8 +733,16 @@
                 return generated.paired()?generated.append(b,raw):ok;
             }));
             w64(attr(b.r,standard).value()+16,when);
-            if(!link)TRY(parent_edit(t,parent,i,b.r));
-            if(link||dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r));
+            if(discard!=UINT32_MAX){
+                auto victim=rec(discard);
+                const auto old_sequence=r16(victim+16);
+                TRY(visit(victim,g.R,[&](Attr a){return retire(a,t.retired.p);}));
+                TRY(t.add(*this,discard));
+                build_record(t.record(t.n-1),discard,old_sequence==65535?1:old_sequence+1,0,0);
+                mark(t.mft_bits.p,discard,false);t.undo_metadata=true;
+            }
+            if(!link)TRY(parent_edit(t,parent,i,b.r,false,parent==dest_parent?discard:UINT32_MAX));
+            if(link||dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r,false,discard));
             return commit(t);
         }else{
             Attr old=attr(p,stream);

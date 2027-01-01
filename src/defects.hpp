@@ -48,14 +48,25 @@
             if(base!=other||stop!=end||!same(bitmap.p,live.bitmap.p,ceildiv(end-base,8)))return busy;
             at=end;
         }
-        for(u32 id=0;id<=8;id++)
+        for(u32 id=0;id<=8;id++){
             if(!active(id)||!live.active(id)||!same(rec(id),live.rec(id),g.R))return busy;
+            // A bitmap can live in several FILEs. Compare each complete
+            // continuation, even if its new run contains identical bits.
+            const auto a=range(id),b=live.range(id);
+            if(a.count!=b.count)return busy;
+            for(u32 j=0;j<a.count;j++){
+                const auto x=member(a.at+j),y=live.member(b.at+j);
+                const u32 slot=owner(x);
+                if(slot!=live.owner(y)||x.p-rec(slot)!=y.p-live.rec(slot)||
+                   (slot!=id&&!same(rec(slot),live.rec(slot),g.R)))return busy;
+            }
+        }
         return ok;
     }
     int pin_defects(Volume&live,u64&number){
         TRY(verify_free_view(live));TRY(prepare_writer());
         const auto map=attr(rec(6),stream);
-        if(listed(3)||listed(6)||listed(8)||r16(map.p+12)||map.initial()!=map.size())return unsupported;
+        if(r16(map.p+12)||map.initial()!=map.size())return unsupported;
         Buffer first,second;u64 n=0,again=0;
         TRY(scan_free(first,n));if(!n)return ok;
         TRY(scan_free(second,again));
@@ -66,6 +77,9 @@
         const auto bad=attr(record.p,stream,"$Bad");
         if(!bad||!bad.remote()||r64(bad.p+16)||r64(bad.p+24)+1!=g.clusters||
            bad.size()!=g.clusters*g.C||(r16(bad.p+12)&&!bad.sparse()))return unsupported;
+        // A listed $BadClus keeps its offsets and instances. Do not
+        // shift following attributes whose offsets another view retains.
+        if(listed(8)&&bad.p+r32(bad.p+4)+8!=record.p+r32(record.p+24))return unsupported;
         // Keep all previously allocated bad runs. New bad runs have
         // identical virtual and physical cluster numbers.
         TRY(storage.alloc(h,g.R*sizeof(Run),false));

@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.111
+## C++20 Common V2 provider 1.0.112
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -39,6 +39,10 @@ The host selects and confirms the device and must independently establish exclus
 The registry issues opaque session and plan tokens. A non-blocking gate prevents reentrant changes, including a callback attempting to unmount its own session. Up to 32 read-only sessions may coexist. A writer excludes other sessions in the module. Consumers must negotiate groups and respect error returns. Optional features without capability bits are unavailable.
 
 ### Open files and native identifiers
+
+By default a rename onto a different file returns an existing-name error. The optional ASCII mount field `rename_replace` permits replacement of a closed, unprotected regular file with one name. Put it after `sharedelete` if present and before `delayatime` or the name options. The source retains its FILE reference, other links and open handles. The change stages both directories and retires all storage of the displaced file. While the host is available the writer undoes metadata writes on returned errors. Remount after an I/O failure. This does not provide power-loss recovery.
+
+Replacement excludes directories, listed records, reparse points, destinations with object IDs, encrypted destinations, automatic DOS alias creation, resident logging, quota tracking and active USN journals. An open destination returns busy even with `sharedelete`. Hard-link creation never replaces another file.
 
 The HANDLES group supports absolute paths, directory iteration and two NTFS-specific input forms. Read `system.ntfs_file_reference` on a user file or directory to get its eight little-endian reference bytes. The low 48 bits identify the FILE slot and the high 16 bits hold its sequence. Format that unsigned number as 16 hexadecimal digits after `fileid:`. For a 3.x object ID, append 32 hexadecimal digits to `objectid:` using the first 16 bytes of `system.ntfs_object_id` in stored byte order. These two strings encode the identifier choices in [FILE_ID_DESCRIPTOR](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_descriptor) at the provider boundary. They never create files or introduce names on the volume.
 
@@ -200,11 +204,17 @@ Explicit VOLUME repair with flag `8` can reinsert one missing ordinary file name
 
 On NTFS 1.2, 3.0 and 3.1 an exclusive mount can offer repair of a damaged backup FILE record in `$MFTMirr`. Explicit volume repair can reconstruct the mirrored prefix of the primary MFT, including record zero, which supplies the file table mapping. Recovery covers four records or one cluster of records, whichever is larger, up to sixteen system records. Additional slots in a large mirror may contain unused templates or stale copies of user files and cannot authorise primary reconstruction. After assembling the table in memory, every sector of this prefix must map back to the expected physical address. The mirror must match its boot location, allocation must agree with the bitmap and the native log must be clean.
 
-A failed update sequence is eligible only when the first 510 protected bytes match the surviving copy. Later 512-byte portions must match apart from their trailers or be entirely zero or entirely 0xff. Recovery also accepts a four-byte FILE signature replaced by BAAD, zeroes or 0xff, or an 8- or 16-byte prefix uniformly overwritten with zeroes or 0xff. Every remaining byte, including the record sequence and every sector trailer, must agree exactly with the verified survivor. Longer uniform erasures of 24, 32 or 40 bytes, or the entire 42- or 48-byte header up to the update sequence array, need independent evidence. The driver requires a single matching root directory entry that confirms the name, parent, file number and sequence of an eligible single-link system record. The update array, body and protected trailers must all match. Conflicting evidence, loss of both copies, an independent dirty flag or a pending transaction stops repair.
+A failed update sequence is eligible only when the first 510 protected bytes match the surviving copy. Later 512-byte portions must match apart from their trailers or be entirely zero or entirely 0xff. Recovery also accepts a four-byte FILE signature replaced by BAAD, zeroes or 0xff, or an 8- or 16-byte prefix uniformly overwritten with zeroes or 0xff. Every remaining byte, including the record sequence and every sector trailer, must agree exactly with the verified survivor. Longer uniform erasures of 24, 32 or 40 bytes, or the entire 42- or 48-byte header up to the update sequence array, need independent evidence. The driver requires a single matching root directory entry that confirms the name, parent, file number and sequence of an eligible single-link system record. For header loss the update array, body and protected trailers must all match. For uniform erasure of the whole array, alone or with the header, the independent root entry is mandatory. Every original sector trailer must still carry the surviving sequence and all bytes after the array must match exactly. Conflicting evidence, loss of both copies, an independent dirty flag or a pending transaction stops repair.
 
 Mount issues no writes. Ordinary operations remain blocked until repair repeats the proof from disk and compares both images with the original evidence. Repair writes only changed logical sectors on the damaged side, flushes, reads them back and checks the full allocation map. The surviving copy, native sequence numbers and log remain intact. Tests interrupt two writes and a flush in each direction and require the recovered partition to equal the original. They cover all four sector sizes on each format. Both mixed-layout Windows partitions undergo these tests before their final edits and CHKDSK. Disposable copies of Windows-returned images at 8 KB, 64 KB, 128 KB and 2 MB allocation units exercise signature recovery in both directions and interrupted multi-record reconstruction.
 
+### Offline shrink and fragmented destinations
+
+The shrink planner can split the root and child directory indexes across disjoint free runs and update the cached bitmap length in the relocated page. It treats holes in sparse DATA as virtual positions. The physical clusters must still fit within the new boundary. Tests use a 16 MiB image, a 12 MiB destination and a sparse file with data in the last supported virtual cluster.
+
 ### Checking free clusters
+
+The scan accepts a listed volume record, a listed final `$Bad` attribute and a bitmap with continuation records. The writer rechecks each member and its owning FILE after both scans. Changed evidence prevents publication.
 
 The optional NTFS flag `2` on VOLUME scrub checks unallocated clusters. It reports the number of clusters with reproducible read errors and returns an I/O error if any were found. An unconfirmed I/O error stops the scan. The existing zero-flag scrub still reads the entire partition, including clusters previously recorded as bad.
 
@@ -300,7 +310,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.111-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.112-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

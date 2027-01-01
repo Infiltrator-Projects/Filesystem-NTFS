@@ -27,15 +27,29 @@
         return !r32(p)||r32(p)==UINT32_MAX||same(p,"BAAD",4);
     }
     // Only a uniform erased prefix can extend past the signature.
-    // The update array, record body and every protected trailer must
-    // agree. Longer losses also need an independent root reference.
+    // The record body and every protected trailer must agree. Longer
+    // losses also need an independent root reference.
     static bool erased_prefix(const u8*p,u32 n){
         if(*p&&*p!=255)return false;
         for(u32 i=1;i<n;i++)if(p[i]!=*p)return false;
         return true;
     }
-    // For a failed update sequence the complete header must survive.
+    // An erased update sequence array can be reconstructed only from
+    // an intact second FILE. Match every protected sector trailer, not
+    // just the array length or the first sector. Require precise bounds.
+    bool lost_array(const u8*before,const u8*source)const{
+        const u32 off=r16(source+4),count=r16(source+6),end=off+2*count;
+        if((off!=42&&off!=48)||count!=1+g.R/512||end>=510||
+           r16(source+20)!=align(end,8)||!same(source,"FILE",4))return false;
+        const auto seq=r16(source+off);
+        if(!seq||seq==0xffff||!same(before+end,source+end,g.R-end))return false;
+        if(!erased_prefix(before,end)&&
+           (!same(before,source,off)||!erased_prefix(before+off,2*count)))return false;
+        for(u32 j=510;j<g.R;j+=512)if(r16(before+j)!=seq)return false;
+        return true;
+    }
     int compatible_copy(const u8*before,const u8*source)const{
+        if(lost_array(before,source))return ok;
         if(lost_signature(before)){
             if(!same(source,"FILE",4))return corrupt;
             for(u32 n=4;n<=16;n*=2)
@@ -90,7 +104,8 @@
     int corroborate_headers(const MirrorPlan&plan)const{
         for(u32 i=0;i<plan.before.size/g.R;i++){
             const auto prev=plan.before.p+u64(i)*g.R,next=plan.after.p+u64(i)*g.R;
-            if(!lost_signature(prev)||same(prev,next,g.R)||same(prev+16,next+16,g.R-16))continue;
+            if(same(prev,next,g.R))continue;
+            if(!lost_array(prev,next)&&(!lost_signature(prev)||same(prev+16,next+16,g.R-16)))continue;
             if(i>=recovery_slots()||i>=12||i==5||!active(i)||r64(rec(i)+32)||
                !r16(rec(i)+16)||r16(rec(i)+18)!=1||r16(next+16)!=r16(rec(i)+16))return corrupt;
             const auto name=logical_attr(i,filename);

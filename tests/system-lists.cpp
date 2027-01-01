@@ -3,6 +3,7 @@
 // and $UpCase outside their bases, including the named $Info key.
 #include "host.hpp"
 #include "log-write.hpp"
+#include "bad-clusters.hpp"
 static u64 get(const u8*p,u32 bytes=8){u64 x=0;std::memcpy(&x,p,bytes);return x;}
 static void put(u8*p,u64 x,u32 bytes=8){std::memcpy(p,&x,bytes);}
 static void fix(u8*r,bool protect){
@@ -169,6 +170,12 @@ int main(int argc,char**argv){
     for(u32 sector:{512u,4096u})for(u32 version:{1u,30u}){
         const u32 rs=sector==512?1024:4096;
         system_tail(d,sector,version);
+        {
+            DefectDisk defects(sector,136ull<<20);auto init=defects.fixture();
+            OK(d.v->format(&init,version,"SplitMap",0));
+            list(defects,rs,3,0);list(defects,rs,6,28);list(defects,rs,8,0);
+            exercise_defects(d,defects,version,true,true);
+        }
         {
             Disk base(sector,16u<<20);auto host=base.host(),cold=base.host(true);
             OK(d.v->format(&host,version,"BASE",0));

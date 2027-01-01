@@ -27,7 +27,7 @@ struct DefectDisk:Disk {
         return h;
     }
 };
-static void exercise_defects(Driver&d,DefectDisk&disk,u32 variant,bool interrupt=true){
+static void exercise_defects(Driver&d,DefectDisk&disk,u32 variant,bool interrupt=true,bool across=false){
     auto h=disk.fixture(),ro=disk.fixture(true);
     auto c=d.c;auto ops=d.v;
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
@@ -51,12 +51,13 @@ static void exercise_defects(Driver&d,DefectDisk&disk,u32 variant,bool interrupt
         IfsFsAllocationRangeV2 a{};u32 n=0;
         OK(d.space->map(v,pos,&a,1,&n));REQUIRE(n==1&&a.length);return a;
     };
-    for(u64 pos=0;pos<info.total_bytes;){
+    const u64 start=across?(cluster*8-3)*cluster:0;
+    for(u64 pos=start;pos<info.total_bytes;){
         auto a=map(pos);
         if(a.state==IFS_FS_SPACE_FREE&&a.length>=8*cluster){free_at=pos;break;}
         pos+=a.length;
     }
-    REQUIRE(free_at&&!(free_at%cluster));
+    REQUIRE(free_at&&!(free_at%cluster)&&(!across||free_at==start));
     const auto saved=disk.image;
     const auto writes=disk.io.writes;
     disk.bad[0]=free_at+2*cluster-disk.sector;

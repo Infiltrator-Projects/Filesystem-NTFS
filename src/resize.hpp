@@ -31,10 +31,21 @@
         int stage(Attr file,u64 pos,const u8*next,u32 length){
             // The root index is read from its old allocation during
             // planning. Apply the cached $Bitmap length to the new copy.
-            if(file&&file.type()==indexdata)for(auto part=first;part;part=part->next){
-                if(!part->blocks||part->file.p!=file.p)continue;
-                if(pos>part->blocks*v.g.C||length>part->blocks*v.g.C-pos)return corrupt;
-                pos+=part->offset*v.g.C;file={};break;
+            if(file&&file.type()==indexdata){
+                // A page may cross several reservations. Translate each
+                // slice in VCN order. Never patch the old live page.
+                bool moved=false;
+                for(auto part=first;part;part=part->next){
+                    if(!part->blocks||part->file.p!=file.p)continue;
+                    moved=true;const u64 span=part->blocks*v.g.C;
+                    if(pos>=span){pos-=span;continue;}
+                    const u32 n=min(length,span-pos);
+                    TRY(stage({},part->offset*v.g.C+pos,next,n));
+                    length-=n;if(!length)return ok;
+                    if(next)next+=n;
+                    pos=0;
+                }
+                if(moved)return corrupt;
             }
             TRY(add(file,pos));auto&p=*last;
             TRY(p.before.alloc(v.h,length,false));
@@ -188,7 +199,7 @@
         }
         return corrupt;
     }
-    // Split a DATA extent when no single gap below the new end can
+    // Split a DATA or directory extent when no single gap below the new end can
     // hold it. Preserve the virtual holes, including compression padding.
     // Read only old locations and never reserve a retired live cluster.
     int split_destination(SizeChange&edit,Attr a,u8*image,u8*out,u64 target,u8*next){
@@ -204,7 +215,7 @@
                     mark(next,at,true);++at;
                 }
                 const u64 length=at-start;
-                TRY(pieces.append(start,length));TRY(edit.add({},start,length,from));
+                TRY(pieces.append(start,length));TRY(edit.add(a,start,length,from));
                 from+=length;left-=length;
             }
             return ok;
@@ -241,8 +252,9 @@
                 if(system&&(a.type()!=stream||a.p[9]||r16(a.p+12)))return ok;
                 if(r16(a.p+12)&&!a.mapped()&&r16(a.p+12)!=encrypted)return ok;
                 if(r64(a.p+24)==UINT64_MAX)return ok;
-                // This driver also bounds the logical run span on open.
-                if(r64(a.p+24)>=target)return denied;
+                // Use the same virtual ceiling as a cold mount. A sparse
+                // DATA hole can extend far beyond both physical volumes.
+                if(r64(a.p+24)>=a.vcn_limit(target))return denied;
                 bool crosses=false;u64 physical=0;
                 TRY(a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return a.mapped()?ok:corrupt;
@@ -262,7 +274,7 @@
                 auto out=preview.p+pos;
                 if(!same(out,a.p,r32(a.p+4)))return corrupt;
                 u64 dest=0;int rc=reserve(physical,dest);
-                if(rc==full&&!directory){
+                if(rc==full){
                     TRY(split_destination(edit,a,preview.p,out,target,next));
                 }else{
                     if(rc)return rc==full?denied:rc;
