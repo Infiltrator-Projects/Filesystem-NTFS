@@ -55,9 +55,10 @@
         }
         return ok;
     }
+#include "leaf-repair.hpp"
     // The explicit repair leaves the FILE_NAME, all other attributes,
     // directory allocation, quota charges and child data in place. Only
-    // an unsplit, ordered resident leaf with space for the lost key fits.
+    // a validated leaf with space for the lost key is eligible.
     int restore_key(Volume&mounted,u64&fixed,u32 operation){
         if(count!=mounted.count||g.R!=mounted.g.R||g.C!=mounted.g.C||
            g.mft!=mounted.g.mft||g.bytes!=mounted.g.bytes||used.size!=mounted.used.size||
@@ -84,9 +85,8 @@
         if(!lost.name)return ok;
         const u32 parent=lost.parent,child=lost.child;
         const auto fn=lost.name.value();
-        if(parent<mirror_slots()||!user_record(parent)||listed(parent)||listed(child)||
+        if((parent!=5&&(parent<mirror_slots()||!user_record(parent)))||listed(parent)||listed(child)||
            r16(rec(child)+18)!=1||fn[65]==2||r16(lost.name.p+12)||
-           logical_attr(parent,indexdata,"$I30")||logical_attr(parent,bits,"$I30")||
            (!nt4&&(logical_attr(parent,reparse)||logical_attr(child,reparse))))return unsupported;
         char name[768];TRY(decode(fn+66,fn[64],name,sizeof name));
         if(equal(name,".")||equal(name,".."))return corrupt;
@@ -95,7 +95,10 @@
         if(rc!=missing)return rc?rc:corrupt;
         auto root=attr(rec(parent),rootkey,"$I30");
         if(!root||root.remote()||root.size()<48||r16(root.p+12)||
-           r32(root.value()+4)!=1||root.value()[28])return unsupported;
+           r32(root.value()+4)!=1)return unsupported;
+        if(root.value()[28]||logical_attr(parent,indexdata,"$I30")||logical_attr(parent,bits,"$I30"))
+            return restore_leaf(mounted,fixed,lost,root);
+        if(parent==5)return unsupported;
         auto index=root.value()+16;
         const u32 size=r32(index+4),used_bytes=r32(rec(parent)+24);
         if(size!=root.size()-16||size!=r32(index+8)||r32(index)!=16||

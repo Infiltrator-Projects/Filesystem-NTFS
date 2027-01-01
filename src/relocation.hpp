@@ -27,8 +27,8 @@
         return !r32(p)||r32(p)==UINT32_MAX||same(p,"BAAD",4);
     }
     // Only a uniform erased prefix can extend past the signature.
-    // Preserve the sequence, record body and every protected sector
-    // trailer as independent evidence. Never combine with a torn sector.
+    // The update array, record body and every protected trailer must
+    // agree. Longer losses also need an independent root reference.
     static bool erased_prefix(const u8*p,u32 n){
         if(*p&&*p!=255)return false;
         for(u32 i=1;i<n;i++)if(p[i]!=*p)return false;
@@ -40,6 +40,13 @@
             if(!same(source,"FILE",4))return corrupt;
             for(u32 n=4;n<=16;n*=2)
                 if((n==4||erased_prefix(before,n))&&same(before+n,source+n,g.R-n))return ok;
+            // Only entire groups of fields. A surviving sequence that
+            // disagrees with the copy is not evidence of header loss.
+            const u32 usa=r16(source+4);
+            if(usa!=42&&usa!=48)return corrupt;
+            for(u32 n=24;n<=usa;n+=8)
+                if(erased_prefix(before,n)&&same(before+n,source+n,g.R-n))return ok;
+            if(usa==42&&erased_prefix(before,usa)&&same(before+usa,source+usa,g.R-usa))return ok;
             return corrupt;
         }
         if(!same(before,source,510))return corrupt;
@@ -77,6 +84,28 @@
         }
         memcpy(p,next,g.R);return validate(p,slot);
     }
+    // After binding the complete table, corroborate each lost sequence
+    // with one exact root index key. entries() verifies the on-disk
+    // 48-bit file number and 16-bit sequence before the callback.
+    int corroborate_headers(const MirrorPlan&plan)const{
+        for(u32 i=0;i<plan.before.size/g.R;i++){
+            const auto prev=plan.before.p+u64(i)*g.R,next=plan.after.p+u64(i)*g.R;
+            if(!lost_signature(prev)||same(prev,next,g.R)||same(prev+16,next+16,g.R-16))continue;
+            if(i>=recovery_slots()||i>=12||i==5||!active(i)||r64(rec(i)+32)||
+               !r16(rec(i)+16)||r16(rec(i)+18)!=1||r16(next+16)!=r16(rec(i)+16))return corrupt;
+            const auto name=logical_attr(i,filename);
+            if(!valid_name(name)||r64(name.value())!=reference(rec(5)))return corrupt;
+            u32 matches=0;
+            TRY(entries(5,[&](u32 id,const u8*k){
+                if(id!=i)return ok;
+                if(r64(k)!=reference(rec(5))||k[64]!=name.value()[64]||
+                   !same(k+64,name.value()+64,2+2u*k[64]))return corrupt;
+                ++matches;return ok;
+            }));
+            if(matches!=1)return corrupt;
+        }
+        return ok;
+    }
     int prove_primary(){
         if(dirty||log_active||backup.damaged||boot_repair.before.p)return corrupt;
         for(u64 at=0;at<primary.before.size;at+=g.sector){
@@ -85,6 +114,7 @@
         }
         TRY(verify(g.mft*g.C,primary.before.p,primary.before.size));
         TRY(verify(g.mirror*g.C,primary.after.p,primary.after.size));
+        TRY(corroborate_headers(primary));
         // Validate the repaired view with all ownership maps and native
         // restart records before making it eligible for explicit repair.
         TRY(load_through(count));TRY(audit(false,true));

@@ -47,7 +47,7 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
-            for test in pending-group log-wrap mft-capacity windowed usn-v4; do
+            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair; do
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule "tests/$test.cpp" -ldl -o "build/$test"
               "build/$test" "$so"
             done
@@ -344,7 +344,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Relocate the bitmap and clean log into fragmented gaps during shrink, move listed system data and support 32 selectable code pages for DOS aliases and extended attributes."
+              --notes "Recover verified system headers and restore missing directory entries in existing external index leaves."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

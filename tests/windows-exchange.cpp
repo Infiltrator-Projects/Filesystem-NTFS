@@ -493,6 +493,7 @@ int main(int argc,char**argv){
             std::puts("Windows EFS envelope preserved and access without credentials denied PASS");
         }
         if(argc==6&&(!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea"))){
+            mirror_repair(driver,disk,1);
             lost_key(driver,disk);
             windows_names(driver,disk,1);
             point_edits(driver,disk);

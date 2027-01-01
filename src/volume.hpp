@@ -421,6 +421,7 @@ struct Volume : Session {
             if(boot_repair.before.p)return prove_boot();
             if(backup.damaged){
                 if(dirty||log_active)return corrupt;
+                TRY(corroborate_headers(backup));
                 TRY(load_through(count));TRY(audit(false,true));
                 if(dirty||log_active)return corrupt;
                 dirty=true;

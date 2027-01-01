@@ -25,6 +25,40 @@ static void mirror_repair(Driver&driver,Disk&disk,u32 variant){
         REQUIRE(fixes==1&&disk.io.writes==start+1&&disk.image==clean);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    // Erase complete fields through the start of the USA. This removes
+    // the FILE sequence. The root index must independently agree on it.
+    for(u64 pos:{mft,mirror})for(u32 id=0;id<4;id++){
+        const u64 at=pos+id*rs,other=(pos==mft?mirror:mft)+id*rs;
+        const u32 head=clean[at+4];REQUIRE(head==42||head==48);
+        for(u32 n:{24u,32u,40u,head}){
+            const u8 fill=(id+n/8)%2?255:0;
+            auto start=disk.io.writes;
+            std::memset(disk.image.data()+at,fill,n);
+            disk.image[at+head]^=4;
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
+            disk.image[at+head]^=4;
+            disk.image[other+16]^=0x40;
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
+            disk.image[other+16]^=0x40;
+            OK(c->mount(&rw,&v,&info));REQUIRE(disk.io.writes==start);
+            OK(driver.v->repair(v,0,&fixes));
+            REQUIRE(fixes==1&&disk.io.writes==start+1&&disk.image==clean);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+    }
+    for(bool barrier:{false,true}){
+        std::memset(disk.image.data()+mft,0,clean[mft+4]);
+        OK(c->mount(&rw,&v,&info));
+        if(barrier)disk.fail_flush=disk.io.flushes+1;
+        else disk.fail_write=disk.io.writes+1;
+        REQUIRE(driver.v->repair(v,0,&fixes)==IFS_FS_IO_ERROR&&!fixes);
+        REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+        disk.fail_write=disk.fail_flush=0;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+        REQUIRE(fixes==u64(!barrier)&&disk.image==clean);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::printf("NTFS variant %u sector %u root-confirmed primary and mirror headers, 32 losses and 2 cold retries PASS\n",variant,sector);
     auto damage=[&](){
         disk.image[mirror+510]^=1;
         std::memset(disk.image.data()+mirror+4*rs-512,255,512);
