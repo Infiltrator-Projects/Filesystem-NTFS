@@ -3,6 +3,14 @@
 #include "host.hpp"
 static void large_sparse(Driver&d,u32 revision,u32 sector,const char*image=nullptr){
     Disk disk(sector,16ull<<20);auto h=disk.host();auto c=d.c;
+    // Force a growth failure at the first mapping past 2,048 runs.
+    struct Failure {static bool& armed(){static bool value=false;return value;}};
+    h.allocate=[](void*context,size_t bytes)->void*{
+        if(Failure::armed()&&bytes==65536){Failure::armed()=false;return nullptr;}
+        auto p=std::malloc(bytes);
+        if(p)++static_cast<Disk*>(context)->allocated;
+        return p;
+    };
     auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
     OK(d.v->format(&h,revision,"Virtual",0));OK(c->mount(&h,&v,&info));
@@ -37,16 +45,29 @@ static void large_sparse(Driver&d,u32 revision,u32 sector,const char*image=nullp
     // then a whole extension record on the 512-byte sector fixture.
     if(sector==512){
         constexpr u64 base=1ull<<40;
-        for(u32 i=1;i<=473;i++){
+        constexpr u32 samples=2113;
+        for(u32 i=1;i<=samples;i++){
+            // Head, long hole, tail and two runs for each new sample.
+            if(i==1023){
+                Failure::armed()=true;
+                REQUIRE(c->write(v,path,base+8192*i,&i,4)==IFS_FS_NO_MEMORY&&!Failure::armed());
+                OK(c->unmount(v));REQUIRE(!disk.allocated);OK(c->mount(&h,&v,&info));
+                Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,path,&e));
+                REQUIRE(e.size_bytes==base+8192*(i-1)+4);
+                u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+            }
             OK(c->write(v,path,base+8192*i,&i,4));
             if(i%80==0){OK(c->unmount(v));OK(c->mount(&h,&v,&info));}
         }
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));
-        for(u32 i=1;i<=473;i++){
+        for(u32 i=1;i<=samples;i++){
             u32 value[2]={1,0};OK(c->read(v,path,base+8192*i-4,value,8));
             REQUIRE(!value[0]&&value[1]==i);
         }
+        std::vector<IfsFsExtentV2>map(2*samples+4);u32 entries=0;
+        OK(d.df->map(v,path,0,map.data(),map.size(),&entries));REQUIRE(entries==2*samples+3);
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        std::printf("Mapped %u runs after allocation failure and retry PASS\n",entries);
     }
     if(image){
         auto f=std::fopen(image,"wbx");REQUIRE(f);

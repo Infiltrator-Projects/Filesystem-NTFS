@@ -1,4 +1,40 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
+    // Only the host can associate a DOS drive or a Linux root with
+    // this partition. Do not infer either from names on the medium.
+    int link_path(const Buffer&raw,bool directory,Buffer&target,u32&size,bool&root)const{
+        TRY(target.alloc(h,24577,false));
+        TRY(decode_link(raw.p,raw.size,directory,(char*)target.p,target.size,&size));
+        if(!size)return corrupt;
+        auto p=target.p;
+        u32 skip=0;
+        if(r32(raw.p)==lx_tag){
+            if(p[0]=='/'){
+                if(!creation.lx_root)return unsupported;
+                skip=1;
+            }
+        }else{
+            // decode_link has checked lengths, tag and symbolic link flags.
+            const bool relative=r32(raw.p)==0xa000000c&&r32(raw.p+16)==1;
+            if(!relative){
+                if(!creation.link_drive)return unsupported;
+                const u32 prefix=size>=4&&same(p,"\\??\\",4)?4:0;
+                if(size<prefix+3||p[prefix+1]!=':'||p[prefix+2]!='\\')return unsupported;
+                u8 drive=p[prefix];
+                if(drive>='a'&&drive<='z')drive-='a'-'A';
+                if(drive!=creation.link_drive)return unsupported;
+                skip=prefix+3;
+            }else if(p[0]=='\\'){
+                if(!creation.link_drive)return unsupported;
+                skip=1;
+            }
+            for(u32 i=skip;i<size;i++)if(p[i]=='\\')p[i]='/';
+        }
+        root=skip!=0;
+        if(size>skip&&(p[skip]=='/'||p[skip]=='\\'))return unsupported;
+        for(u32 i=skip;i<size;i++)if(p[i]==':')return unsupported;
+        if(skip){size-=skip;memmove(p,p+skip,size+1);}
+        return ok;
+    }
     // Resolve only read handles, on this volume. The caller's original
     // absolute path must pass the ordinary component rules. A relative
     // target may include dot segments, interpreted in order after each
@@ -48,18 +84,10 @@
                 if(!user_record(slot)||listed(slot)||++hops>32)return unsupported;
                 if(hops==1)TRY(check_points());
                 Buffer raw;TRY(current_point(slot,raw));
-                const u32 tag=r32(raw.p);
-                const bool windows=tag==0xa000000c;
-                if(windows){
-                    if(raw.size<20||r32(raw.p+16)!=1)return unsupported;
-                }else if(tag!=lx_tag)return unsupported;
-                TRY(target.alloc(h,24577,false));u32 size=0;
-                TRY(decode_link(raw.p,raw.size,r16(rec(slot)+22)&2,(char*)target.p,target.size,&size));
-                if(!size||target.p[0]=='/'||target.p[0]=='\\')return unsupported;
-                for(u32 i=0;i<size;i++){
-                    if(target.p[i]==':')return unsupported;
-                    if(windows&&target.p[i]=='\\')target.p[i]='/';
-                }
+                u32 size=0;bool root=false;
+                TRY(link_path(raw,r16(rec(slot)+22)&2,target,size,root));
+                if(root)depth=0;
+                if(!size)continue; // Target is precisely the bound root.
                 // Preserve the unconsumed suffix. A second link may
                 // resolve in a different directory from the first one.
                 const u32 tail=len(next);

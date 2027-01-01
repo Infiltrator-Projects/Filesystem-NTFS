@@ -327,6 +327,32 @@ int main(int argc,char**argv){
     if(mixed){
         REQUIRE(argc==5);OK(c->unmount(v));migrated(driver,disk,argv[4]);return 0;
     }
+    if(returned&&argc==6&&(!std::strcmp(argv[5],"reparse")||!std::strcmp(argv[5],"reparse-ea"))){
+        auto handles=(const IfsFsHandlesV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_HANDLES);
+        char actual[128];u32 size=0;
+        OK(m->readlink(v,"/junction",actual,sizeof actual,&size));
+        REQUIRE(size==10&&actual[4]>='A'&&actual[4]<='Z');
+        OK(c->unmount(v));
+        const auto writes=disk.io.writes;
+        for(bool correct:{false,true}){
+            auto bound=ro;char policy[]="followlinks=A";
+            policy[12]=correct?actual[4]:(actual[4]=='A'?'B':'A');
+            bound.options_format_id="ntfs";bound.options_data=policy;bound.options_bytes=sizeof policy-1;
+            OK(c->mount(&bound,&v,&info));
+            void*token=nullptr;
+            const int status=handles->open(v,"/junction/proof.bin",IFS_FS_OPEN_READ,&token);
+            if(correct){
+                REQUIRE(!status&&token);
+                OK(handles->pread(v,token,0,buf,8,&count));REQUIRE(count==8&&!std::memcmp(buf,"windows!",8));
+                OK(handles->close(v,token));
+                OK(handles->open_dir(v,"/junction",&token));OK(handles->close_dir(v,token));
+                REQUIRE(handles->open(v,"/junction/proof.bin",IFS_FS_OPEN_READ|IFS_FS_OPEN_NOFOLLOW,&token)!=0&&!token);
+            }else REQUIRE(status==IFS_FS_UNSUPPORTED&&!token);
+            OK(c->unmount(v));REQUIRE(!disk.allocated&&disk.io.writes==writes);
+        }
+        std::puts("Windows junction read on bound drive and wrong-drive refusal PASS");
+        OK(c->mount(&ro,&v,&info));
+    }
     if(returned&&argc>=5)OK(driver.df->map(v,"/$LogFile",0,ext,128,&used));
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(returned&&argc>=5){

@@ -25,12 +25,12 @@ int main(int argc,char**argv){
         ntfs_inode*node=ntfs_pathname_to_inode(vol,NULL,"/virtual");CHECK(node);
         ntfs_attr*data=ntfs_attr_open(node,AT_DATA,AT_UNNAMED,0);
         const int64_t base=INT64_C(1)<<40;
-        CHECK(data&&data->data_size==base+8192*473+4);
+        CHECK(data&&data->data_size==base+8192*2113+4);
         char buf[8];
         CHECK(ntfs_attr_pread(data,0,4,buf)==4&&!memcmp(buf,"head",4));
         CHECK(ntfs_attr_pread(data,base/2,8,buf)==8&&!memcmp(buf,(char[8]){0},8));
         CHECK(ntfs_attr_pread(data,base+123,4,buf)==4&&!memcmp(buf,"tail",4));
-        for(uint32_t i=1;i<=473;i++){
+        for(uint32_t i=1;i<=2113;i++){
             uint32_t pair[2]={1,0};
             CHECK(ntfs_attr_pread(data,base+8192*i-4,8,pair)==8);
             CHECK(!pair[0]&&pair[1]==i);

@@ -31,7 +31,7 @@
     struct Spans {
         Buffer storage;Run*list=nullptr;u32 count=0;
         int init(const Host&host){
-            TRY(storage.alloc(host,2048*sizeof(Run),false));
+            TRY(storage.alloc(host,64*sizeof(Run),false));
             list=(Run*)storage.p;return ok;
         }
         int append(u64 at,u64 n){
@@ -42,7 +42,18 @@
                     prev.count+=n;return ok;
                 }
             }
-            if(count==2048)return full;
+            // Grow only for a distinct mapping. Keep the old array alive
+            // until the entire replacement has been allocated and copied.
+            if(count==storage.size/sizeof(Run)){
+                if(count>UINT32_MAX/2||storage.size>SIZE_MAX/2)return full;
+                const auto&host=*storage.owner;
+                if(cancelled(host))return busy;
+                auto next=(u8*)host.allocate(host.context,storage.size*2);
+                if(!next)return nomem;
+                memcpy(next,list,storage.size);
+                host.release(host.context,storage.p);
+                storage.p=next;storage.size*=2;list=(Run*)next;
+            }
             list[count++]={at,n};return ok;
         }
     };

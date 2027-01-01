@@ -19,6 +19,13 @@ static void relative_links(Driver&d,u32 sector,u32 variant){
     lx("/colon","docs/naïve:private");lx("/bad-dir","docs/naïve/../naïve");
     OK(m->symlink(v,"/other","circle"));OK(m->symlink(v,"/windows","relative/up/naïve"));
     OK(m->symlink(v,"/drive","C:/docs/naïve"));OK(m->symlink(v,"/chain","bridge"));
+    lx("/relative/lx","/docs");lx("/lxroot","/");lx("/lx-unc","//docs/naïve");
+    lx("/lx-escape","/../docs/naïve");lx("/switch","/relative/drive");
+    OK(m->symlink(v,"/relative/drive","c:/docs"));OK(m->symlink(v,"/droot","c:/"));
+    OK(m->symlink(v,"/other-drive","D:/docs/naïve"));OK(m->symlink(v,"/stream","c:/docs/naïve:stream"));
+    OK(m->symlink(v,"/escape-drive","c:/../docs/naïve"));OK(m->symlink(v,"/metadata","c:/$MFT"));
+    OK(m->symlink(v,"/unc",R"(\??\UNC\host\remote\file)"));
+    OK(m->symlink(v,"/loop","c:/loop"));
     const u32 read=IFS_FS_OPEN_READ;
     REQUIRE(f->open(v,"/chain",read,&token)==IFS_FS_UNSUPPORTED&&!token);
     OK(c->unmount(v));
@@ -43,9 +50,37 @@ static void relative_links(Driver&d,u32 sector,u32 variant){
         REQUIRE(disk.io.writes==before);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    for(const char*policy:{"followlinks=c","followlinks,lxroot","followlinks=C,lxroot,win32names=100"}){
+        const bool dos=policy[11]=='=',linux_root=std::strstr(policy,"lxroot");
+        for(auto host:{&h,&ro}){
+            host->options_data=policy;host->options_bytes=std::strlen(policy);
+            OK(c->mount(host,&v,&info));const auto before=disk.io.writes;
+            auto expect=[&](const char*path,bool allowed){
+                const int status=f->open(v,path,read,&token);
+                if(!allowed){REQUIRE(status&&!token);return;}
+                REQUIRE(!status&&token);char data[4];u32 bytes=0;
+                OK(f->pread(v,token,0,data,4,&bytes));REQUIRE(bytes==4&&!std::memcmp(data,"text",4));
+                OK(f->close(v,token));
+                REQUIRE(f->open(v,path,read|IFS_FS_OPEN_NOFOLLOW,&token)!=0&&!token);
+                REQUIRE(f->open(v,path,IFS_FS_OPEN_WRITE|IFS_FS_OPEN_TRUNCATE,&token)!=0&&!token);
+            };
+            for(const char*path:{"/drive","/relative/drive/naïve","/droot/docs/naïve"})expect(path,dos);
+            for(const char*path:{"/absolute","/relative/lx/naïve","/lxroot/docs/naïve"})expect(path,linux_root);
+            expect("/switch/naïve",dos&&linux_root);
+            for(const char*path:{"/other-drive","/stream","/unc","/escape-drive","/metadata","/loop","/lx-unc","/lx-escape"})
+                expect(path,false);
+            OK(f->open_dir(v,dos?"/droot":"/lxroot",&token));OK(f->close_dir(v,token));
+            REQUIRE(disk.io.writes==before);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+    }
+    for(const char*bad:{"followlinks=","followlinks=1","followlinks=C:","followlinks=cc","lxroot","followlinks,lxroot,lxroot"}){
+        ro.options_data=bad;ro.options_bytes=std::strlen(bad);
+        REQUIRE(c->mount(&ro,&v,&info)!=0&&!v&&!disk.allocated);
+    }
     const char short_path[]="followlinks,win32names=7";
     ro.options_data=short_path;ro.options_bytes=sizeof short_path-1;
     OK(c->mount(&ro,&v,&info));REQUIRE(f->open(v,"/chain",read,&token)==IFS_FS_INVALID&&!token);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
-    std::printf("NTFS %u sector %u opt-in relative links, nested paths, directory, boundaries and cycles PASS\n",variant,sector);
+    std::printf("NTFS %u sector %u relative and root-bound Windows and LX links, nested paths, directory, boundaries and cycles PASS\n",variant,sector);
 }

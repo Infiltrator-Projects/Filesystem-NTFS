@@ -118,7 +118,9 @@
         const u32 header=align(48+2*(g.R/512+1),8)+8+align(72+2*units,8);
         if(header+18>g.R)return full;
         // Seventeen bytes suffice even for a full-width length and delta.
-        const u32 capacity=max(1,ceildiv(runs.count,(g.R-header-1)/17));
+        // Each continuation requires at least one 32-byte list slot.
+        // Limit the pessimistic staging estimate to representable slots.
+        const u32 capacity=min(256*1024/32,max(1,ceildiv(runs.count,(g.R-header-1)/17)));
         TRY(storage.alloc(h,u64(capacity)*g.R,false));
         u64 vcn=0,live=0;u32 at=0;parts=0;
         do{
