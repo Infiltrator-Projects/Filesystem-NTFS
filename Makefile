@@ -15,7 +15,7 @@ LINK := -shared -nostdlib -Wl,--version-script=module/v2-only.map,-z,defs,-z,now
 ifeq ($(PROFILE),portable)
 OPT := -O2 -march=x86-64 -mtune=generic
 else ifeq ($(PROFILE),aggressive)
-OPT := -O3 -march=native -mtune=native -flto
+OPT := -O3 -march=native -mtune=native -flto=auto
 else
 $(error Unknown build profile)
 endif
