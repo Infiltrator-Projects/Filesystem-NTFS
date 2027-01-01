@@ -1,11 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Bound each storage-management process. A hung VHD setup must not
 # consume the whole Actions job or hide the name of the affected image.
-param([Parameter(Mandatory)][ValidateSet('units-8192','units-65536','units-131072','units-2097152')][string]$Group)
+param([Parameter(Mandatory)][ValidateSet('journal','earlier','quota','provider','units-8192','units-65536','units-131072','units-2097152')][string]$Group)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$unit = $Group.Substring(6)
-foreach ($kind in "reference-$unit","large-$unit") {
+# Keep the native volume and its dependent EFS fixture in one process.
+# These other groups have independent VHDs, each with a unique work directory.
+$kinds = switch ($Group) {
+    'journal' { 'journal'; 'journal-native'; 'ranges' }
+    'earlier' { 'early-30'; 'early-12' }
+    'quota' { 'quota'; 'quota-native' }
+    'provider' { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
+    default {
+        $unit = $Group.Substring(6)
+        "reference-$unit"; "large-$unit"
+    }
+}
+foreach ($kind in $kinds) {
     $phase = Join-Path $env:RUNNER_TEMP ("ntfs-" + [guid]::NewGuid().ToString('N'))
     try {
         for ($attempt=1; $attempt -le 2; $attempt++) {
@@ -16,7 +27,9 @@ foreach ($kind in "reference-$unit","large-$unit") {
             $proc = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList $argsList -PassThru -NoNewWindow
             if ($proc.WaitForExit(90000)) {
                 if ($proc.ExitCode -ne 0) { throw "$kind failed with code $($proc.ExitCode)" }
-                if ((Get-Item -LiteralPath "media/$kind-return.img").Length -ne 128MB) {
+                # The three MFT fixtures are checked on Windows only.
+                if ($kind -notin 'mft-512','mft-full-512','mft-external-512' -and
+                    (Get-Item -LiteralPath "media/$kind-return.img").Length -ne 128MB) {
                     throw "Missing or incomplete $kind exchange"
                 }
                 break

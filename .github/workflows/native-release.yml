@@ -151,7 +151,7 @@ jobs:
       - name: Check disposable VHDs with native Windows NTFS
         shell: pwsh
         run: |
-          if ('${{ matrix.group }}' -like 'units-*') {
+          if ('${{ matrix.group }}' -ne 'native') {
             ./tests/windows-units.ps1 -Group ${{ matrix.group }}
           } else {
             ./tests/windows-vhd.ps1 -Group ${{ matrix.group }}

@@ -215,8 +215,9 @@ $kinds = @(
     if ($Group -in 'all','native') { 'efs' }
 )
 if ($Only) {
-    if ($Group -notlike 'units-*' -or $Only -notin $kinds -or !$PhaseFile -or $VerifyReturn) {
-        throw 'Invalid isolated allocation-size image'
+    if (($Group -notlike 'units-*' -and $Group -notin 'journal','earlier','quota','provider') -or
+        $Only -notin $kinds -or !$PhaseFile -or $VerifyReturn) {
+        throw 'Invalid isolated Windows image'
     }
     $kinds = @($Only)
 }
@@ -858,6 +859,7 @@ foreach ($kind in $kinds) {
             }
             if ([IO.File]::ReadAllText($path) -cne 'windows!' -or [IO.File]::ReadAllText($stream) -cne 'reply') { throw 'Windows update failed' }
         }
+        if ($PhaseFile) { [IO.File]::WriteAllText($PhaseFile,'CHKDSK') }
         Write-Output "Running read-only CHKDSK on $kind"
         chkdsk.exe $drive
         if ($LASTEXITCODE -ne 0) {
