@@ -93,14 +93,14 @@
             return ok;
         };
         TRY(plan(false));
-        // One physically contiguous, sector-aligned page only.
-        u64 location=0;
-        TRY(file_runs(pages,[&](u64 v,u64 l,u64 n,bool hole){
-            if(hole)return corrupt;
-            if(offset>=v*g.C&&offset+block<=(v+n)*g.C)location=l*g.C+offset-v*g.C;
-            return ok;
-        }));
-        if(!location||location%g.sector)return unsupported;
+        // The INDX block can cross mapping pairs. Re-read through the
+        // same validated, fully allocated mapping before and after I/O.
+        if(offset%g.sector||g.C%g.sector)return unsupported;
+        Buffer readback;TRY(readback.alloc(h,block,false));
+        auto compare_page=[&](const u8*expected){
+            TRY(transfer(pages,offset,readback.p,block));
+            return same(readback.p,expected,block)?ok:io;
+        };
         LostKey check_key;TRY(check_names(&check_key));
         if(check_key.name.p!=lost.name.p||check_key.parent!=parent||check_key.child!=lost.child)return corrupt;
         Buffer current;TRY(current.alloc(h,g.R,false));
@@ -109,11 +109,11 @@
             TRY(transfer(attr(rec(0),stream),u64(id)*g.R,current.p,g.R));
             TRY(validate(current.p,id));if(!same(current.p,rec(id),g.R))return corrupt;
         }
-        TRY(plan(true));TRY(verify(location,before.p,block));
+        TRY(plan(true));TRY(compare_page(before.p));
         if(cancelled(h))return busy;
         mounted.failed=true;
-        auto publish=[&](const u8*value){
-            TRY(write(location,value,block));TRY(flush());return verify(location,value,block);
+        auto publish=[&](u8*value){
+            TRY(transfer(pages,offset,value,block,true));TRY(flush());return compare_page(value);
         };
         int rc=publish(encoded.p);
         if(!rc)rc=check();

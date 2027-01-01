@@ -447,9 +447,10 @@
             return unsupported;
         if((staged||activating)&&!directory_update)
             for(u32 j=0;j<n;j++)if(changes[j].kind==11)return unsupported;
-        // A logged EOF change is a closed, single-transaction set.
+        // A logged metadata or EOF change is a closed, single-transaction set.
         // All link names and index offsets must be proven from the live
-        // MFT. Only the two times and two sizes may change in each copy.
+        // MFT. A basic-information change and a size change have
+        // different allowed spans. Require a single complete family.
         // No directory address or namespace bytes are supplied by redo.
         if(directory_update){
             if(used_slots!=1||!slots[0].forgotten||!slots[0].committed||tracking||
@@ -457,10 +458,19 @@
             const auto&write=changes[0];const u32 id=write.id;
             auto r=rec(id);auto data=attr(r,stream),si=attr(r,standard);
             if(!data||r16(data.p+12)||listed(id)||r64(r+32)||
-               !si||si.remote()||si.size()<36||r32(si.value()+32)&0xa01||
-               write.offset!=u32(data.p-r))return unsupported;
-            u64 length,allocation;
-            if(data.remote()){
+               !si||si.remote()||si.size()<36)return unsupported;
+            const bool basic=write.offset==u32(si.p-r);
+            u64 length=0,allocation=0;
+            u32 delta=0;
+            if(basic){
+                if(write.kind!=7||write.within!=r16(si.p+20)||write.newlen!=36||write.oldlen!=36)
+                    return unsupported;
+                const auto flags=r32(write.before+32);
+                delta=flags^r32(write.after+32);
+                if((flags&0x4e00u)||(delta&~0x3127u)||
+                   ((flags&1)&&(delta!=1||!same(write.before,write.after,32))))return unsupported;
+            }else if(write.offset!=u32(data.p-r)||(r32(si.value()+32)&0xa01))return unsupported;
+            else if(data.remote()){
                 if(write.kind!=11||data.p[9]||r64(data.p+16))return unsupported;
                 const auto before=write.before,after=write.after;
                 length=r64(after+16);allocation=r64(data.p+40);
@@ -481,7 +491,7 @@
                 allocation=align(length,8);
             }
             u32 step=1;const u8*times=nullptr;
-            if(changes[step].id==id&&changes[step].offset==u32(si.p-r)){
+            if(!basic&&changes[step].id==id&&changes[step].offset==u32(si.p-r)){
                 const auto&edit=changes[step++];
                 if(edit.kind!=7||edit.within!=u32(r16(si.p+20))+8||
                    edit.newlen!=16||edit.oldlen!=16)return corrupt;
@@ -498,6 +508,12 @@
                     if(edit.kind!=kind||edit.id!=slot||edit.offset!=u32(a.p-rec(slot))||
                        edit.within!=within||edit.newlen!=56||edit.oldlen!=56)return corrupt;
                     const auto old=edit.before,after=edit.after;
+                    if(basic){
+                        if(!same(after,write.after,32)||!same(after+32,old+32,16)||
+                           r32(after+48)!=((r32(old+48)&~delta)|(r32(write.after+32)&delta))||
+                           !same(after+52,old+52,4))return corrupt;
+                        return ok;
+                    }
                     if(!same(after,old,8)||!same(after+24,old+24,8)||!same(after+48,old+48,8)||
                        !same(after+8,times?times:old+8,16)||r64(after+32)!=allocation||
                        r64(after+40)!=length)return corrupt;
@@ -583,7 +599,8 @@
             if(!a||a.remote()||r16(a.p+12))return unsupported;
             const u32 begin=op.within,value=r16(a.p+20);
             if(a.type()!=stream&&!(directory_update&&a.type()==filename)){
-                if(a.type()!=standard||r64(r+32)||from!=to||begin+to>value+32)return unsupported;
+                const bool basic=directory_update && (&op==changes) && begin==value && to==36;
+                if(a.type()!=standard||r64(r+32)||from!=to||begin+to>value+(basic?36u:32u))return unsupported;
             }
             if(begin<value||begin+from>value+a.size()||
                !same(a.p+begin,before,from))return corrupt;

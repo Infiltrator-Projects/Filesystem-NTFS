@@ -62,25 +62,29 @@
     // Keep that checkpoint and its restart client intact until the redo
     // and undo images are durable. Nothing is stored outside $LogFile.
     int log_stream_change(u32 id,Attr a,u64 offset,const void*data,u32 bytes,
-                     const StreamKey*key=nullptr,bool remove=false,bool resize=false,u64 valid=0){
+                     const StreamKey*key=nullptr,bool remove=false,bool resize=false,u64 valid=0,const u8*basic=nullptr){
         if(id<27||!user_record(id)||r16(rec(id)+22)!=1||nt4||
            g.R>g.C||g.C>4096||journal_slot||dirty||log_active)return unsupported;
         if(a&&(a.type()!=stream||r16(a.p+12)))return unsupported;
         if(!key&&(!a||remove))return unsupported;
         const bool external=a&&a.remote();
-        if(external){
+        if(basic){
+            if(!a||tracking||short_files||mixed_files||listed(id)||r64(rec(id)+32))return unsupported;
+        }else if(external){
             if(!resize||key||bytes||remove||a.p[9]||r64(a.p+16)||offset>r64(a.p+40))
                 return unsupported;
         }else if(offset>g.R||bytes>g.R-offset)return unsupported;
-        if(a&&!remove&&!resize&&!bytes)return ok;
+        if(!basic&&a&&!remove&&!resize&&!bytes)return ok;
         if(valid&&(!external||!resize||offset!=a.size()||valid<=a.initial()||valid>offset))return invalid;
         if(resize&&!valid&&offset==a.size())return ok;
         const bool eof=!key&&(resize||offset+bytes>a.size());
         TRY(load_through(count));
         auto si=attr(rec(id),standard);
-        if(!si||si.remote()||si.size()<36||r32(si.value()+32)&0x4401)return unsupported;
+        if(!si||si.remote()||si.size()<36||r32(si.value()+32)&(basic?0x4e00u:0x4401u))return unsupported;
         LogChange change{};Buffer payload;u8 sizes[48]{};
-        if(!a||remove||eof||offset+bytes>a.size()){
+        if(basic){
+            change={7,id,u32(si.p-rec(id)),r16(si.p+20),basic,36,si.value(),36};
+        }else if(!a||remove||eof||offset+bytes>a.size()){
             // Size changes must fit the base record and must not bypass
             // a list, active quota tracking or compression policy.
             if(tracking||short_files||mixed_files||listed(id)||r32(si.value()+32)&0xa00)
@@ -191,13 +195,13 @@
         };
         TRY(update(change));
         u8 times[16]{};
-        if(h.realtime_ns){
+        if(!basic&&h.realtime_ns){
             const u64 now=stamp(h);w64(times,now);w64(times+8,now);
             const LogChange stamp_edit{7,id,u32(si.p-rec(id)),u32(r16(si.p+20)+8),
                                        times,16,si.value()+8,16};
             TRY(update(stamp_edit));
         }
-        if(eof){
+        if(eof||basic){
             const u64 length=offset+bytes,allocated_size=external?r64(a.p+40):align(length,8);
             u32 links=0;
             TRY(visit(rec(id),g.R,[&](Attr fn){
@@ -206,8 +210,16 @@
                 TRY(log_name_index(id,fn,parent,root,entry));
                 auto duplicate=[&](u32 op,u32 slot,Attr a,u32 within,const u8*old){
                     u8 fresh[56];memcpy(fresh,old,56);
-                    if(h.realtime_ns)memcpy(fresh+8,times,sizeof times);
-                    w64(fresh+32,allocated_size);w64(fresh+40,length);
+                    if(basic){
+                        // Refresh only timestamps and mutable file flags.
+                        // Each index retains its own size and EA cache.
+                        memcpy(fresh,basic,32);
+                        const auto delta=r32(si.value()+32)^r32(basic+32);
+                        w32(fresh+48,(r32(old+48)&~delta)|(r32(basic+32)&delta));
+                    }else{
+                        if(h.realtime_ns)memcpy(fresh+8,times,sizeof times);
+                        w64(fresh+32,allocated_size);w64(fresh+40,length);
+                    }
                     return update({op,slot,u32(a.p-rec(slot)),within,fresh,56,old,56});
                 };
                 TRY(duplicate(7,id,fn,r16(fn.p+20)+8,fn.value()+8));

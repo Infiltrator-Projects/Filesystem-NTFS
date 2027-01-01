@@ -679,7 +679,10 @@
             Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j,true));
             auto a=attr(p,stream);
             if(!a||!a.remote()||r16(a.p+12)||a.initial()!=a.size()||a.size()<r64(j.info.value()+8)||
-               ch.offset>a.size()||ch.count>a.size()-ch.offset||links!=1)return unsupported;
+               ch.offset>a.size()||(ch.offset<a.size()&&ch.count>a.size()-ch.offset)||links!=1)
+                return unsupported;
+            // Only a pure append has an unambiguous DATA_EXTEND reason.
+            // A write beginning before EOF must end at or before EOF.
             const u64 unit=r64(j.info.value()+16);
             const u64 end=align(ch.offset+ch.count,unit);
             if(end>INT64_MAX||end<=ch.offset)return unsupported;

@@ -108,7 +108,9 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         const auto initial=disk.image;
         const u64 off=3*65536-1,begin=journal[2];
         OK(c->mount(&rw,&v,&info));
-        REQUIRE(c->write(v,"/ranges.bin",8ull<<20,"x",1)==IFS_FS_UNSUPPORTED);
+        const u64 eof=8ull<<20;
+        REQUIRE(c->write(v,"/ranges.bin",eof+1,"x",1)==IFS_FS_UNSUPPORTED);
+        REQUIRE(c->write(v,"/ranges.bin",eof-1,"xy",2)==IFS_FS_UNSUPPORTED);
         REQUIRE(disk.io.writes==writes);
         auto before=disk.io;
         OK(c->write(v,"/ranges.bin",off,"abc",3));
@@ -150,6 +152,23 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         }
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
+        // Append into a new pair of tracking units. Keep the exact
+        // windows-generated journal prefix across a second cold mount.
+        const auto extension_start=journal[2];
+        std::vector<u8> append(65537,0x65),returned(append.size());append.back()=0x79;
+        OK(c->mount(&rw,&v,&info));
+        OK(c->write(v,"/ranges.bin",eof,append.data(),append.size()));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        OK(c->read(v,"/ranges.bin",eof,returned.data(),returned.size()));REQUIRE(append==returned);
+        OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
+        OK(read(extension_start,sizeof records));REQUIRE(used==248&&fs::r64(records)==journal[2]);
+        REQUIRE(fs::r32(first+40)==2&&fs::r16(detail+4)==4&&fs::r32(detail+48)==0x80000002);
+        REQUIRE(fs::r64(detail+64)==eof&&fs::r64(detail+72)==131072);
+        REQUIRE(fs::r64(detail+8)==fs::r64(first+8)&&fs::r64(detail+8)==fs::r64(last+8));
+        REQUIRE(fs::r32(last+40)==0x80000002&&fs::r64(last+24)+80==journal[2]);
+        OK(m->get_xattr(v,"/ranges.bin","system.ntfs_usn",&file_usn,8,&used));
+        REQUIRE(file_usn==fs::r64(last+24));OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
         if(output){
             auto out=std::fopen(output,"wb");REQUIRE(out);
             REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
@@ -188,6 +207,21 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
             interrupt(1,false,partial);interrupt(writes_used/2,false,partial);
             for(u64 j=0;j<24;j++)interrupt(writes_used-j,false,partial);
         }
+        disk.image=initial;disk.io={};OK(c->mount(&rw,&v,&info));disk.io={};
+        OK(c->write(v,"/ranges.bin",eof,append.data(),append.size()));
+        const auto cost=disk.io;OK(c->unmount(v));
+        for(bool flush:{true,false})for(u64 at=1;at<=(flush?cost.flushes:cost.writes);at++){
+            disk.image=initial;disk.io={};OK(c->mount(&rw,&v,&info));disk.io={};
+            (flush?disk.fail_flush:disk.fail_write)=at;
+            REQUIRE(c->write(v,"/ranges.bin",eof,append.data(),append.size())==IFS_FS_IO_ERROR);
+            disk.fail_flush=disk.fail_write=0;c->unmount(v);REQUIRE(!disk.allocated);
+            OK(c->mount(&ro,&v,&info));
+            Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,"/ranges.bin",&e));REQUIRE(e.size_bytes==eof);
+            OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));REQUIRE(journal[2]==begin);
+            OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+        std::printf("USN V4 DATA_EXTEND 65537 bytes, two units and %llu interruptions PASS\n",
+                    (unsigned long long)(cost.writes+cost.flushes));
         // A second fault during rollback cannot be reported as a clean
         // mount. Preserve the dirty state until an independent recovery.
         disk.image=initial;disk.io={};

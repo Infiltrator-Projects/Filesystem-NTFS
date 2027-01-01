@@ -197,6 +197,14 @@
         const u32 links=r16(p+18);
         if(!links||links>g.R/88||r64(p+32))return unsupported;
         TRY(prepare_writer());
+        if(creation.resident_log&&n.type==file&&!policy&&!(delta&0xa00)){
+            auto si=attr(p,standard);
+            if(!si||si.remote()||si.size()<36)return corrupt;
+            u8 basic[36];memcpy(basic,si.value(),32);w32(basic+32,flags);
+            for(u32 i=0;i<4;i++)if(m.mask&time_masks[i])w64(basic+8*i,epoch+*values[i]/100);
+            if(same(basic,si.value(),36))return ok;
+            return log_stream_change(n.id,attr(p,stream),0,nullptr,0,nullptr,false,false,0,basic);
+        }
         EditSet t;TRY(t.prepare(*this,links+1));TRY(t.add(*this,n.id));
         auto b=build_record(t.record(0),n.id,r16(p+16),r16(p+22),links);
         Buffer envelope;

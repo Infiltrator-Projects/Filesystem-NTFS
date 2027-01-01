@@ -340,7 +340,15 @@
             }
             auto link=newname?newname:oldname?oldname:first;
             if(ranged){
-                if(reason!=1||!link)return unsupported;
+                if((reason!=1&&reason!=2)||!link)return unsupported;
+                if(reason==2){
+                    const auto prior=logical_attr(id,stream),next=attr(after,stream);
+                    if(!prior||!next||!next.remote()||next.initial()!=next.size()||
+                       next.size()<=prior.size()||r16(next.p+12))return corrupt;
+                    const u64 unit=r64(j.info.value()+16);
+                    if(t.range_start!=prior.size()/unit*unit||
+                       t.range_start+t.range_bytes!=align(next.size(),unit))return corrupt;
+                }
                 // Native NTFS writes a V2 reason, a V4 range and a V2
                 // close. The USN for each is its own offset in $J.
                 TRY(emit(link,reason));

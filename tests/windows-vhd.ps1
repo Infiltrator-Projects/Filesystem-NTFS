@@ -128,9 +128,13 @@ public static class NativeEA {
             if (!GetFileInformationByHandle(s.SafeFileHandle,info)) throw new IOException("Range file identity");
             id=((UInt64)BitConverter.ToUInt32(info,44)<<32)|BitConverter.ToUInt32(info,48);
             s.Position=3*65536-2;
-            if (s.Length!=8388608 || s.ReadByte()!=0 || s.ReadByte()!=97 ||
+            if (s.Length!=8388608+65537 || s.ReadByte()!=0 || s.ReadByte()!=97 ||
                 s.ReadByte()!=98 || s.ReadByte()!=99 || s.ReadByte()!=0)
                 throw new IOException("Wrong cross-unit overwrite");
+            s.Position=8388608;
+            for (int k=0;k<65536;k++)
+                if(s.ReadByte()!=0x65)throw new IOException("Incorrect extent data");
+            if(s.ReadByte()!=0x79||s.ReadByte()!=-1)throw new IOException("Incorrect extent end");
         }
         using (var vol=CreateFileW(@"\\.\"+drive,0x80000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
             if (vol.IsInvalid) throw new IOException("Open range volume " + Marshal.GetLastWin32Error());
@@ -142,6 +146,7 @@ public static class NativeEA {
                 throw new IOException("Range tracking policy not preserved " + Marshal.GetLastWin32Error());
             var input=Marshal.AllocHGlobal(48);
             try {
+                bool overwritten=false,extended=false;
                 var records=new byte[65536];
                 var cursor=BitConverter.ToInt64(state,8);
                 Marshal.WriteInt32(input,8,-1);
@@ -165,11 +170,15 @@ public static class NativeEA {
                         if (BitConverter.ToUInt16(records,i+4)==4 && size==80 &&
                             BitConverter.ToUInt64(records,i+8)==id &&
                             BitConverter.ToUInt64(records,i+16)==0 &&
-                            (BitConverter.ToUInt32(records,i+48)&1)!=0 &&
                             BitConverter.ToUInt16(records,i+60)==1 &&
                             BitConverter.ToUInt16(records,i+62)==16 &&
-                            BitConverter.ToInt64(records,i+64)==131072 &&
-                            BitConverter.ToInt64(records,i+72)==131072) return;
+                            BitConverter.ToInt64(records,i+72)==131072) {
+                            uint reason=BitConverter.ToUInt32(records,i+48);
+                            long start=BitConverter.ToInt64(records,i+64);
+                            if ((reason&1)!=0 && start==131072) overwritten=true;
+                            if ((reason&2)!=0 && start==8388608) extended=true;
+                            if (overwritten&&extended) return;
+                        }
                         i+=size;
                     }
                 }
@@ -387,7 +396,7 @@ foreach ($kind in $kinds) {
             Write-Output "Native quota exchange succeeded on $kind"
         } elseif ($VerifyReturn -and $kind -in 'ranges','ranges-native') {
             [NativeEA]::CheckRanges($drive)
-            Write-Output "Windows verified the 128 KiB USN extent, file identity and range policy on $kind"
+            Write-Output "Windows verified both 128 KiB USN ranges, overwrite, extension, file identity and range policy on $kind"
         } elseif ($kind -eq 'ranges') {
             fsutil.exe usn createjournal m=8388608 a=1048576 $drive
             if ($LASTEXITCODE -ne 0) { throw 'Native range journal creation failed' }

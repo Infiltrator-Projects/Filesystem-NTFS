@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "host.hpp"
 #include <string>
+#include <algorithm>
 static u64 get(const u8*p,u32 n=4){u64 x=0;std::memcpy(&x,p,n);return x;}
 static void fix(u8*p,u32 n,bool encode){
     auto usa=p+get(p+4,2);REQUIRE(get(p+6,2)==n/512+1);
@@ -36,11 +37,34 @@ static void exercise(Driver&driver,u32 sector,u32 variant,bool root){
     REQUIRE(a[8]);auto runs=a+get(a+32,2);
     const u64 lcn=get(runs+1+(*runs&15),*runs>>4);
     REQUIRE(lcn&&lcn*cluster+4096<=disk.image.size());
-    auto page=raw+lcn*cluster;fix(r,rs,true);
+    const bool split=variant==11;
+    const u32 block=split?2048:4096;
+    u32 count=0;
+    auto area=raw+lcn*cluster;
+    if(split){
+        // Rotate the allocated clusters by one. The first page now
+        // spans two runs, starting at the last physical cluster.
+        REQUIRE(*runs==0x21&&!runs[4]&&get(a+4)-(runs-a)>=8&&cluster==512);
+        count=runs[1];REQUIRE(count>=4&&count<128&&lcn+count<32768);
+        REQUIRE((lcn+count)*cluster<=disk.image.size());
+        std::rotate(area,area+cluster,area+count*cluster);
+        const u32 last=lcn+count-1;
+        runs[1]=1;runs[2]=u8(last);runs[3]=u8(last>>8);
+        runs[4]=0x11;runs[5]=u8(count-1);runs[6]=u8(1-count);runs[7]=0;
+    }
+    fix(r,rs,true);
+    std::vector<u8> buffer(block);auto page=buffer.data();
+    auto copy_page=[&](bool write){
+        for(u32 k=0;k<block;k++){
+            auto pos=split?(k+count*cluster-cluster)%(count*cluster):k;
+            if(write)area[pos]=page[k];else page[k]=area[pos];
+        }
+    };
+    copy_page(false);
     REQUIRE(!std::memcmp(page,"INDX",4)&&!page[36]);
     const auto clean=disk.image;
     auto damage=[&](u32 mode){
-        std::memcpy(raw,clean.data(),clean.size());fix(page,4096,false);
+        std::memcpy(raw,clean.data(),clean.size());copy_page(false);fix(page,block,false);
         auto index=page+24,first=index+get(index);
         while(first<index+get(index+4)-16&&first[80]!=181)first+=get(first+8,2);
         REQUIRE(first<index+get(index+4)-16);
@@ -57,7 +81,7 @@ static void exercise(Driver&driver,u32 sector,u32 variant,bool root){
             auto len=get(first+8,2);REQUIRE(len==get(item+8,2));
             for(u32 k=0;k<len;k++)std::swap(item[k],first[k]);
         }
-        fix(page,4096,true);
+        fix(page,block,true);copy_page(true);
     };
     u64 fixed=0,errors=0;
     for(u32 mode:{1u,2u,3u,4u}){
@@ -69,17 +93,19 @@ static void exercise(Driver&driver,u32 sector,u32 variant,bool root){
         }
         REQUIRE(!disk.allocated&&writes==disk.io.writes);
     }
-    for(u32 fail:{1u,2u,0u}){
+    for(u32 fail:{1u,2u,3u,0u}){
+        if(!split&&fail==3)continue;
         damage(0);const auto broken=disk.image;
         OK(c->mount(&h,&v,&info));disk.io={};
         REQUIRE(driver.v->check(v,0,&errors)==IFS_FS_CORRUPT&&errors==1);
         if(fail==1)disk.fail_write=1;
         if(fail==2)disk.fail_flush=1;
+        if(fail==3)disk.fail_write=2;
         const int rc=driver.v->repair(v,8,&fixed);disk.fail_write=disk.fail_flush=0;
         if(fail)REQUIRE(rc==IFS_FS_IO_ERROR&&!fixed&&disk.image==broken);
         else{
-            OK(rc);REQUIRE(fixed==1&&disk.io.writes==1);
-            OK(driver.v->repair(v,8,&fixed));REQUIRE(!fixed&&disk.io.writes==1);
+            OK(rc);const u32 writes=split?2:1;REQUIRE(fixed==1&&disk.io.writes==writes);
+            OK(driver.v->repair(v,8,&fixed));REQUIRE(!fixed&&disk.io.writes==writes);
         }
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
         if(fail)REQUIRE(driver.v->check(v,0,&errors)==IFS_FS_CORRUPT&&errors==1);
@@ -93,14 +119,16 @@ static void exercise(Driver&driver,u32 sector,u32 variant,bool root){
                 u64 a=0,b=0;OK(m->get_xattr(v,"/retained","system.ntfs_file_reference",&a,8,&n));
                 OK(m->get_xattr(v,names[1].c_str(),"system.ntfs_file_reference",&b,8,&n));REQUIRE(a==b);
             }
-            const u64 start=page-raw,stop=start+4096;
+            const u64 start=area-raw,stop=start+(split?count*cluster:block);
             REQUIRE(!std::memcmp(raw,clean.data(),start)&&!std::memcmp(raw+stop,clean.data()+stop,clean.size()-stop));
+            if(split)REQUIRE(!std::memcmp(area+block-cluster,clean.data()+start+block-cluster,count*cluster-block));
         }
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::printf("NTFS variant %u sector %u %s external leaf, 84 files, 4 refusals and 2 interruptions PASS\n",variant,sector,root?"root":"user");
+    std::printf("NTFS variant %u sector %u %s external leaf, 84 files, 4 refusals and %u interruptions PASS\n",variant,sector,root?"root":"user",split?3:2);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==2);Driver d(argv[1],"ntfs");
+    exercise(d,512,11,false);
     for(u32 v:{1u,30u,12u})for(u32 sector:{512u,4096u})for(bool root:{false,true})exercise(d,sector,v,root);
 }
