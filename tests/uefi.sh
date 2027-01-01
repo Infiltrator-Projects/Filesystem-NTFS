@@ -16,8 +16,10 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 out="$work/drivers"
 mkdir -p "$out/$id" "$work/kernel"
-deb="$package/infiltrator-filesystem-${id}_$(cat VERSION)_amd64.deb"
+pkg=$(<packaging/package-name)
+deb="$package/${pkg}_$(cat VERSION)_amd64.deb"
 test -f "$deb"
+test "$(dpkg-deb -f "$deb" Package)" = "$pkg"
 sha256sum "$deb"
 dpkg-deb -x "$deb" "$work/tree"
 mapfile -t modules < <(find "$work/tree/System/Filesystems" -maxdepth 1 -name '*.so')
