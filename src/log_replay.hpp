@@ -79,6 +79,31 @@
         // would be read back on a restart after this individual page.
         memcpy(decoded,entry+4,4096);return restore(decoded,4096,"RCRD");
     }
+    // The ordinary stream reader synthesises zeros beyond valid data.
+    // It cannot establish that physical storage is safe to expose.
+    int valid_interval(Attr a,u64 start,u64 stop,bool clear)const{
+        if(start>=stop||stop>a.size()||stop>h.volume_bytes||!a.remote()||
+           a.p[9]||r16(a.p+12)||r64(a.p+16))return corrupt;
+        Buffer page;TRY(page.alloc(h,65536,clear));
+        u64 done=0;
+        TRY(a.runs(g.clusters,nt4,[&](u64 vcn,u64 lcn,u64 count,bool hole){
+            if(hole||!lcn)return corrupt;
+            const u64 base=vcn*g.C,end=min(stop,base+count*g.C);
+            for(u64 pos=max(base,start);pos<end;){
+                if(cancelled(h))return busy;
+                const u32 length=min(page.size,end-pos);
+                const u64 physical=lcn*g.C+(pos-base);
+                if(clear)TRY(write(physical,page.p,length));
+                else{
+                    TRY(read(physical,page.p,length));
+                    for(u32 j=0;j<length;j++)if(page.p[j])return corrupt;
+                }
+                done+=length;pos+=length;
+            }
+            return ok;
+        }));
+        return done==stop-start?ok:corrupt;
+    }
     int prepare_log(Attr log,const u8*restart,bool banked,const u8*staged=nullptr,bool activating=false){
         auto&plan=log_plan;
         plan.banked=banked;plan.activating=activating;
@@ -434,9 +459,14 @@
                 const auto before=write.before,after=write.after;
                 length=r64(after+16);allocation=r64(data.p+40);
                 if(!allocation||allocation!=r64(before)||allocation!=r64(after)||
-                   length==r64(before+16)||length>allocation||
-                   r64(before+8)>r64(before+16)||r64(before+16)>allocation||
-                   r64(after+8)!=min(length,r64(before+8)))return corrupt;
+                   length>allocation||r64(before+8)>r64(before+16)||r64(before+16)>allocation)
+                    return corrupt;
+                if(length==r64(before+16)){
+                    if(r64(after+8)<=r64(before+8)||r64(after+8)>length)return corrupt;
+                    // Only the writer's private proposal may precede the
+                    // durable zero pass. Every cold replay checks it again.
+                    if(!staged)TRY(valid_interval(data,r64(before+8),r64(after+8),false));
+                }else if(r64(after+8)!=min(length,r64(before+8)))return corrupt;
             }else{
                 if(write.kind!=7||write.within<r16(data.p+20)||write.newlen==write.oldlen)
                     return unsupported;
@@ -498,7 +528,8 @@
                 // valid data, EOF. The nonresident header stores EOF first.
                 // Do not expose previously uninitialised disk contents.
                 if(!a||!a.remote()||a.type()!=stream||r16(a.p+12)||r64(a.p+16)||
-                   r64(op.after)!=r64(op.before)||r64(op.after+8)>r64(op.before+8))return unsupported;
+                   r64(op.after)!=r64(op.before)||
+                   (r64(op.after+8)>r64(op.before+8)&&(!directory_update||&op!=changes)))return unsupported;
                 const u64 allocation=r64(a.p+40);
                 if(allocation!=r64(before)||allocation%g.C||allocation/g.C!=r64(a.p+24)+1||
                    r64(before+8)!=a.initial()||r64(before+16)!=a.size()||a.size()>allocation||

@@ -61,8 +61,10 @@ struct Volume : Session {
         if(slot>=count)return false;
         if(slot>=first_user){
             if(slot==journal_slot||reserved_ref(slot))return false;
-            if(!nt4&&slot<loaded&&active(slot)&&r64(rec(slot)+32)&&
-               reserved_ref(u32(r64(rec(slot)+32))))return false;
+            if(!nt4&&slot<loaded&&active(slot)&&r64(rec(slot)+32)){
+                const u32 base=u32(r64(rec(slot)+32));
+                if(base<16||reserved_ref(base))return false;
+            }
             if(!nt4&&slot<loaded&&active(slot)&&!r64(rec(slot)+32)){
                 auto name=logical_attr(slot,filename);
                 if(valid_name(name)&&(r64(name.value())&0xffffffffffffULL)==11)return false;
@@ -481,6 +483,7 @@ struct Volume : Session {
     int load_case()const{
         if(uppercase.p)return ok;
         auto up=attr(rec(10),stream);
+        if(!up||up.size()!=131072||up.initial()!=up.size()||r16(up.p+12))return unsupported;
         int rc=load(up,uppercase,131072);
         if(rc)uppercase.reset();
         return rc;

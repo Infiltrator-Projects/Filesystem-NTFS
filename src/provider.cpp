@@ -440,6 +440,21 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
     if(!key||(!data&&bytes))return invalid;
+    if(equal(key,"system.ntfs_valid_data_length")){
+        ACTIVE;
+        if(readonly(v.h))return denied;
+        if(!v.creation.resident_log)return unsupported;
+        if(flags||!data||bytes!=8)return invalid;
+        if(slot->first||v.plan_id||cancelled(v.h))return busy;
+        Node n;TRY(v.find(path,n));
+        if(n.type!=file||!v.user_record(n.id))return denied;
+        TRY(v.prepare_writer());
+        auto a=v.logical_attr(n.id,stream);
+        if(!a||!a.remote()||v.listed(n.id)||r16(a.p+12))return unsupported;
+        const u64 valid=r64((const u8*)data);
+        if(valid<=a.initial()||valid>a.size())return invalid;
+        return v.log_stream_change(n.id,a,a.size(),nullptr,0,nullptr,false,true,valid);
+    }
     if(auto type=Volume::historical_type(key)){
         if(flags)return unsupported;
         ACTIVE;

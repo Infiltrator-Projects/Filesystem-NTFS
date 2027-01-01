@@ -67,14 +67,21 @@
             auto a=attr(rec(i),attrlist);
             if(i<16){
                 const u64 base=r64(rec(i)+32);
-                if((i&&a)||(base&&(i<12||base!=(u64(r16(rec(0)+16))<<48))))return unsupported;
+                if(base&&(i<12||base!=(u64(r16(rec(0)+16))<<48)))return unsupported;
+                if(i&&a){
+                    // Keep $AttrDef, $Bitmap and $UpCase anchored in the
+                    // base record. Only their unnamed data may continue.
+                    if(nt4||(i!=4&&i!=6&&i!=10))return unsupported;
+                    auto value=attr(rec(i),stream);
+                    if(!value||!value.remote()||low(value)||!value.size()||
+                       value.initial()!=value.size()||r16(value.p+12))return unsupported;
+                }
             }
             if(a)bytes+=a.size();
             has_extent|=r64(rec(i)+32)!=0;
         }
         if(!bytes)return has_extent?corrupt:ok;
         if(bytes>256*MiB)return unsupported;
-        TRY(load_case());
         TRY(ranges.alloc(h,u64(loaded)*sizeof(Range)));
         TRY(segments.alloc(h,bytes/32*sizeof(u32),false));
         Buffer seen;TRY(seen.alloc(h,ceildiv(records.size,64)));
@@ -91,6 +98,7 @@
             const auto&data=pending?*staged:disk;
             if(data.size!=list.size()||data.size>256*1024)return corrupt;
             auto&group=((Range*)ranges.p)[i];group.at=cursor;
+            const u32 first_extension=i==0?12:i<16?27:16;
             Attr first{},prev{};
             auto complete=[&](){
                 if(!first||!first.remote())return true;
@@ -104,7 +112,7 @@
                 if(len<32||len%8||len>data.size-pos||r32(key)==attrlist||
                    (units&&(off<26||off%2||off+2*units>len)))return corrupt;
                 const u64 ref=r64(key+16),target=ref&0xffffffffffffULL;
-                if((i?target<16:(target&&target<12))||
+                if((target!=i&&target<first_extension)||
                    !active(target)||r16(rec(target)+16)!=r16(key+22))return corrupt;
                 if(target!=i&&r64(rec(target)+32)!=((u64(r16(rec(i)+16))<<48)|i))return corrupt;
                 Attr a{};
@@ -116,6 +124,14 @@
                 if(!a||a.type()!=r32(key)||a.p[9]!=units||low(a)!=r64(key+8)||
                    (units&&!same(a.p+r16(a.p+10),key+off,2*units)))return corrupt;
                 if(a.type()==standard&&target!=i)return corrupt;
+                if(i&&i<16){
+                    if(target!=i&&(a.type()!=stream||units||!low(a)||
+                       r16(rec(target)+18)||r16(rec(target)+22)!=1))return unsupported;
+                    if(a.type()==stream&&!units){
+                        if(!a.remote()||r16(a.p+12))return unsupported;
+                        TRY(a.runs(g.clusters,false,[](u64,u64,u64,bool hole){return hole?corrupt:ok;}));
+                    }
+                }
                 const u32 address=u32(a.p-records.p);
                 if(bit(seen.p,address/8))return corrupt;
                 mark(seen.p,address/8,true);
@@ -127,11 +143,6 @@
                        (r16(first.p+12)||!directory_continuation(a)))return corrupt;
                 }else{
                     if(!complete())return corrupt;
-                    if(prev&&prev.type()==a.type()&&a.type()!=filename){
-                        const auto x=prev.p[9]?prev.p+r16(prev.p+10):prev.p;
-                        const auto y=units?key+off:key;
-                        if(compare(x,prev.p[9],y,units)>=0)return corrupt;
-                    }
                     first=a;
                 }
                 if(cursor>=segments.size/sizeof(u32))return corrupt;
@@ -150,6 +161,19 @@
                 represented=true;return ok;
             }));
             if(!represented)return corrupt;
+        }
+        // The case table itself may span records. Validate the complete
+        // chain and ownership before using it to collate named streams.
+        TRY(load_case());
+        for(u32 i=0;i<loaded;i++){
+            auto span=range(i);
+            for(u32 j=1;j<span.count;j++){
+                auto prev=member(span.at+j-1),a=member(span.at+j);
+                if(low(a)||prev.type()!=a.type()||a.type()==filename)continue;
+                const auto x=prev.p[9]?prev.p+r16(prev.p+10):prev.p;
+                const auto y=a.p[9]?a.p+r16(a.p+10):a.p;
+                if(compare(x,prev.p[9],y,a.p[9])>=0)return corrupt;
+            }
         }
         return ok;
     }

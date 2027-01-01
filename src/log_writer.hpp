@@ -62,7 +62,7 @@
     // Keep that checkpoint and its restart client intact until the redo
     // and undo images are durable. Nothing is stored outside $LogFile.
     int log_stream_change(u32 id,Attr a,u64 offset,const void*data,u32 bytes,
-                     const StreamKey*key=nullptr,bool remove=false,bool resize=false){
+                     const StreamKey*key=nullptr,bool remove=false,bool resize=false,u64 valid=0){
         if(id<27||!user_record(id)||r16(rec(id)+22)!=1||nt4||
            g.R>g.C||g.C>4096||journal_slot||dirty||log_active)return unsupported;
         if(a&&(a.type()!=stream||r16(a.p+12)))return unsupported;
@@ -73,7 +73,8 @@
                 return unsupported;
         }else if(offset>g.R||bytes>g.R-offset)return unsupported;
         if(a&&!remove&&!resize&&!bytes)return ok;
-        if(resize&&offset==a.size())return ok;
+        if(valid&&(!external||!resize||offset!=a.size()||valid<=a.initial()||valid>offset))return invalid;
+        if(resize&&!valid&&offset==a.size())return ok;
         const bool eof=!key&&(resize||offset+bytes>a.size());
         TRY(load_through(count));
         auto si=attr(rec(id),standard);
@@ -93,7 +94,7 @@
                 const u64 allocation=r64(a.p+40);
                 if(!allocation||allocation%g.C||r64(a.p+24)+1!=allocation/g.C||
                    a.initial()>a.size()||a.size()>allocation)return corrupt;
-                w64(sizes,allocation);w64(sizes+8,min(offset,a.initial()));w64(sizes+16,offset);
+                w64(sizes,allocation);w64(sizes+8,valid?valid:min(offset,a.initial()));w64(sizes+16,offset);
                 w64(sizes+24,allocation);w64(sizes+32,a.initial());w64(sizes+40,a.size());
                 change={11,id,u32(a.p-file),0,sizes,24,sizes+24,24};
             }else if(remove){
@@ -236,6 +237,13 @@
         };
         if(cancelled(h))return busy;
         failed=true;
+        if(valid){
+            // The original valid length still hides this interval. Flush
+            // and reread the physical bytes before publishing any LSN.
+            TRY(valid_interval(a,a.initial(),valid,true));TRY(flush());
+            TRY(valid_interval(a,a.initial(),valid,false));
+            if(cancelled(h))return busy;
+        }
         const int staged=publish_page(target,p);
         if(staged){
             // No restart has moved. A returned failure can be rolled back

@@ -53,6 +53,14 @@ jobs:
             done
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/listed-recovery.cpp -ldl -o build/listed-recovery
             build/listed-recovery "$so"
+            g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/system-lists.cpp -ldl -o build/system-lists
+            mkdir "build/system-$profile"
+            build/system-lists "$so" "build/system-$profile"
+            for image in "build/system-$profile"/*.img; do
+              test "$(ntfscat "$image" /system-list)" = verified
+              ntfsfix -n "$image"
+              rm "$image"
+            done
             g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
             mkdir "build/mft-$profile"
             build/mft-list "$so" "build/mft-$profile"
@@ -328,7 +336,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Expand NTFS sparse mappings dynamically. Check 4,229 runs, allocation failure and cold retry. Support opt-in same-drive Windows junctions and absolute Windows and LX links on read handles."
+              --notes "Advance valid data after durable zeroing with verified restart recovery. Bind segmented NTFS 3.x system data, including the allocation bitmap and Unicode case table."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
