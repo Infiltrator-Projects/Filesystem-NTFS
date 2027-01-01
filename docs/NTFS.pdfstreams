@@ -26,17 +26,15 @@ BT /F2 22 Tf 43 784 Td (NTFS - technical reference) Tj ET
 BT /F2 22 Tf 43 784 Td (NTFS - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (1. History, revision and design) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (NTFS arrived with Windows NT 3.1 in 1993 as a security-oriented multiuser) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (filesystem, with greater metadata complexity than FAT. NTFS 3.0 and 3.1) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (appeared with Windows 2000 and Windows XP respectively; OS release numbers are) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (not filesystem revision numbers. This reference uses Linux v6.12 ntfs3) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (definitions as implementation evidence and Microsoft documentation for native) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (semantics.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 612 Td (An NTFS volume is an attribute-based record store: the Master File Table maps) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 598 Td (record identities, while attributes store bytes within records or in separate) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (cluster runs. Directory indexes, metadata allocation and transaction recovery) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (must be interpreted together. A reader of the unnamed data stream is not a) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (complete NTFS implementation. Later features such as deduplication and reparse) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (services can depend on additional OS semantics.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (filesystem, with greater metadata complexity than FAT. NTFS 3.0 and 3.1 appeared) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (with Windows 2000 and Windows XP respectively; OS release numbers are not) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (filesystem revision numbers.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 640 Td (An NTFS volume is an attribute-based record store: the Master File Table maps) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 626 Td (record identities, while attributes store bytes within records or in separate) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 612 Td (cluster runs. Directory indexes, metadata allocation and transaction recovery) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 598 Td (must be interpreted together. A reader of the unnamed data stream is not a) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (complete NTFS implementation. Later features such as deduplication and reparse) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (services can depend on additional OS semantics.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 2) Tj ET
 
 %%Page
@@ -266,23 +264,20 @@ BT /F2 22 Tf 43 784 Td (NTFS - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (15. Implementation and qualification boundary) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (At historical source revision f87572403218 the hosted provider declared read-only) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (extent mapping and native NTFS 3.1 data-volume format \(adapted NTFS-3G source) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (inside the same SO\). Its documented profile accepted 512, 1024, 2048 and 4096-byte) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (logical sectors, up to 128 UTF-16 label units, and update-sequence fixups on) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (512-byte subrecords even on genuine 4Kn media. Compressed, encrypted and reparse) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (files were outside that physical-map contract. Formatting was serialized against) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (readers; unallocated sectors were not erased. These are source-baseline facts, not) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (a claim of current qualification.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (Common V2 is the independent provider interface:) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (https://github.com/Infiltrator-Projects/Libraries/blob/main/docs/FILESYSTEM_COMMON_) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (ABI_V2.md . Negotiate real operation masks and media profiles. Use bounded host) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (I/O, exclusive unmounted ownership and durable flush for mutation; distinguish) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (unsupported, corrupt, I/O and stale-handle results. Test Media and Defragmenter use) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 514 Td (the same engine. Hosted, freestanding, BOOT, kernel, recovery and package) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 500 Td (qualification are independent. Current capability and release status belongs to the) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 486 Td (repository README and exact-source qualification records; historical evidence is) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 472 Td (not a current status claim.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 448 Td (Historical source or test reference:) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 434 Td (https://github.com/Infiltrator-Projects/Filesystem-NTFS/actions/runs/45526878687 .) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (inside the same SO\). Its documented profile accepted 512, 1024, 2048 and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (4096-byte logical sectors, up to 128 UTF-16 label units, and update-sequence) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (fixups on 512-byte subrecords even on genuine 4Kn media. Compressed, encrypted) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (and reparse files were outside that physical-map contract. Formatting was) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (serialized against readers; unallocated sectors were not erased. These are) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (source-baseline facts, not a claim of current qualification.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (Common V2 is the independent provider interface. Negotiate real operation masks) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (and media profiles. Use bounded host I/O, exclusive unmounted ownership and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (durable flush for mutation; distinguish unsupported, corrupt, I/O and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (stale-handle results. Test Media and Defragmenter use the same engine. Hosted,) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (freestanding, BOOT, kernel, recovery and package qualification are independent.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 514 Td (Current capability and release status belongs to the repository README and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 500 Td (exact-source qualification records; historical evidence is not a current status) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 486 Td (claim.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 16) Tj ET
 
 %%Page
@@ -292,17 +287,14 @@ BT /F2 22 Tf 43 784 Td (NTFS - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (16. Formatting and validation) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (A formatter must publish coherent primary and backup boot geometry, MFT and) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (mirror, reserved system records, root index, allocation bitmaps, attribute) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (definitions, log initialization, uppercase mapping and security metadata.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (Verify independently formatted Windows and NTFS-3G fixtures at admitted sector) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (and cluster sizes, including 4Kn, fragmented MFTs, multiple streams, extension) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (definitions, log initialization, uppercase mapping and security metadata. Verify) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (independently formatted Windows and NTFS-3G fixtures at admitted sector and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (cluster sizes, including 4Kn, fragmented MFTs, multiple streams, extension) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (records, sparse runs, compression, hard links, non-ASCII names, index splits,) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (stale sequences, fixup mismatches and interrupted mutations. Use native chkdsk) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (and read-only reference comparisons on disposable copies; no external) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (production formatter or filesystem driver fallback is implied.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (Sources: https://github.com/torvalds/linux/tree/v6.12/fs/ntfs3 \(ntfs.h, run.c,) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (fsntfs.c, record.c, index.c, fslog.c\);) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (https://learn.microsoft.com/en-us/windows/win32/fileio/master-file-table .) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (Historical implementation evidence is identified in Implementation and) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 514 Td (qualification boundary; the active manual contains no separate appended old) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 500 Td (manual.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (and read-only reference comparisons on disposable copies; no external production) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (formatter or filesystem driver fallback is implied.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (Historical implementation evidence is identified in Implementation and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (qualification boundary; the active manual contains no separate appended old) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (manual.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 17) Tj ET
