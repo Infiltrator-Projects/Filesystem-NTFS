@@ -66,12 +66,18 @@ static void check_ranges(Driver&d,u32 sector,const char*image){
             const u32 size=fs::r32(p);const u32 version=fs::r16(p+4);
             REQUIRE(size>=60&&size<=used-pos);
             if(closing){
-                REQUIRE(version==3&&size>=76&&!std::memcmp(ref,p+8,16)&&(fs::r32(p+56)&0x80000000));
+                // The native NTFS stream can store a V2 close for a
+                // 64-bit FILE reference. Compare all 128 bits on V3.
+                REQUIRE(version==2||version==3);
+                const u32 extra=version==3?16:0;
+                REQUIRE(size>=60+extra&&(fs::r32(p+40+extra)&0x80000000));
+                if(version==2)REQUIRE(fs::r64(ref)==fs::r64(p+8)&&!fs::r64(ref+8));
+                else REQUIRE(!std::memcmp(ref,p+8,16));
                 const auto name=image?"ranges.bin":"ok";
-                const auto off=fs::r16(p+74),length=fs::r16(p+72);
+                const auto off=fs::r16(p+58+extra),length=fs::r16(p+56+extra);
                 bool match=length==2*std::strlen(name)&&u32(off)+length<=size;
                 for(u32 j=0;match&&j<length/2;j++)match=fs::r16(p+off+2*j)==u8(name[j]);
-                if(match){++groups;mask|=current;}
+                if(match&&current==7){++groups;mask=current;}
                 current=0;closing=false;
             }
             if(version==4){
@@ -82,7 +88,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image){
                     auto pair=p+64+k*stride;const auto from=fs::r64(pair),len=fs::r64(pair+8);
                     u32 bit=1;
                     for(u64 target:{131072,4194304,7340032}){
-                        if(from<=target&&target-from<len)current|=bit;
+                        if(from==target&&len==65536)current|=bit;
                         bit<<=1;
                     }
                 }
@@ -97,7 +103,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image){
         char value=0;OK(c->read(v,"/ranges.bin",target,&value,1));REQUIRE(value=='X');
     }
     OK(c->unmount(v));REQUIRE(!disk.allocated&&writes==disk.io.writes);
-    std::printf("NTFS %s sector %u USN V4 range groups %u, all three offsets and V3 close PASS\n",image?"Windows":"fixture",sector,groups);
+    std::printf("NTFS %s sector %u USN V4 range groups %u, three distinct 64 KiB extents and matching close PASS\n",image?"Windows":"fixture",sector,groups);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);Driver d(argv[1],"ntfs");
