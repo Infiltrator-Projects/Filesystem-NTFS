@@ -120,6 +120,63 @@ public static class NativeEA {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
         IntPtr security,uint mode,uint flags,IntPtr template);
+    // Ask the Windows driver to decode the edited on-disk record.
+    public static void CheckRanges(string drive) {
+        UInt64 id;
+        using (var s=File.OpenRead(drive+@"\ranges.bin")) {
+            var info=new byte[52];
+            if (!GetFileInformationByHandle(s.SafeFileHandle,info)) throw new IOException("Range file identity");
+            id=((UInt64)BitConverter.ToUInt32(info,44)<<32)|BitConverter.ToUInt32(info,48);
+            s.Position=3*65536-2;
+            if (s.Length!=8388608 || s.ReadByte()!=0 || s.ReadByte()!=97 ||
+                s.ReadByte()!=98 || s.ReadByte()!=99 || s.ReadByte()!=0)
+                throw new IOException("Wrong cross-unit overwrite");
+        }
+        using (var vol=CreateFileW(@"\\.\"+drive,0x80000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
+            if (vol.IsInvalid) throw new IOException("Open range volume " + Marshal.GetLastWin32Error());
+            uint actual;
+            var state=new byte[80];
+            if (!DeviceIoControl(vol,0x900f4,IntPtr.Zero,0,state,80,out actual,IntPtr.Zero) ||
+                actual<80 || (BitConverter.ToUInt32(state,60)&1)==0 ||
+                BitConverter.ToUInt64(state,64)!=65536 || BitConverter.ToUInt64(state,72)!=1048576)
+                throw new IOException("Range tracking policy not preserved " + Marshal.GetLastWin32Error());
+            var input=Marshal.AllocHGlobal(48);
+            try {
+                var records=new byte[65536];
+                var cursor=BitConverter.ToInt64(state,8);
+                Marshal.WriteInt32(input,8,-1);
+                Marshal.WriteInt32(input,12,0);
+                Marshal.WriteInt64(input,16,0);
+                Marshal.WriteInt64(input,24,0);
+                Marshal.WriteInt64(input,32,BitConverter.ToInt64(state,0));
+                Marshal.WriteInt16(input,40,2);
+                Marshal.WriteInt16(input,42,4);
+                Marshal.WriteInt32(input,44,0);
+                for(int page=0;page<32 && cursor<BitConverter.ToInt64(state,16);page++) {
+                    Marshal.WriteInt64(input,0,cursor);
+                    if (!DeviceIoControl(vol,0x900bb,input,48,records,(uint)records.Length,out actual,IntPtr.Zero) ||
+                        actual<8 || BitConverter.ToInt64(records,0)<=cursor)
+                        throw new IOException("Read Windows change journal " + Marshal.GetLastWin32Error());
+                    cursor=BitConverter.ToInt64(records,0);
+                    for(int i=8;i<actual;) {
+                        if (i+8>actual) throw new IOException("Short journal header");
+                        int size=BitConverter.ToInt32(records,i);
+                        if (size<8 || size>actual-i) throw new IOException("Short journal entry");
+                        if (BitConverter.ToUInt16(records,i+4)==4 && size==80 &&
+                            BitConverter.ToUInt64(records,i+8)==id &&
+                            BitConverter.ToUInt64(records,i+16)==0 &&
+                            (BitConverter.ToUInt32(records,i+48)&1)!=0 &&
+                            BitConverter.ToUInt16(records,i+60)==1 &&
+                            BitConverter.ToUInt16(records,i+62)==16 &&
+                            BitConverter.ToInt64(records,i+64)==131072 &&
+                            BitConverter.ToInt64(records,i+72)==131072) return;
+                        i+=size;
+                    }
+                }
+                throw new IOException("Missing provider V4 extent in Windows journal");
+            } finally { Marshal.FreeHGlobal(input); }
+        }
+    }
     // FSCTL_USN_TRACK_MODIFIED_RANGES on this test's disposable VHD.
     public static void EnableRanges(string drive) {
         using (var vol=CreateFileW(@"\\.\"+drive,0xc0000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
@@ -224,7 +281,7 @@ if ($Only) {
 if (!$kinds.Count) { throw "No test images selected for $Group" }
 if ($VerifyReturn) {
     if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
-    $kinds = @('native','provider','early-30','early-12','quota','quota-native','journal','journal-native')
+    $kinds = @('native','provider','early-30','early-12','quota','quota-native','journal','journal-native','ranges','ranges-native')
 }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
@@ -328,6 +385,9 @@ foreach ($kind in $kinds) {
             fsutil.exe quota query $drive
             if ($LASTEXITCODE -ne 0) { throw "Windows rejected $kind quota metadata" }
             Write-Output "Native quota exchange succeeded on $kind"
+        } elseif ($VerifyReturn -and $kind -in 'ranges','ranges-native') {
+            [NativeEA]::CheckRanges($drive)
+            Write-Output "Windows verified the 128 KiB USN extent, file identity and range policy on $kind"
         } elseif ($kind -eq 'ranges') {
             fsutil.exe usn createjournal m=8388608 a=1048576 $drive
             if ($LASTEXITCODE -ne 0) { throw 'Native range journal creation failed' }

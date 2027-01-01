@@ -20,6 +20,8 @@
     }
     struct EditSet {
         Buffer map,retired,changes,mft_bits,parents;
+        // A range belongs to the first staged FILE in this edit only.
+        u64 range_start=0,range_bytes=0;
         bool repacked_parent=false;
         u32 new_sd=0;u8 new_owner[68]{};
         u32 n=0,stride=0,highest=0;
@@ -540,6 +542,16 @@
                 return overwrite(i,a,ch,when);
         }
         EditSet t;TRY(t.prepare(*this,3+links+u32(creating)));TRY(t.add(*this,i));
+        if(journal_slot&&ch.op==Edit::write&&logical_attr(journal_slot,stream,"$Info")){
+            Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j,true));
+            auto a=attr(p,stream);
+            if(!a||!a.remote()||r16(a.p+12)||a.initial()!=a.size()||a.size()<r64(j.info.value()+8)||
+               ch.offset>a.size()||ch.count>a.size()-ch.offset||links!=1)return unsupported;
+            const u64 unit=r64(j.info.value()+16);
+            const u64 end=align(ch.offset+ch.count,unit);
+            if(end>INT64_MAX||end<=ch.offset)return unsupported;
+            t.range_start=(ch.offset/unit)*unit;t.range_bytes=end-t.range_start;
+        }
         if(ch.op==Edit::unlink&&links==1+pair){
             TRY(forget_object(t,i));
             if(auto rp=attr(p,reparse);rp&&!nt4){

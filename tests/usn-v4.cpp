@@ -4,7 +4,7 @@
 #include "../src/volume.hpp"
 // The guest supplies a native V4 journal. Local fixtures additionally
 // exercise a split range group, pagination and incomplete array handling.
-static void check_ranges(Driver&d,u32 sector,const char*image){
+static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=nullptr){
     Disk disk(sector,image?128ull<<20:16ull<<20);auto rw=disk.host(),ro=disk.host(true);
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     auto c=d.c;void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
@@ -103,10 +103,60 @@ static void check_ranges(Driver&d,u32 sector,const char*image){
         char value=0;OK(c->read(v,"/ranges.bin",target,&value,1));REQUIRE(value=='X');
     }
     OK(c->unmount(v));REQUIRE(!disk.allocated&&writes==disk.io.writes);
+    if(image){
+        // Overwrite three bytes straddling the next tracking unit.
+        const u64 off=3*65536-1,begin=journal[2];
+        OK(c->mount(&rw,&v,&info));
+        REQUIRE(c->write(v,"/ranges.bin",8ull<<20,"x",1)==IFS_FS_UNSUPPORTED);
+        REQUIRE(disk.io.writes==writes);
+        OK(c->write(v,"/ranges.bin",off,"abc",3));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        char value[5]{};OK(c->read(v,"/ranges.bin",off-1,value,5));
+        REQUIRE(!std::memcmp(value,"\0abc\0",5));
+        OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
+        OK(read(begin,sizeof records));REQUIRE(used==248&&fs::r64(records)==journal[2]);
+        auto first=records+8;auto detail=first+80;auto last=detail+80;
+        REQUIRE(fs::r32(first)==80&&fs::r16(first+4)==2&&fs::r32(first+40)==1);
+        REQUIRE(fs::r16(detail+4)==4&&fs::r32(detail)==80&&fs::r32(detail+48)==0x80000001);
+        REQUIRE(fs::r64(detail+8)==fs::r64(first+8)&&!fs::r64(detail+16));
+        REQUIRE(fs::r64(detail+24)==fs::r64(first+16)&&!fs::r64(detail+32));
+        REQUIRE(!fs::r32(detail+56)&&fs::r16(detail+60)==1&&fs::r16(detail+62)==16);
+        REQUIRE(fs::r64(detail+64)==131072&&fs::r64(detail+72)==131072);
+        REQUIRE(fs::r16(last+4)==2&&fs::r32(last+40)==0x80000001&&fs::r64(last+8)==fs::r64(first+8));
+        u64 file_usn=0,errors=1;
+        OK(m->get_xattr(v,"/ranges.bin","system.ntfs_usn",&file_usn,8,&used));
+        REQUIRE(used==8&&file_usn==fs::r64(last+24)&&file_usn+80==journal[2]);
+        OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        // Force a page crossing and a second cold mount. Every new
+        // overwrite must retain the native policy stream and all earlier records.
+        const auto boundary=journal[2];
+        OK(c->mount(&rw,&v,&info));
+        for(u32 n=0;n<18;n++)OK(c->write(v,"/ranges.bin",16*65536+n,"q",1));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        char repeated[18]{};OK(c->read(v,"/ranges.bin",16*65536,repeated,18));
+        for(char c:repeated)REQUIRE(c=='q');
+        OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
+        REQUIRE(journal[2]/4096>boundary/4096);
+        OK(read(boundary,sizeof records));REQUIRE(used==8+18*240&&fs::r64(records)==journal[2]);
+        for(u32 n=0;n<18;n++){
+            auto extent=records+8+240*n+80;
+            REQUIRE(fs::r16(extent+4)==4&&fs::r64(extent+64)==16*65536&&fs::r64(extent+72)==65536);
+            REQUIRE((fs::r64(extent+40)%4096)+80<=4096);
+        }
+        OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        if(output){
+            auto out=std::fopen(output,"wb");REQUIRE(out);
+            REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
+            REQUIRE(!std::fclose(out));
+        }
+        std::printf("Windows range journal write and remount PASS\n");
+    }
     std::printf("NTFS %s sector %u USN V4 range groups %u, three distinct 64 KiB extents and matching close PASS\n",image?"Windows":"fixture",sector,groups);
 }
 int main(int argc,char**argv){
-    REQUIRE(argc==2||argc==3);Driver d(argv[1],"ntfs");
-    if(argc==3)check_ranges(d,512,argv[2]);
+    REQUIRE(argc>=2&&argc<=4);Driver d(argv[1],"ntfs");
+    if(argc>=3)check_ranges(d,512,argv[2],argc==4?argv[3]:nullptr);
     else for(u32 sector:{512u,4096u})check_ranges(d,sector,nullptr);
 }

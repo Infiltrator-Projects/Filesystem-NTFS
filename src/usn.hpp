@@ -6,7 +6,7 @@
     static constexpr char usn_cursor[]="system.ntfs_usn_records.";
     u32 journal_slot=0;
     struct Journal {
-        Attr data,maximum;
+        Attr data,maximum,info;
         u64 limit=0,delta=0,serial=0,low=0,tail=0;
     };
     int locate_journal(u32&slot)const{
@@ -22,6 +22,7 @@
         if(!slot)return missing;
         j.data=logical_attr(slot,stream,"$J");
         j.maximum=logical_attr(slot,stream,"$Max");
+        j.info=logical_attr(slot,stream,"$Info");
         if(!j.data||!j.maximum||!j.data.remote()||!j.data.sparse()||
            j.maximum.size()<32||j.maximum.initial()<32||r16(j.maximum.p+12))return unsupported;
         u8 raw[32];TRY(transfer(j.maximum,0,raw,32));
@@ -114,12 +115,21 @@
     }
     // Mutating a journal requires a single base FILE with the standard
     // stream pair. Never discard unknown header extensions or named streams.
-    int editable_journal(u32 id,const Journal&j)const{
+    int editable_journal(u32 id,const Journal&j,bool ranges=false)const{
         if(listed(id)||r16(rec(id)+18)!=1||j.maximum.remote()||j.maximum.size()!=32||
            j.data.initial()!=j.tail||ceildiv(j.tail,g.C)>UINT32_MAX)return unsupported;
+        // Only the Windows JI revision and range policy exercised by
+        // the exchange fixture are writable. Keep all 40 bytes intact.
+        if(j.info){
+            if(!ranges||j.info.remote()||j.info.size()!=40||r16(j.info.p+12))return unsupported;
+            auto p=j.info.value();
+            if(r32(p)!=0x0002494a||r32(p+4)!=1||r64(p+8)!=1048576||
+               r64(p+16)!=65536||r64(p+24)||r64(p+32))return unsupported;
+        }else if(ranges)return unsupported;
         u32 seen=0;
         TRY(visit(rec(id),g.R,[&](Attr a){
             if(a.type()!=stream)return ok;
+            if(a.p==j.info.p)return ok;
             if(a.p==j.maximum.p||a.p==j.data.p||
                (!a.p[9]&&!a.remote()&&!a.size())){++seen;return ok;}
             return unsupported;
@@ -169,12 +179,12 @@
         if(fresh){
             const auto when=stamp(h);
             // A named child of $Extend has the FILE extension flag.
-            // Only $J and $Max are present on a Windows-created journal.
+            // A fresh journal starts with $J and $Max.
             TRY(attributes(b,when,0x206,257));
             TRY(file_name(b,reference(rec(11)),"$UsnJrnl",6,when,0,0,0));
         }else{
             TRY(visit(old,g.R,[&](Attr a){
-                return a.type()<stream||(a.type()==stream&&!a.p[9])?b.copy(a):ok;
+                return a.type()<stream||(a.type()==stream&&!a.p[9])||a.p==j.info.p?b.copy(a):ok;
             }));
         }
         TRY(b.remote(stream,tail,g.C,spans.list,spans.count,"$J",false,0x8000,4));
@@ -258,7 +268,9 @@
         auto before=rec(id),after=t.record(index);
         const bool created=!active(id),removed=!bit(t.mft_bits.p,id);
         if(r64((removed?before:after)+32))return unsupported;
-        Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j));
+        const bool ranged=t.range_bytes!=0;
+        if(ranged&&(index||created||removed||usn_reason!=1))return unsupported;
+        Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j,ranged));
         auto si=attr(removed?before:after,standard);
         if(!si||si.remote()||si.size()<72)return unsupported;
         u8 block[2048]{};u32 used=0;
@@ -326,7 +338,25 @@
                 auto prior=logical_attr(id,stream),next=attr(after,stream);
                 if(prior&&next&&prior.size()!=next.size())reason=prior.size()<next.size()?2:4;
             }
-            TRY(emit(newname?newname:oldname?oldname:first,reason|0x80000000u));
+            auto link=newname?newname:oldname?oldname:first;
+            if(ranged){
+                if(reason!=1||!link)return unsupported;
+                // Native NTFS writes a V2 reason, a V4 range and a V2
+                // close. The USN for each is its own offset in $J.
+                TRY(emit(link,reason));
+                constexpr u32 span=80;
+                const u32 left=4096-(j.tail+used)%4096;
+                if(left<span)used+=left;
+                if(used+span>sizeof block)return full;
+                auto p=block+used;
+                w32(p,span);w16(p+4,4);
+                w64(p+8,reference(after));w64(p+24,r64(link.value()));
+                w64(p+40,j.tail+used);w32(p+48,reason|0x80000000u);
+                w16(p+60,1);w16(p+62,16);
+                w64(p+64,t.range_start);w64(p+72,t.range_bytes);
+                used+=span;
+            }
+            TRY(emit(link,reason|0x80000000u));
         }
         return stage_journal(t,journal_slot,j,block,used);
     }
