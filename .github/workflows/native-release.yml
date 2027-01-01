@@ -351,7 +351,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Replace packed file table bitmaps during growth and bound read-only metadata queues."
+              --notes "Grow packed file table bitmaps, bound read-only metadata queues and journal from Windows checkpoints partway through a page."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

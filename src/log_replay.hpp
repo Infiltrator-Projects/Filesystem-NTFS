@@ -10,7 +10,7 @@
         const u8*checkpoint()const{
             return damaged&&r32(repairs.p)==base?repairs.p+4:source.p+8192;
         }
-        u32 base=0;
+        u32 base=0,prefix=0;
         u32 count=0,next_page=0,resume=0;
         u64 first=0;
         bool banked=false,version10=false,activating=false;
@@ -22,7 +22,10 @@
         }
     } log_plan;
     bool log_active=false;
-    static void finish_page(u8*p,u64 first){
+    static void finish_page(u8*p,u64 first,u32 prefix=0){
+        // Start the successor with only the verified empty checkpoint.
+        // Any records preceding it on the Windows page are retired.
+        if(prefix)memmove(p+64,p+64+prefix,264);
         memset(p+328,0,4096-328);
         w64(p+8,first+13);w64(p+32,first+13);w16(p+20,1);w16(p+22,1);w16(p+24,328);
         w64(p+64,first);w64(p+168,first+13);w64(p+224,first);w64(p+320,first);
@@ -113,8 +116,10 @@
         if(shift<3||shift>=64||current<=client||client<13)return unsupported;
         const u64 mask=UINT64_MAX>>shift;
         const u64 off=(client&mask)*8;
-        if(off%4096!=168||off<ring||off>=log.size())return unsupported;
-        const u32 base=off-168;plan.base=base;
+        const u32 within=off%4096;
+        if(within<168||within>4096-160||(banked&&within!=168)||off<ring||off>=log.size())return unsupported;
+        const u32 base=off-within;plan.base=base;
+        const u32 prefix=within-168;plan.prefix=prefix;
         // Every physical page after the reserved restart and tail copies
         // begins at offset 64. A wrap advances the sequence field, whose
         // width comes from the two validated restart copies.
@@ -124,7 +129,7 @@
         struct Page {u32 physical;u64 first;};
         Buffer positions_buf;TRY(positions_buf.alloc(h,(max_pages+1)*sizeof(Page)));
         auto pages=(Page*)positions_buf.p;
-        pages[0]={base,client-13};
+        pages[0]={base,client-13-prefix/8};
         auto advance=[&](Page here,Page&next){
             if(here.physical+4096==log.size()){
                 const auto seq=(here.first|mask);
@@ -183,18 +188,19 @@
             if((banked&&r32(q+60))||r16(q+4)!=40||(r32(q+16)&~3u)||end>4096||end%8||
                r64(q+32)>r64(q+8)||r64(q+8)>current)return corrupt;
             if(r32(q+16)&1){
-                if(end<(j?64u:328u))return corrupt;
+                if(end<(j?64u:328u+prefix))return corrupt;
             }else if(!j||end>64||r64(q+32))return corrupt;
         }
         if(positions||r64(p+bytes-4096+8)!=current||
            r64(p+bytes-4096+32)!=current)return corrupt;
         if((activating||staged)&&(r64(p+8)!=client||r64(p+32)!=client||
-           r16(p+24)!=328||r16(p+20)!=1||r16(p+4096+20)!=1))return corrupt;
+           r16(p+24)!=328+prefix||r16(p+20)!=1||r16(p+4096+20)!=1))return corrupt;
         const auto start=client-13;
-        if(r64(restart+64)!=start||r64(p+64)!=start||r32(p+88)!=56||r32(p+96)!=1||
-           r16(p+112)||r64(p+168)!=client||r32(p+192)!=112||r32(p+200)!=2||
-           r64(p+216)!=1||r64(p+224)!=start||r64(p+320)!=start)return unsupported;
-        for(u32 j=232;j<280;j+=8)if(r64(p+j))return unsupported;
+        const auto cp=p+prefix;
+        if(r64(restart+64)!=start||r64(cp+64)!=start||r32(cp+88)!=56||r32(cp+96)!=1||
+           r16(cp+112)||r64(cp+168)!=client||r32(cp+192)!=112||r32(cp+200)!=2||
+           r64(cp+216)!=1||r64(cp+224)!=start||r64(cp+320)!=start)return unsupported;
+        for(u32 j=232;j<280;j+=8)if(r64(cp+j))return unsupported;
         // An earlier repair may have stopped between durable writes.
         // Derive the exact replacement page and tail copies from the
         // verified source, including both update sequence generations.
@@ -207,7 +213,7 @@
         }
         Buffer replacement;TRY(replacement.alloc(h,8192,false));
         auto expected=replacement.p,tail_copy=expected+4096;
-        memcpy(expected,p,4096);finish_page(expected,first);protect(expected);
+        memcpy(expected,p,4096);finish_page(expected,first,prefix);protect(expected);
         memcpy(tail_copy,expected,4096);TRY(restore(tail_copy,4096,"RCRD"));
         plan.make_tail(tail_copy,pages[total].physical);protect(tail_copy);
         plan.resume=0;
@@ -235,7 +241,7 @@
             // Windows can leave a duplicate of the original checkpoint
             // outside the current run. Only accept the exact fixed-up copy.
             if(i>=ring&&r64(q+8)==r64(q+32)&&
-               ((r64(q+8)==client&&r16(q+24)==328)||(r64(q+8)==start&&r16(q+24)==168))){
+               ((r64(q+8)==client&&r16(q+24)==328+prefix)||(r64(q+8)==start&&r16(q+24)==168+prefix))){
                 TRY(restore(q,4096,"RCRD"));
                 if(!same(q+64,p+64,r16(q+24)-64))return corrupt;
                 continue;
@@ -314,7 +320,7 @@
         auto slots=(Transaction*)transactions.p;
         u32 n=0,used_slots=0;bool directory_update=false;
         Buffer stitched,zero;
-        u32 page=0,at=328;
+        u32 page=0,at=328+prefix;
         u64 completed=client;
         while(page<total){
             p=decoded.p+page*4096;
@@ -675,7 +681,7 @@
         auto p=next.p;memcpy(p,plan.checkpoint(),4096);TRY(restore(p,4096,"RCRD"));
         // Reuse the OS's empty checkpoint template, with a fresh LSN,
         // after the transaction. Preserve the previous page until durable.
-        finish_page(p,plan.first);
+        finish_page(p,plan.first,plan.prefix);
         for(u32 j=0;j<2;j++){
             auto head=heads.p+4096*j;TRY(restore(head,4096,"RSTR"));
             finish_restart(head+48,plan.first);protect(head);

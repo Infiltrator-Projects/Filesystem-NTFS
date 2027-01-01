@@ -146,11 +146,12 @@
            r64(restart+72)!=client||r32(restart+32)!=112||
            log.size()<ring+3*4096||!same(restart,restart+4096,224))return unsupported;
         const u64 mask=UINT64_MAX>>r32(restart+16),pos=8*(client&mask);
-        if(pos%4096!=168||pos<ring||pos>=log.size())return unsupported;
-        const u32 base=pos-168;
+        const u32 within=pos%4096;
+        if(within<168||within>4096-160||(banked&&within!=168)||pos<ring||pos>=log.size())return unsupported;
+        const u32 base=pos-within;
         const bool wrap=base+4096==log.size();
         const u32 target=wrap?ring:base+4096;
-        const u64 first=wrap?(client|mask)+1+(ring+64)/8:client-13+512;
+        const u64 first=wrap?(client|mask)+1+(ring+64)/8:client-(within-64)/8+512;
         if(first<=client||first>UINT64_MAX-512||(first&mask)*8!=target+64)return unsupported;
         auto p=block.p;
         memcpy(p,"RCRD",4);w16(p+4,40);w16(p+6,9);w32(p+16,1);w16(p+20,1);w16(p+22,1);

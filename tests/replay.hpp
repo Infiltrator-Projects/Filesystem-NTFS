@@ -53,6 +53,21 @@ static void active_log(Driver&d,Disk&disk,u32 migrated=0){
     }
     REQUIRE(attr<1000&&data==attr+get(file+attr+20,2)&&!std::memcmp(file+data,"previous",8));
     auto head=locate(0);u64 checkpoint=get(head+48);const u64 mask=UINT64_MAX>>get(head+64,4);
+    // Windows sometimes appends the empty checkpoint to a used page.
+    // Commit through the actual writer from that layout before injecting
+    // the fixed-offset fault cases into its new checkpoint.
+    if(((checkpoint&mask)*8)%4096!=168){
+        auto logged=rw;logged.options_format_id="ntfs";logged.options_data="logresident";logged.options_bytes=11;
+        OK(c->mount(&logged,&v,&info));
+        OK(c->write(v,peer,0,"position",8));OK(c->unmount(v));
+        OK(c->mount(&ro,&v,&info));char verify[8];OK(c->read(v,peer,0,verify,8));
+        REQUIRE(!std::memcmp(verify,"position",8));OK(c->unmount(v));
+        REQUIRE(get(head+48)>checkpoint);checkpoint=get(head+48);
+        OK(c->mount(&logged,&v,&info));
+        OK(c->write(v,peer,0,"starting",8));OK(c->unmount(v));
+        REQUIRE(get(head+48)>checkpoint);checkpoint=get(head+48);
+        std::puts("LFS 1.1 Windows mid-page checkpoint, append and cold read PASS");
+    }
     const u64 base=(checkpoint&mask)*8-168;REQUIRE(!(base%4096));
     auto page=locate(base);
     REQUIRE(get(page+24,2)==328&&get(page+168)==checkpoint);
