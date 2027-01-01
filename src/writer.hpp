@@ -191,9 +191,9 @@
     // clusters, including explicit zeroes on extension and in tail slack.
     int payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,
                 const char*name="",u32 trailing=0,int encoding=-1){
-        if(bytes>h.volume_bytes)return invalid;
         if(old&&r16(old.p+12)&&!old.mapped())return unsupported;
         if(encoding<0)encoding=old?r16(old.p+12):0;
+        if(bytes>h.volume_bytes&&encoding!=0x8000)return invalid;
         if(encoding==0x8000){
             if(!old)return unsupported;
             if(old.sparse())return sparse_payload(t,b,old,bytes,ch,name);
@@ -265,7 +265,12 @@
         return ok;
     }
     int editable_name(const char*name)const{
-        if(!*name||name[0]=='$'||name[len(name)-1]==' '||name[len(name)-1]=='.')return invalid;
+        if(!*name||name[0]=='$')return invalid;
+        if(creation.posix_names){
+            if(equal(name,".")||equal(name,".."))return invalid;
+            u8 raw[510];u32 units;return encode(name,raw,255,units);
+        }
+        if(name[len(name)-1]==' '||name[len(name)-1]=='.')return invalid;
         for(auto*p=name;*p;p++){
             if(u8(*p)<32)return invalid;
             for(const char*s=":*?\"<>|\\";*s;s++)if(*p==*s)return invalid;
@@ -324,6 +329,7 @@
     int select_name(u32 id,u32 parent,const char*name,Attr&selected)const{
         u8 utf[510];u32 units;TRY(encode(name,utf,255,units));
         auto p=rec(id);u32 links=0;
+        Attr fallback{};bool ambiguous=false;
         TRY(logical_visit(id,[&](Attr a){
             if(a.type()!=filename)return ok;
             if(!valid_name(a))return corrupt;
@@ -331,12 +337,20 @@
             const u64 key=r64(fn),index=key&0xffffffffffffULL;
             if(!active(index)||reference(rec(index))!=key||!(r16(rec(index)+22)&2))return corrupt;
             ++links;
-            if(index==parent&&!compare(fn+66,fn[64],utf,units)){
+            if(index!=parent||fn[64]!=units)return ok;
+            if(same(fn+66,utf,2*units)){
                 if(selected)return corrupt;
                 selected=a;
+            }else if(!exact_required(id,fn)&&!compare(fn+66,units,utf,units)){
+                if(fallback)ambiguous=true;
+                fallback=a;
             }
             return ok;
         }));
+        if(!selected){
+            if(ambiguous)return unsupported;
+            selected=fallback;
+        }
         if(!selected||links!=r16(p+18))return corrupt;
         return ok;
     }
@@ -599,10 +613,10 @@
             Attr old=attr(p,stream);
             if(!old||(r16(old.p+12)&&!old.mapped()))return unsupported;
             const u64 bytes=ch.new_size(old.size());
-            if(bytes>h.volume_bytes)return invalid;
+            if(bytes>h.volume_bytes&&!old.sparse())return invalid;
             if(ch.op==Edit::shrink&&bytes==old.size())return ok;
             unsigned names=0,streams=0;
-            TRY(visit(p,g.R,[&](Attr a){
+            const int built=visit(p,g.R,[&](Attr a){
                 if(a.type()==filename){
                     if(!valid_name(a))return corrupt;
                     ++names;
@@ -613,7 +627,10 @@
                     return payload(t,b,old,bytes,ch,"",trailing);
                 }
                 return b.copy(a);
-            }));
+            });
+            if(built==full&&old.sparse()&&ceildiv(bytes,g.C)<=UINT32_MAX)
+                return expand_stream(i,"",ch,false);
+            if(built)return built;
             if(names!=links||streams!=1)return corrupt;
             auto si=attr(b.r,standard).value();auto fresh=attr(b.r,stream);
             w64(si+8,when);w64(si+16,when);

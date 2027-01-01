@@ -604,7 +604,7 @@
                 const bool compressed=r16(a.p+12)==1;
                 if((r16(a.p+12)&&!a.mapped())||a.initial()!=a.size())return unsupported;
                 const bool index=a.type()==indexdata;
-                if(a.size()>g.bytes)return corrupt;
+                if(a.size()>g.bytes&&!a.sparse())return corrupt;
                 m.n=ceildiv(a.size(),g.C);
                 m.gap=policy&&!index?ceildiv(m.n,10):0;
                 if(a.mapped()){
@@ -624,6 +624,7 @@
                         return ok;
                     }));
                     if(u64(live)*g.C!=r64(a.p+64))return corrupt;
+                    if(policy)m.gap=ceildiv(live,10);
                     if(!live||(!m.gap&&!fragmented))return ok;
                     m.n=live;
                 }else if(a.remote()){

@@ -325,7 +325,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Write sparse and compressed streams across fragmented free space. Shrink into multiple gaps and recover a missing object ID from an intact external index. Support short names and extended attributes on OEM pages 932, 936, 949 and 950. Includes the Common V2 driver and offline installer."
+              --notes "Exact POSIX name lookup and case-only directory entries. Sparse DATA beyond volume size, multi-record mapping pairs, relocation and zero-range tests. Includes independent NTFS-3G checks. See the specification audit for remaining limitations."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

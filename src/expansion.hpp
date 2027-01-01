@@ -51,7 +51,8 @@
         for(u32 j=0;j<n;j++){
             Attr a=items[j];
             if(external&&j==1)TRY(b.extent(attrlist,bytes,g.C,at));
-            if(r32(b.r+24)+r32(a.p+4)>g.R){
+            if((low(a)&&a.type()==stream&&a.named("")&&attr(b.r,stream))||
+               r32(b.r+24)+r32(a.p+4)>g.R){
                 if(!external||!j)return full;
                 TRY(next_extent());
             }
@@ -110,6 +111,48 @@
         if(rc){parent_needs_slots=grow;return rc;}
         t.repacked_parent=true;return ok;
     }
+    // A sparse stream may need multiple FILE records. Restart the LCN
+    // delta at each boundary. The first extent owns all size fields.
+    int split_sparse(const Spans&runs,u64 size,const char*name,u16 shift,Buffer&storage,u32&parts){
+        u8 utf[510];u32 units;TRY(encode(name,utf,255,units));
+        const u32 header=align(48+2*(g.R/512+1),8)+8+align(72+2*units,8);
+        if(header+18>g.R)return full;
+        // Seventeen bytes suffice even for a full-width length and delta.
+        const u32 capacity=max(1,ceildiv(runs.count,(g.R-header-1)/17));
+        TRY(storage.alloc(h,u64(capacity)*g.R,false));
+        u64 vcn=0,live=0;u32 at=0;parts=0;
+        do{
+            if(cancelled(h))return busy;
+            if(parts==capacity)return full;
+            auto p=storage.p+u64(parts)*g.R;
+            auto emit=[&](u32 n){
+                auto b=build_record(p,0,1);
+                return b.remote(stream,0,g.C,runs.list+at,n,name,false,0x8000,shift);
+            };
+            u32 fit=runs.count-at;
+            if(emit(fit)){
+                u32 lo=0,hi=fit;
+                while(lo+1<hi){
+                    u32 mid=(lo+hi)/2;
+                    if(emit(mid))hi=mid;else lo=mid;
+                }
+                if(!lo)return full;
+                fit=lo;TRY(emit(fit));
+            }
+            auto value=p+r16(p+20);w64(value+16,vcn);
+            for(u32 j=0;j<fit;j++){
+                auto run=runs.list[at++];
+                vcn+=run.count;
+                if(run.at)live+=run.count;
+            }
+            w64(value+24,vcn-1);w64(value+40,0);w64(value+64,0);
+            ++parts;
+        }while(at<runs.count);
+        if(vcn!=ceildiv(size,g.C)||live>g.clusters)return corrupt;
+        auto first=storage.p+r16(storage.p+20);
+        w64(first+40,vcn*g.C);w64(first+48,size);w64(first+56,size);w64(first+64,live*g.C);
+        return ok;
+    }
     // A single item may have multiple physical VCN segments. Preserve
     // unrelated segments verbatim. Replacement runlists start at VCN 0.
     int expand_stream(u32 id,const char*name,const Change&ch,bool remove){
@@ -129,22 +172,34 @@
             const u32 links=r16(rec(id)+18);
             EditSet t;TRY(t.prepare(*this,2*count_items+links+4));
             Buffer value,order;TRY(value.alloc(h,g.R));
-            TRY(order.alloc(h,(count_items+1)*sizeof(Attr)));
+            Buffer split;u32 parts=1;
             auto tmp=build_record(value.p,0,1);
             Attr fresh{};
             const u64 size=ch.new_size(previous?previous.size():0);
             if(remove)TRY(retire(previous,t.retired.p));
-            else{
+            else if(previous&&previous.sparse()){
+                Spans runs;
+                TRY(sparse_payload(t,tmp,previous,size,ch,original,&runs));
+                TRY(split_sparse(runs,size,original,r16(previous.p+34),split,parts));
+                fresh={split.p+r16(split.p+20)};
+                TRY(t.reserve_parent(*this,2*count_items+links+4+parts));
+            }else{
                 const int encoding=!previous&&(r32(attr(rec(id),standard).value()+32)&0x800)?1:-1;
                 TRY(payload(t,tmp,previous,size,ch,previous?original:name,0,encoding));
                 fresh={tmp.r+r16(tmp.r+20)};
             }
+            TRY(order.alloc(h,u64(count_items+parts)*sizeof(Attr)));
             auto attrs=(Attr*)order.p;u32 n=0;
             bool inserted=remove;
             TRY(physical_visit(id,[&](Attr a){
                 if(!inserted&&(previous?a.p==previous.p:
                     a.type()>stream||(a.type()==stream&&a.p[9]&&compare_stream(a,key)>0))){
-                    attrs[n++]=fresh;inserted=true;
+                    attrs[n++]=fresh;
+                    for(u32 j=1;j<parts;j++){
+                        auto piece=split.p+u64(j)*g.R;
+                        attrs[n++]={piece+r16(piece+20)};
+                    }
+                    inserted=true;
                 }
                 if(previous&&same_key(a,previous))return ok;
                 attrs[n++]=a;return ok;

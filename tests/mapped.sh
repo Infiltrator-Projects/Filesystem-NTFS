@@ -11,6 +11,15 @@ for test in sparse compression reparse object-exchange mixed-exchange;do
     g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule "tests/$test.cpp" -ldl -o "$tmp/$test"
 done
 cd "$tmp"
+./mixed-exchange "$so" exact.img
+test "$(ntfscat exact.img /Names/Readme)" = A
+test "$(ntfscat exact.img /Names/readme)" = C
+test "$(ntfscat exact.img /names/Readme)" = D
+test "$(ntfscat exact.img /names/alias)" = B
+echo "NTFS-3G independently distinguished POSIX names and hard link"
+./oracle virtual.img virtual
+echo "NTFS-3G read the 1 TiB sparse stream across multiple FILE records"
+rm exact.img virtual.img
 # Independently read both streams from each cold checkpoint. Bound disk
 # consumption to six images even when the full matrix runs on one guest.
 for revision in 30 1;do

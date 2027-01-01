@@ -130,17 +130,20 @@
     }
     // Retain unchanged initialized clusters and build a fresh run for
     // each changed range. Never promote stale uninitialized bytes to data.
-    int sparse_payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,const char*name){
+    int sparse_payload(EditSet&t,Builder&b,Attr old,u64 bytes,const Change&ch,const char*name,Spans*result=nullptr){
         if(!old.remote()||r16(old.p+32)<72||
            (r16(old.p+34)&&r16(old.p+34)!=4))return unsupported;
         const u64 total=ceildiv(bytes,g.C),keep=min(old.initial(),bytes);
-        if(total>g.clusters)return full;
-        Spans spans;TRY(spans.init(h));
+        if(total>UINT32_MAX)return full;
+        Spans local;Spans&spans=result?*result:local;TRY(spans.init(h));
         Buffer data;TRY(data.alloc(h,g.C,false));
         const bool zero=ch.op==Edit::zero;
         const u64 first=ch.count||zero?ch.offset/g.C:total;
         const u64 past=ch.count||zero?ceildiv(min(ch.end_byte(),bytes),g.C):total;
+        u64 prev=0;
         auto range=[&](u64 v,u64 l,u64 length,bool hole){
+            if(v!=prev)return corrupt;
+            prev+=length;
             const u64 end=v+length,stop=min(end,total);
             if(!hole&&!l)return corrupt;
             for(u64 pos=v;pos<end;){
@@ -194,9 +197,10 @@
             }
             return ok;
         };
-        TRY(old.runs(g.clusters,nt4,range));
-        const u64 prev=r64(old.p+24)+1;
+        TRY(file_runs(old,range));
+        if(prev*g.C!=r64(old.p+40))return corrupt;
         if(total>prev)TRY(range(prev,0,total-prev,true));
+        if(result)return ok;
         return b.remote(stream,bytes,g.C,spans.list,spans.count,name,false,0x8000,r16(old.p+34));
     }
     // Re-encode the stream in native units, staging all new clusters

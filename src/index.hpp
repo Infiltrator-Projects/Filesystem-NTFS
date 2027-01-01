@@ -30,7 +30,7 @@
         auto p=keys.data();u32 i=keys.used;
         while(i){
             auto prev=p[i-1].data;
-            int c=compare(prev+66,prev[64],fn+66,fn[64]);
+            int c=filename_order(prev,fn);
             if(c==0)return exists;
             if(c<0)break;
             p[i]=p[i-1];--i;

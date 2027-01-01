@@ -100,16 +100,22 @@ struct Attr {
         for(u32 i=0;i<n;i++)if(r16(p+r16(p+10)+2*i)!=u8(s[i]))return false;
         return true;
     }
+    // A sparse DATA hole consumes a virtual range only. Bound the
+    // logical run list separately from each allocated physical run.
+    u64 vcn_limit(u64 clusters)const{
+        return type()==stream&&sparse()?max(clusters,UINT32_MAX):clusters;
+    }
     template<class Visit>int runs(u64 clusters,bool old_pairs,Visit visit)const{
         if(!remote())return unsupported;
         u32 at=r16(p+32),limit=r32(p+4);
         u64 vcn=r64(p+16),lcn=0;
-        if(vcn>=clusters)return corrupt;
+        const auto ceiling=vcn_limit(clusters);
+        if(vcn>=ceiling)return corrupt;
         while(at<limit&&p[at]){
             u32 head=p[at++],width=head&15,delta=head>>4;
             if(!width||width>8||delta>8||width+delta>limit-at)return corrupt;
             u64 n=get(p+at,width);at+=width;
-            if(!n||n>clusters-vcn)return corrupt;
+            if(!n||n>ceiling-vcn)return corrupt;
             // NTFS 1.x encodes a hole as a delta to the signed LCN
             // -1. The following delta is relative to that sentinel. A
             // modern zero-width delta leaves the previous LCN unchanged.

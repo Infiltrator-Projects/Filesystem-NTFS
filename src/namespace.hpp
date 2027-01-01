@@ -107,8 +107,8 @@
             const auto item=index+at;
             if(r16(item+12))break;
             auto key=item+16;
-            if(prev&&compare(prev+66,prev[64],key+66,key[64])>=0)return corrupt;
-            if(!insert_at&&compare(fn+66,fn[64],key+66,key[64])<0)insert_at=at;
+            if(prev&&filename_order(prev,key)>=0)return corrupt;
+            if(!insert_at&&filename_order(fn,key)<0)insert_at=at;
             prev=key;at+=r16(item+8);
         }
         if(at+16!=size||r16(index+at+12)!=2||r16(index+at+8)!=16)return corrupt;

@@ -205,7 +205,7 @@ struct Volume : Session {
                        a.p[r16(a.p+32)])return corrupt;
                     return ok;
                 }
-                if(r64(a.p+24)>=g.clusters)return corrupt;
+                if(r64(a.p+24)>=a.vcn_limit(g.clusters))return corrupt;
                 if((!segmented||a.type()==attrlist)&&
                    (r64(a.p+16)||a.size()>(r64(a.p+24)+1)*g.C))return corrupt;
                 const bool retained=r16(p+4)==42&&preserved_bad(slot,a);
@@ -494,17 +494,38 @@ struct Volume : Session {
         };
         return walk(p+16,root.size()-16,a,b,0,left,entry);
     }
+    // NTFS directory collation compares the volume's uppercase weights
+    // first, breaking POSIX ties with the original UTF-16 code units.
+    int filename_order(const u8*a,const u8*b)const{
+        const int order=compare(a+66,a[64],b+66,b[64]);
+        if(order||a[65]||b[65])return order;
+        for(u32 j=0;j<a[64];j++){
+            const u16 x=r16(a+66+2*j),y=r16(b+66+2*j);
+            if(x!=y)return x<y?-1:1;
+        }
+        return 0;
+    }
+    bool exact_required(u32 id,const u8*k)const{
+        return creation.posix_names&&user_record(id)&&k[65]==0;
+    }
     int lookup(u32 parent,const char*name,u32&found)const{
         TRY(load_case());
         u8 utf[510];u32 n;TRY(encode(name,utf,255,n));found=UINT32_MAX;
+        u32 fallback=UINT32_MAX;bool ambiguous=false;
         TRY(entries(parent,[&](u32 id,const u8*k){
-            if(!compare(k+66,k[64],utf,n)){
-                if(found!=UINT32_MAX&&found!=id)return corrupt;
+            if(k[64]!=n)return ok;
+            if(same(k+66,utf,2*n)){
+                if(found!=UINT32_MAX)return corrupt;
                 found=id;
+            }else if(!exact_required(id,k)&&!compare(k+66,n,utf,n)){
+                if(fallback!=UINT32_MAX)ambiguous=true;
+                fallback=id;
             }
             return ok;
         }));
-        return found==UINT32_MAX?missing:ok;
+        if(found!=UINT32_MAX)return ok;
+        if(ambiguous)return unsupported;
+        found=fallback;return found==UINT32_MAX?missing:ok;
     }
     int resolve(const char*path,u32&parent,char*name,u32 avoid=0)const{
         if(!path||path[0]!='/'||!path[1])return invalid;

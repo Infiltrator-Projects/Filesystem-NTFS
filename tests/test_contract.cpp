@@ -23,6 +23,8 @@
 #include "log_v10.hpp"
 #include "space.hpp"
 #include "shortnames.hpp"
+#include "posix-names.hpp"
+#include "large-sparse.hpp"
 #include "usn.hpp"
 #include "quotas.hpp"
 #include "creator.hpp"
@@ -396,6 +398,9 @@ static void log_wrap(Driver&d){
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
+    for(u32 version:{1u,30u,12u,11u})for(u32 sector:{512u,4096u})
+        if(version!=11||sector==512)posix_names(driver,version,sector);
+    for(u32 version:{1u,30u})for(u32 sector:{512u,4096u})large_sparse(driver,version,sector);
     // The interface is a menu. Only advertise native operations.
     const u64 groups=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
