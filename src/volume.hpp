@@ -230,7 +230,37 @@ struct Volume : Session {
     int bootstrap_mft(u8*first,Attr list){
         if(!r16(first+16)||r16(first+22)!=1)return corrupt;
         Buffer keys,scratch;TRY(load(list,keys,256*1024));TRY(scratch.alloc(h,g.R,false));
-        u64 mapped=0,mask=0;
+        // Resolve continuations using only extents proved by earlier
+        // keys. On a read-only lease fetch each required prefix once.
+        // The bitmap may itself be in a continuation, so it cannot be
+        // trusted to decide the final length until this walk finishes.
+        const bool compact=readonly(h);
+        const u64 bytes=u64(count)*g.R;
+        Spans spans;
+        if(compact)TRY(spans.init(h));
+        u32 current=0;
+        u64 mapped=0,mask=0,base=0;
+        auto prefix=[&](u64 need)->int{
+            if(need>mapped||need>bytes)return corrupt;
+            if(!compact||need<=records.size)return ok;
+            Buffer next;TRY(next.alloc(h,need,false));
+            u64 copied=records.size;
+            if(copied)memcpy(next.p,records.p,copied);
+            while(copied<need){
+                if(cancelled(h))return busy;
+                if(current>=spans.count)return corrupt;
+                const auto run=spans.list[current];
+                const u64 end=base+run.count*g.C;
+                if(copied<base||copied>end)return corrupt;
+                if(copied==end){base=end;++current;continue;}
+                const u64 n=min(need,end)-copied;
+                TRY(read(run.at*g.C+(copied-base),next.p+copied,n));
+                copied+=n;
+            }
+            records.reset();records.p=next.p;records.owner=&h;
+            records.size=next.size;next.p=nullptr;
+            return ok;
+        };
         for(u32 pos=0;pos<keys.size;){
             if(cancelled(h))return busy;
             if(keys.size-pos<32)return corrupt;
@@ -242,6 +272,7 @@ struct Volume : Session {
             auto r=first;
             if(target){
                 if(target<12||target>=count||target>=mapped/g.R)return corrupt;
+                TRY(prefix((target+1)*g.R));
                 r=scratch.p;memcpy(r,rec(target),g.R);TRY(validate(r,target));
                 if(r64(r+32)!=(u64(r16(first+16))<<48)||r16(r+22)!=1)return corrupt;
             }
@@ -258,7 +289,7 @@ struct Volume : Session {
             // artificially padded runlist that CHKDSK nevertheless rejects.
             if(type==stream&&r16(part.p+32)!=64)return unsupported;
             if(type==stream&&!mapped&&(target||part.p!=attr(first,stream).p||
-               part.initial()!=records.size))return corrupt;
+               part.initial()!=bytes))return corrupt;
             if(type==bits&&!mask){
                 if(used.p||part.size()<ceildiv(count,8)||part.size()>MiB||
                    part.initial()!=part.size())return corrupt;
@@ -268,14 +299,21 @@ struct Volume : Session {
             auto&offset=type==stream?mapped:mask;
             TRY(part.runs(g.clusters,nt4,[&](u64 v,u64 block,u64 n,bool hole){
                 if(hole||v*g.C!=offset||(type==stream&&!offset&&block!=g.mft))return corrupt;
-                if(offset<dst.size){
+                if(type==stream&&compact){
+                    if(!block)return corrupt;
+                    TRY(spans.append(block,n));
+                }else if(offset<dst.size){
                     const u64 size=min(dst.size-offset,n*g.C);
                     TRY(read(block*g.C,dst.p+offset,size));
                 }
                 offset+=n*g.C;return ok;
             }));
         }
-        if(mapped<records.size||!used.p||mask<used.size||!active(0))return corrupt;
+        if(mapped<bytes||!used.p||mask<used.size||!active(0))return corrupt;
+        if(compact){
+            while(loaded>16&&!active(loaded-1))--loaded;
+            TRY(prefix(u64(loaded)*g.R));
+        }
         return ok;
     }
     int open(bool maintenance=false){
@@ -296,7 +334,7 @@ struct Volume : Session {
         if(table.size()>UINT32_MAX)return unsupported;
         count=table.size()/g.R;loaded=count;
         if(list){
-            TRY(records.alloc(h,table.size(),false));
+            if(!readonly(h))TRY(records.alloc(h,table.size(),false));
             TRY(bootstrap_mft(first.p,list));
         }else{
             if(!in_use||in_use.size()<ceildiv(count,8))return corrupt;

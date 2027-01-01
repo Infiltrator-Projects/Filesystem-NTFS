@@ -69,7 +69,7 @@ jobs:
               ntfsfix -n "$image"
               rm "$image"
             done
-            g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
+            g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
             mkdir "build/mft-$profile"
             build/mft-list "$so" "build/mft-$profile"
             for image in "build/mft-$profile"/*.img; do
@@ -128,7 +128,7 @@ jobs:
           build/exchange build/NTFS.so create media/provider.img
           build/exchange build/NTFS.so create media/early-30.img 3.0
           build/exchange build/NTFS.so create media/early-12.img 1.2
-          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/mft-list.cpp -ldl -o build/mft-list
           build/mft-list build/NTFS.so media
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -344,7 +344,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Recover verified system headers and restore missing directory entries in existing external index leaves."
+              --notes "Support segmented logs, read active file table prefixes and grow through isolated gaps."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

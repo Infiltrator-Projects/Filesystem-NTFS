@@ -831,17 +831,12 @@
         // Discard the uncommitted allocation attempt. No sectors have
         // been written, so the original bitmap remains authoritative.
         memcpy(map,bitmap.p,bitmap.size);
-        Run runs[128];u32 n=0;
-        for(u64 needed=required-old;needed;){
-            if(cancelled(h))return busy;
-            u64 count=needed,at=0;
-            while(count&&!at){at=take(map,count);if(!at)count/=2;}
-            if(!at||n==128)return full;
-            runs[n++]={at,count};needed-=count;
-        }
+        // Use the same gap walk as other allocations. The continuation
+        // must fit its FILE, independent of the number of free runs.
+        Spans runs;TRY(runs.init(h));TRY(allocate_runs(map,required-old,runs));
         auto extra=build_record(next.rec(tail),tail,r16(rec(tail)+16),1,0);
         w64(extra.r+32,reference(rec(0)));
-        TRY(extra.remote(stream,0,g.C,runs,n));
+        TRY(extra.remote(stream,0,g.C,runs.list,runs.count));
         auto part=attr(extra.r,stream);
         w64(part.p+16,old);w64(part.p+24,required-1);w64(part.p+40,0);
         auto r=next.rec(0);

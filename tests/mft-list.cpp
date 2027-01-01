@@ -3,6 +3,8 @@
 // first segment must contain its own extension record. The second
 // carries the allocation bitmap and the records used for test files.
 #include "host.hpp"
+#define SANITISE
+#include "../src/volume.hpp"
 static u64 get(const u8*p,u32 bytes=8){u64 x=0;std::memcpy(&x,p,bytes);return x;}
 static void put(u8*p,u64 x,u32 bytes=8){std::memcpy(p,&x,bytes);}
 static void fix(u8*r,bool protect){
@@ -13,6 +15,59 @@ static void fix(u8*r,bool protect){
         if(protect){std::memcpy(usa+2*j,p,2);std::memcpy(p,usa,2);}
         else{REQUIRE(get(p,2)==get(usa,2));std::memcpy(p,usa+2*j,2);}
     }
+}
+// Use real sparse data to leave only isolated free clusters. Grow
+// the MFT in one batch that cannot use the previous 128-run buffer.
+static void isolated(Driver&d,Disk&original){
+    Disk disk(original.sector,original.image.size());disk.image=original.image;
+    auto c=d.c;auto h=disk.host(),ro=disk.host(true);
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+    OK(c->mount(&h,&v,&info));
+    const u64 unit=4096;
+    OK(c->create(v,"/split-space",IFS_FS_ENTRY_FILE));
+    IfsFsMetadataV2 a{};a.structure_bytes=sizeof a;a.mask=IFS_FS_METADATA_ATTRIBUTES;a.attributes=0x220;
+    OK(m->set(v,"/split-space",&a));
+    std::vector<u8> bytes(424*unit,0x5c),check(bytes.size());
+    OK(c->write(v,"/split-space",0,bytes.data(),bytes.size()));
+    for(u32 i=0;i<424;i+=2){
+        u64 gap[]={i*unit,(i+1)*unit};
+        OK(m->set_xattr(v,"/split-space","system.ntfs_zero_data",gap,sizeof gap,0));
+        std::memset(bytes.data()+gap[0],0,unit);
+    }
+    for(u32 j=0;;j++){
+        u64 largest=0;
+        for(u64 pos=0;pos<disk.image.size()-unit;){
+            IfsFsAllocationRangeV2 gap{};u32 n=0;
+            OK(d.space->map(v,pos,&gap,1,&n));REQUIRE(n==1&&gap.length);
+            if(gap.state==IFS_FS_SPACE_FREE&&largest<gap.length)largest=gap.length;
+            pos+=gap.length;
+        }
+        if(largest<=unit)break;
+        char name[32];REQUIRE(j<20);std::snprintf(name,sizeof name,"/reserve-%u",j);
+        OK(c->create(v,name,IFS_FS_ENTRY_FILE));
+        OK(m->set_xattr(v,name,"system.ntfs_allocation_size",&largest,8,0));
+    }
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    {
+        fs::Volume vol(h);OK(vol.open());OK(vol.prepare_writer());
+        const u64 old=vol.count*vol.g.R/unit;
+        const auto writes=disk.io.writes;
+        REQUIRE(vol.grow_mft(256*unit/vol.g.R)==fs::full&&disk.io.writes==writes);
+        OK(vol.grow_mft(192*unit/vol.g.R));OK(vol.check());
+        u32 runs=0;
+        OK(vol.file_runs(vol.logical_attr(0,fs::stream),[&](u64 vcn,u64,u64 n,bool hole){
+            REQUIRE(!hole);
+            if(vcn>=old){REQUIRE(n==1);++runs;}
+            return fs::ok;
+        }));
+        REQUIRE(runs==192);
+    }
+    OK(c->mount(&ro,&v,&info));u64 errors=1;
+    OK(c->read(v,"/split-space",0,check.data(),check.size()));REQUIRE(check==bytes);
+    OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("NTFS listed MFT sector %u growth over 192 independent gaps and sparse data PASS\n",disk.sector);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);
@@ -157,6 +212,31 @@ int main(int argc,char**argv){
             REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
             REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&writes==disk.io.writes&&!disk.allocated);
             *p^=flag;
+        }
+        if(external)isolated(d,disk);
+        if(crowded){
+            // The bitmap is in the first extension. The volume holds
+            // many more slots than the reader can allocate at once.
+            REQUIRE(u64(initial)*rs>512*1024);
+            auto limited=ro;
+            limited.allocate=[](void*ctx,size_t size)->void*{
+                if(size>512*1024)return nullptr;
+                auto p=std::malloc(size);if(p)++static_cast<Disk*>(ctx)->allocated;
+                return p;
+            };
+            const auto before=disk.io.writes;
+            auto broken=limited;
+            broken.read_at=[](void*ctx,u64 off,void*out,u32 n){
+                auto&host=*static_cast<Disk*>(ctx);
+                REQUIRE(host.valid(off,n)&&out);
+                if(off==1024*4096)return -1;
+                std::memcpy(out,host.image.data()+off,n);return 0;
+            };
+            REQUIRE(c->mount(&broken,&v,&info)==IFS_FS_IO_ERROR&&!v&&!disk.allocated);
+            OK(c->mount(&limited,&v,&info));u64 problems=1;
+            OK(d.v->check(v,0,&problems));REQUIRE(!problems);
+            OK(c->unmount(v));REQUIRE(!disk.allocated&&before==disk.io.writes);
+            std::printf("NTFS listed MFT sector %u, %u bytes and 512 KiB allocation limit PASS\n",sector,initial*rs);
         }
         OK(c->mount(&h,&v,&info));
         const char*path="/split-table";

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Put a resident list in three system records and continue $Bitmap
+// Put a resident list in four system records and continue $LogFile, $Bitmap
 // and $UpCase outside their bases, including the named $Info key.
 #include "host.hpp"
+#include "log-write.hpp"
 static u64 get(const u8*p,u32 bytes=8){u64 x=0;std::memcpy(&x,p,bytes);return x;}
 static void put(u8*p,u64 x,u32 bytes=8){std::memcpy(p,&x,bytes);}
 static void fix(u8*r,bool protect){
@@ -48,7 +49,7 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
         const auto blocks=get(a+24)+1;
         const auto runs=a+get(a+32,2);
         auto width=runs[0]&15,delta=runs[0]>>4;
-        REQUIRE(a[8]&&blocks>=2&&blocks<=128&&width&&delta&&get(runs+1,width)==blocks);
+        REQUIRE(a[8]&&blocks>=2&&blocks<=512&&width&&delta&&get(runs+1,width)==blocks);
         const u64 lcn=get(runs+1+width,delta);
         auto ext=mft+slot*rs;
         fix(ext,false);
@@ -61,14 +62,40 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
         auto part=ext+head;
         std::memset(part,0,rs-head);std::memcpy(part,a,40);
         put(part+4,72,4);put(part+14,0,2);put(part+16,1);
-        put(part+32,64,2);part[64]=0x41;part[65]=blocks-1;
-        put(part+66,lcn+1,4);put(part+72,UINT32_MAX,4);
+        put(part+32,64,2);const u32 count=blocks>128?2:1;
+        part[64]=0x40+count;put(part+65,blocks-1,count);
+        u64 next=lcn+1;
+        if(id==2){
+            // Split the two restart pages across different physical runs.
+            // Clear the old region so an accidental linear read is visible.
+            auto bitmap=mft+6*rs;fix(bitmap,false);
+            auto b=bitmap+get(bitmap+20,2);
+            while(get(b,4)!=128){
+                REQUIRE(get(b,4)!=UINT32_MAX&&get(b+4,4)>=24);
+                b+=get(b+4,4);
+            }
+            REQUIRE(b[64]==0x11);
+            auto map=image+4096*b[66];
+            const u32 start=1024;
+            REQUIRE(next>start+blocks);
+            for(u32 j=0;j<blocks-1;j++){
+                const u32 old=next+j,to=start+j;
+                REQUIRE((map[old/8]&(1u<<(old%8)))&&!(map[to/8]&(1u<<(to%8))));
+                map[old/8]&=~(1u<<(old%8));map[to/8]|=1u<<(to%8);
+                std::memcpy(image+4096*to,image+4096*old,4096);
+                std::memset(image+4096*old,0,4096);
+            }
+            fix(bitmap,true);next=start;
+        }
+        put(part+65+count,next,4);put(part+72,UINT32_MAX,4);
         put(a+24,0);put(runs+1,1,width);
         key=entry;add(part,1,ref);
         fix(ext,true);
     }
     REQUIRE(entry==insert+bytes&&bool(slot)==bool(key));
-    fix(r,true);return key;
+    fix(r,true);
+    if(id==2)std::memcpy(image+get(image+56)*4096+id*rs,r,rs);
+    return key;
 }
 // Relocate both system values above a new end, split the case table
 // across FILEs and retain only the original list keys. A shrink must
@@ -142,14 +169,22 @@ int main(int argc,char**argv){
     for(u32 sector:{512u,4096u})for(u32 version:{1u,30u}){
         const u32 rs=sector==512?1024:4096;
         system_tail(d,sector,version);
+        if(version==1){
+            Disk small(sector,16ull<<20);auto init=small.host();
+            init.options_format_id="ntfs";init.options_data="logresident";init.options_bytes=11;
+            OK(d.v->format(&init,version,"SplitLog",0));
+            list(small,rs,2,27);
+            log_write(d,small);
+        }
         Disk disk(sector,160ull<<20);
         auto h=disk.host(),ro=disk.host(true);
         OK(d.v->format(&h,version,"SYSTEM",0));
         list(disk,rs,4,0);
+        auto log=list(disk,rs,2,27);
         auto map=list(disk,rs,6,28),up=list(disk,rs,10,29);
         Info info{};info.structure_bytes=sizeof info;
         void*v=nullptr;
-        for(auto entry:{map,up})for(auto at:{8,16,22,24}){
+        for(auto entry:{log,map,up})for(auto at:{8,16,22,24}){
             auto writes=disk.io.writes;
             entry[at]^=1;
             REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
@@ -182,6 +217,6 @@ int main(int argc,char**argv){
         OK(c->mount(&h,&v,&info));OK(c->remove(v,"/\xef\xbc\xa1"));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
-        std::printf("NTFS variant %u sector %u system lists, 8 invalid keys, cold read and removal PASS\n",version,sector);
+        std::printf("NTFS variant %u sector %u system lists, 12 invalid keys, cold read and removal PASS\n",version,sector);
     }
 }

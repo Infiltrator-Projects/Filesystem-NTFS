@@ -69,9 +69,9 @@
                 const u64 base=r64(rec(i)+32);
                 if(base&&(i<12||base!=(u64(r16(rec(0)+16))<<48)))return unsupported;
                 if(i&&a){
-                    // Keep $AttrDef, $Bitmap and $UpCase anchored in the
+                    // Keep $LogFile, $AttrDef, $Bitmap and $UpCase in the
                     // base record. Only their unnamed data may continue.
-                    if(nt4||(i!=4&&i!=6&&i!=10))return unsupported;
+                    if(nt4||(i!=2&&i!=4&&i!=6&&i!=10))return unsupported;
                     auto value=attr(rec(i),stream);
                     if(!value||!value.remote()||low(value)||!value.size()||
                        value.initial()!=value.size()||r16(value.p+12))return unsupported;
