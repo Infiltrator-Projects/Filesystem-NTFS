@@ -112,6 +112,32 @@ public static class NativeLongPath {
     }
 }
 public static class NativeEA {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern bool MoveFileExW(string source,string target,uint flags);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern bool CreateHardLinkW(string link,string target,IntPtr unused);
+    // Observe replacement through the native volume's change journal.
+    public static void Replace(string drive) {
+        foreach(string kind in new[]{"last","linked","open"}) {
+            string a=drive+@"\source-"+kind,b=drive+@"\target-"+kind,link=drive+@"\survivor";
+            File.WriteAllBytes(a,new byte[]{65});
+            File.WriteAllBytes(b,new byte[]{66});
+            if(kind=="linked"&&!CreateHardLinkW(link,b,IntPtr.Zero))
+                throw new IOException("Hard link setup "+Marshal.GetLastWin32Error());
+            using(var old=kind=="open"?new FileStream(b,FileMode.Open,FileAccess.Read,
+                       FileShare.ReadWrite|FileShare.Delete):null) {
+                bool moved=MoveFileExW(a,b,1);
+                int error=moved?0:Marshal.GetLastWin32Error();
+                Console.WriteLine("Windows MoveFileEx {0} moved={1} error={2}",kind,moved,error);
+                if(!moved&&(old==null||(error!=5&&error!=32)))
+                    throw new IOException("Unexpected replacement result "+error);
+                if(File.Exists(a)==moved||File.ReadAllBytes(b)[0]!=(moved?65:66)||
+                   (kind=="linked"&&File.ReadAllBytes(link)[0]!=66)||
+                   (old!=null&&old.ReadByte()!=66))
+                    throw new IOException("Replacement changed the wrong stream");
+            }
+        }
+    }
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input,
         uint inputLength, [Out] byte[] output, uint capacity, out uint actual, IntPtr asyncState);
@@ -462,6 +488,7 @@ foreach ($kind in $kinds) {
                 }
                 Write-Output "Windows verified creator SIDs and offline USN append on $kind"
             } else {
+                [NativeEA]::Replace($drive)
                 [IO.File]::WriteAllText("$drive\from-windows.txt",'changes')
             }
             $entries = fsutil.exe usn readjournal $drive csv

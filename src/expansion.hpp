@@ -229,24 +229,35 @@
             TRY(commit(t));return rebind();
         }
     }
-    int change_names(const Change&ch,u32 id,Attr selected,Attr partner,u32 parent,u32 dest,const char*name,const ShortName&generated){
-        const u64 ref=reference(rec(id));const u16 links=r16(rec(id)+18);
+    int free_file_set(EditSet&t,u32 id){
+        const auto ref=reference(rec(id));
+        TRY(logical_visit(id,[&](Attr a){return retire(a,t.retired.p);}));
+        TRY(retire(attr(rec(id),attrlist),t.retired.p));
+        for(u32 j=scan_start();j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
+            TRY(t.add(*this,j));const u16 seq=r16(rec(j)+16);
+            build_record(t.record(t.n-1),j,seq==65535?1:seq+1,0,0);
+            mark(t.mft_bits.p,j,false);
+        }
+        return ok;
+    }
+    int change_names(const Change&ch,u32 id,Attr selected,Attr partner,u32 parent,u32 dest,
+                     const char*name,const ShortName&generated,u32 discard,Attr displaced,Attr alias){
+        const u16 links=r16(rec(id)+18);
         const bool add=ch.op==Edit::hardlink,remove=ch.op==Edit::unlink;
         const u16 remaining=links+add-remove-u32(bool(partner))+u32(generated.paired());
         if(remaining>1024)return denied;
-        EditSet t;u32 members=0;
+        EditSet t;u32 members=0,victims=0;
         TRY(physical_visit(id,[&](Attr){++members;return ok;}));
-        TRY(t.prepare(*this,2*members+5));
+        if(discard!=UINT32_MAX){
+            if(add||remove||!displaced||discard==id)return corrupt;
+            TRY(physical_visit(discard,[&](Attr){++victims;return ok;}));
+            t.undo_metadata=true;
+        }
+        TRY(t.prepare(*this,2*(members+victims)+5));
         if(!remaining){
             TRY(forget_object(t,id));
-            TRY(logical_visit(id,[&](Attr a){return retire(a,t.retired.p);}));
-            TRY(retire(attr(rec(id),attrlist),t.retired.p));
             TRY(parent_edit(t,parent,id,nullptr));
-            for(u32 j=scan_start();j<count;j++)if(j==id||(active(j)&&r64(rec(j)+32)==ref)){
-                TRY(t.add(*this,j));const u16 seq=r16(rec(j)+16);
-                build_record(t.record(t.n-1),j,seq==65535?1:seq+1,0,0);
-                mark(t.mft_bits.p,j,false);
-            }
+            TRY(free_file_set(t,id));
         }else{
             Buffer storage,entry;TRY(storage.alloc(h,(members+2)*sizeof(Attr)));TRY(entry.alloc(h,g.R));
             auto tmp=build_record(entry.p,0,1);
@@ -270,8 +281,33 @@
             if(grow){TRY(grow_mft());return change(ch);}
             if(rc)return rc;
             w64(attr(t.record(0),standard).value()+16,when);
-            if(!add)TRY(parent_edit(t,parent,id,t.record(0)));
-            if(add||dest!=parent)TRY(parent_edit(t,dest,id,t.record(0)));
+            if(discard!=UINT32_MAX){
+                // Keep both chains bound until the new lists, parent
+                // indexes and allocation bits have committed together.
+                const auto taken=1u+u32(bool(alias));
+                const u32 refs=r16(rec(discard)+18);
+                if(taken>refs)return corrupt;
+                if(taken==refs){
+                    TRY(forget_object(t,discard));
+                    TRY(free_file_set(t,discard));
+                }
+                else{
+                    Buffer keep;TRY(keep.alloc(h,u64(victims)*sizeof(Attr)));
+                    auto values=(Attr*)keep.p;u32 left=0;
+                    TRY(physical_visit(discard,[&](Attr a){
+                        if(a.p!=displaced.p&&a.p!=alias.p)values[left++]=a;
+                        return ok;
+                    }));
+                    if(left+taken!=victims)return corrupt;
+                    const u32 slot=t.n;
+                    rc=repack_file(t,discard,values,left,refs-taken,grow);
+                    if(grow){TRY(grow_mft());return change(ch);}
+                    if(rc)return rc;
+                    w64(attr(t.record(slot),standard).value()+16,when);
+                }
+            }
+            if(!add)TRY(parent_edit(t,parent,id,t.record(0),false,parent==dest?discard:UINT32_MAX,displaced,alias));
+            if(add||dest!=parent)TRY(parent_edit(t,dest,id,t.record(0),false,discard,displaced,alias));
         }
         TRY(commit(t));return rebind();
     }

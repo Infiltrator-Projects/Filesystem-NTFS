@@ -662,13 +662,13 @@
             if(!rc&&other!=i&&!link&&creation.rename_replace){
                 // Keep a multiply linked target alive under its other
                 // names. Only final retirement requires a closed FILE.
-                if(directory||creation.page||listed(i)||!user_record(other)||listed(other)||
-                   tracking||journal_slot||(!nt4&&attr(rec(i),reparse)))return unsupported;
+                if(directory||creation.page||!user_record(other)||journal_slot||
+                   (!nt4&&logical_attr(i,reparse)))return unsupported;
                 auto victim=rec(other);
                 if(r64(victim+32)||!r16(victim+18)||r16(victim+18)>1024||r16(victim+22)!=1||
-                   (!nt4&&(attr(victim,object_id)||attr(victim,reparse))))return unsupported;
+                   (!nt4&&logical_attr(other,reparse)))return unsupported;
                 auto si=attr(victim,standard);
-                if(!si||si.remote()||si.size()<36||!attr(victim,stream))return corrupt;
+                if(!si||si.remote()||si.size()<36||!logical_attr(other,stream))return corrupt;
                 if(r32(si.value()+32)&(encrypted|0x407))return denied;
                 TRY(select_name(other,dest_parent,name,displaced));
                 if(displaced.value()[65]==2)return unsupported;
@@ -693,9 +693,10 @@
         ShortName generated;
         if(creating||link||ch.op==Edit::rename)
             TRY(generate_short(dest_parent,name,i,creating,link,selected,partner,generated));
-        if(!creating&&(listed(i)||(link&&r32(p+24)+align(90+2*len(name),8)+
+        if(!creating&&(listed(i)||(discard!=UINT32_MAX&&(listed(discard)||tracking||
+           (!nt4&&logical_attr(discard,object_id))))||(link&&r32(p+24)+align(90+2*len(name),8)+
             (generated.paired()?120:0)>g.R)))
-            return change_names(ch,i,selected,partner,parent,dest_parent,name,generated);
+            return change_names(ch,i,selected,partner,parent,dest_parent,name,generated,discard,displaced,alias);
         const u16 sequence=r16(p+16)?r16(p+16):1;
         const u64 when=stamp(h);
         if(ch.op==Edit::write){
