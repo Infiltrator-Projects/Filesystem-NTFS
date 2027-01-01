@@ -22,6 +22,7 @@ static void exercise(Driver&driver,u32 sector,u32 variant,bool root){
         OK(c->create(v,names.back().c_str(),IFS_FS_ENTRY_FILE));
         OK(c->write(v,names.back().c_str(),0,&i,4));
     }
+    if(!root)OK(m->hardlink(v,names[1].c_str(),"/retained"));
     u64 ref=5;u32 n=0;if(!root)OK(m->get_xattr(v,"/tree","system.ntfs_file_reference",&ref,8,&n));
     IfsFsExtentV2 map[64]{};OK(driver.df->map(v,"/$MFT",0,map,64,&n));OK(c->unmount(v));
     auto raw=disk.image.data();
@@ -86,6 +87,11 @@ static void exercise(Driver&driver,u32 sector,u32 variant,bool root){
             OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
             for(u32 i=0;i<names.size();i++){
                 u32 val=0;OK(c->read(v,names[i].c_str(),0,&val,4));REQUIRE(val==i);
+            }
+            if(!root){
+                u32 data=0;OK(c->read(v,"/retained",0,&data,4));REQUIRE(data==1);
+                u64 a=0,b=0;OK(m->get_xattr(v,"/retained","system.ntfs_file_reference",&a,8,&n));
+                OK(m->get_xattr(v,names[1].c_str(),"system.ntfs_file_reference",&b,8,&n));REQUIRE(a==b);
             }
             const u64 start=page-raw,stop=start+4096;
             REQUIRE(!std::memcmp(raw,clean.data(),start)&&!std::memcmp(raw+stop,clean.data()+stop,clean.size()-stop));

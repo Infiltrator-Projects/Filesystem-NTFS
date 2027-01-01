@@ -6,7 +6,7 @@
         u32 n=8+4*p[1];return n<=bytes?n:0;
     }
     static bool valid_acl(const u8*p,u32 n){
-        if(n<8||r16(p+2)!=n||(p[0]!=2&&p[0]!=4))return false;
+        if(n<8||r16(p+2)!=n||(p[0]<2||p[0]>4))return false;
         u32 at=8;
         for(u32 j=0;j<r16(p+4);j++){
             if(n-at<8)return false;
@@ -17,7 +17,10 @@
                 if(p[0]!=4||len<12||r32(ace+8)>3)return false;
                 u32 flags=r32(ace+8);sid=12+16*(flags&1)+8*(flags&2);
             }
-            if(type==4)sid=12;
+            if(type==4){
+                if(p[0]<3||len<12||r16(ace+8)!=1||r16(ace+10))return false;
+                sid=12;
+            }
             if(sid>len)return false;
             auto used=sid_size(ace+sid,len-sid);if(!used)return false;
             if(type==4){

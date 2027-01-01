@@ -46,7 +46,7 @@
         }
     };
     int read_catalog(u32 id,Catalog&table,bool proof=false)const{
-        if(!active(id)||listed(id)||r64(rec(id)+32))return unsupported;
+        if(!active(id)||(listed(id)&&id!=9)||r64(rec(id)+32))return unsupported;
         Attr root=attr(rec(id),rootkey,table.name),pages=attr(rec(id),indexdata,table.name);
         if(!root||root.remote()||root.size()<48)return corrupt;
         auto p=root.value();const u32 block=r32(p+8);
@@ -89,6 +89,7 @@
         auto old=rec(id);TRY(t.add(*this,id));
         auto b=build_record(t.record(t.n-1),id,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
+            if(a.type()==attrlist)return ok;
             if(descriptors&&a.type()==stream&&a.named("$SDS")){
                 TRY(retire(a,t.retired.p));return stage_bytes(t,b,stream,"$SDS",descriptors->p,descriptors->size);
             }
@@ -117,7 +118,37 @@
             auto&cat=*tables[j];if(!cat.blocks)continue;
             TRY(stage_bitmap(t,b,cat.blocks,cat.name));
         }
-        return visit(old,g.R,[&](Attr a){return a.type()>bits?b.copy(a):ok;});
+        TRY(visit(old,g.R,[&](Attr a){return a.type()>bits?b.copy(a):ok;}));
+        if(listed(id))t.repacked_parent=true;
+        return system_list(b,id,&t);
+    }
+    // A repair may change the shape of an entire system index. Keep
+    // the old pages live until the new set is published. Re-open the
+    // volume and compare every key and value before releasing the undo log.
+    int repair_catalogs(Volume&live,u64&number,u32 id,Catalog**tables,u32 n,u32 changed){
+        EditSet t;TRY(t.prepare(*this));
+        RangeUndo undo(*this);range_undo=&undo;
+        auto apply=[&](){
+            TRY(stage_catalogs(t,id,tables,n));TRY(commit(t,false,true));
+            Volume fresh(h);TRY(fresh.open());TRY(fresh.available());TRY(fresh.check());
+            if(n==2){Quotas checked;TRY(fresh.read_quotas(id,checked,true));}
+            for(u32 i=0;i<n;i++){
+                const auto&expected=*tables[i];
+                Catalog after(expected.name,expected.rule,expected.words);
+                TRY(fresh.read_catalog(id,after,true));
+                if(after.used!=expected.used||
+                   !same(after.storage.p,expected.storage.p,u64(after.used)*sizeof(EntryKey)))return corrupt;
+            }
+            return ok;
+        };
+        const int rc=apply();range_undo=nullptr;
+        if(rc){
+            if(undo.restore()){live.failed=true;return io;}
+            return rc;
+        }
+        memcpy(live.bitmap.p,bitmap.p,bitmap.size);
+        memcpy(live.rec(3),rec(3),g.R);memcpy(live.rec(id),rec(id),g.R);
+        live.write_ready=false;live.recount();number=changed;return ok;
     }
     int stage_bytes(EditSet&t,Builder&b,u32 type,const char*name,const u8*p,u64 bytes){
         const auto n=ceildiv(bytes,g.C);

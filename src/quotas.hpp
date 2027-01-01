@@ -120,27 +120,8 @@
             if(!(r32(q.rows.data()[j].bytes+24)&4))q.rows.data()[kept++]=q.rows.data()[j];
         if(kept+remove!=q.rows.used)return corrupt;
         q.rows.used=kept;w32(defaults+4,state&~0x800u);
-        EditSet t;TRY(t.prepare(*this));
         Catalog*index[]={&q.owners,&q.rows};
-        RangeUndo undo(*this);range_undo=&undo;
-        auto apply=[&](){
-            TRY(stage_catalogs(t,quota_slot,index,2));
-            TRY(commit(t,false,true));
-            Volume fresh(h);TRY(fresh.open());TRY(fresh.available());TRY(fresh.check());
-            Quotas after;TRY(fresh.read_quotas(quota_slot,after,true));
-            auto matches=[](const Catalog&a,const Catalog&b){
-                return a.used==b.used&&same(a.storage.p,b.storage.p,u64(a.used)*sizeof(EntryKey));
-            };
-            return matches(q.owners,after.owners)&&matches(q.rows,after.rows)?ok:corrupt;
-        };
-        const int rc=apply();range_undo=nullptr;
-        if(rc){
-            if(undo.restore()){live.failed=true;return io;}
-            return rc;
-        }
-        memcpy(live.bitmap.p,bitmap.p,bitmap.size);
-        memcpy(live.rec(3),rec(3),g.R);memcpy(live.rec(quota_slot),rec(quota_slot),g.R);
-        live.write_ready=false;live.recount();number=remove;return ok;
+        return repair_catalogs(live,number,quota_slot,index,2,remove);
     }
     int locate_quota(){
         quota_slot=0;tracking=false;

@@ -94,7 +94,7 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
     }
     REQUIRE(entry==insert+bytes&&bool(slot)==bool(key));
     fix(r,true);
-    if(id==2)std::memcpy(image+get(image+56)*4096+id*rs,r,rs);
+    if(id<4)std::memcpy(image+get(image+56)*4096+id*rs,r,rs);
     return key;
 }
 // Relocate both system values above a new end, split the case table
@@ -169,6 +169,53 @@ int main(int argc,char**argv){
     for(u32 sector:{512u,4096u})for(u32 version:{1u,30u}){
         const u32 rs=sector==512?1024:4096;
         system_tail(d,sector,version);
+        {
+            Disk base(sector,16u<<20);auto host=base.host(),cold=base.host(true);
+            OK(d.v->format(&host,version,"BASE",0));
+            for(u32 id:{1u,3u,5u,7u,8u,9u,11u}){
+                list(base,rs,id,0);
+                Info details{};details.structure_bytes=sizeof details;void*v=nullptr;
+                auto r=base.image.data()+4*4096+id*rs;
+                auto first=r+get(r+20,2);
+                auto key=first+get(first+4,4)+24;
+                REQUIRE(get(key,4)==16&&key+26<r+510);
+                for(u32 offset:{8u,16u,22u,24u}){
+                    auto writes=base.io.writes;
+                    key[offset]^=1;
+                    REQUIRE(c->mount(&host,&v,&details)!=0&&!v);
+                    REQUIRE(base.io.writes==writes&&!base.allocated);
+                    key[offset]^=1;
+                }
+                OK(c->mount(&cold,&v,&details));OK(c->unmount(v));
+            }
+            Info details{};details.structure_bytes=sizeof details;void*v=nullptr;
+            OK(c->mount(&host,&v,&details));
+            OK(d.v->set_label(v,"SYSTEM LISTS"));
+            OK(c->create(v,"/base-list",IFS_FS_ENTRY_FILE));
+            OK(c->write(v,"/base-list",0,"alive",5));
+            auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+            u64 limits[2]={8192,4096};
+            const char*journal="system.ntfs_usn_journal";
+            OK(m->set_xattr(v,"/",journal,limits,sizeof limits,0));
+            OK(c->create(v,"/extra",IFS_FS_ENTRY_FILE));
+            OK(m->set_xattr(v,"/",journal,nullptr,0,0));
+            u8 sd[4096]{};u32 bytes=0;
+            OK(m->get_acl(v,"/base-list",sd,sizeof sd,&bytes));
+            const u32 owner=get(sd+4,4);REQUIRE(owner&&owner+12<=bytes);
+            u32 last=owner+4+4*sd[owner+1];REQUIRE(last+4<=bytes);
+            put(sd+last,9191,4);OK(m->set_acl(v,"/base-list",sd,bytes));
+            u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+            OK(c->unmount(v));OK(c->mount(&cold,&v,&details));
+            char text[5];OK(c->read(v,"/base-list",0,text,5));REQUIRE(!std::memcmp(text,"alive",5));
+            OK(m->get_acl(v,"/base-list",sd,sizeof sd,&bytes));REQUIRE(get(sd+last,4)==9191);
+            OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));
+            OK(c->mount(&host,&v,&details));
+            OK(d.v->resize(v,12u<<20,0));OK(c->unmount(v));cold.volume_bytes=12u<<20;
+            OK(c->mount(&cold,&v,&details));OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+            OK(c->read(v,"/base-list",0,text,5));REQUIRE(!std::memcmp(text,"alive",5));
+            OK(c->unmount(v));REQUIRE(!base.allocated);
+            std::printf("NTFS %u sector %u seven base system lists, 28 refusals, label, journal, ACL and shrink PASS\n",version,sector);
+        }
         if(version==1){
             Disk small(sector,16ull<<20);auto init=small.host();
             init.options_format_id="ntfs";init.options_data="logresident";init.options_bytes=11;

@@ -111,6 +111,36 @@
             highest=max(highest,i);w32(slot(n++),i);return ok;
         }
     };
+    // A list may index attributes held entirely in their base
+    // FILE. Rebuilding that FILE assigns new instance numbers. Generate
+    // the list from those final instances, then put it after STANDARD.
+    int system_list(Builder&b,u32 id,EditSet*t=nullptr){
+        if(!listed(id))return ok;
+        if(id!=3&&id!=5&&id!=9&&id!=11)return unsupported;
+        const auto first=attr(b.r,standard);
+        if(!first||first.p!=b.r+r16(b.r+20)||attr(b.r,attrlist))return corrupt;
+        const u32 used=r32(b.r+24);
+        u32 bytes=0;
+        TRY(visit(b.r,g.R,[&](Attr a){bytes+=list_slot(a);return low(a)?unsupported:ok;}));
+        if(t)TRY(retire(attr(rec(id),attrlist),t->retired.p));
+        Buffer image;TRY(image.alloc(h,bytes));
+        auto p=image.p;
+        TRY(visit(b.r,g.R,[&](Attr a){
+            w32(p,a.type());w16(p+4,list_slot(a));p[6]=a.p[9];p[7]=26;
+            w64(p+16,reference(b.r));w16(p+24,r16(a.p+14));
+            if(p[6])memcpy(p+26,a.p+r16(a.p+10),p[6]*2);
+            p+=list_slot(a);return ok;
+        }));
+        if(used+24+bytes<=g.R)TRY(b.local(attrlist,image.p,bytes));
+        else if(t)TRY(stage_bytes(*t,b,attrlist,"",image.p,bytes));
+        else return full;
+        // Move the newly encoded attribute ahead of the names. The
+        // FILE references and instance numbers are already final.
+        const u32 n=r32(b.r+24)-used;
+        Buffer saved;TRY(saved.alloc(h,n,false));memcpy(saved.p,b.r+used-8,n);
+        auto at=first.p+r32(first.p+4);
+        memmove(at+n,at,b.r+used-8-at);memcpy(at,saved.p,n);return ok;
+    }
     u64 take(u8*map,u64 count,u64 gap=0)const{
         if(!count||count+gap>g.clusters)return 0;
         const u64 needed=count+gap;
@@ -199,7 +229,7 @@
             }
         }
         auto old=rec(parent);
-        bool split=listed(parent);
+        bool split=listed(parent)&&user_record(parent);
         if(!split&&user_record(parent))TRY(visit(old,g.R,[&](Attr a){
             if(a.type()==stream)split=true;
             return ok;
@@ -215,6 +245,7 @@
         TRY(t.add(*this,parent));
         auto b=build_record(t.record(t.n-1),parent,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
+            if(a.type()==attrlist)return ok;
             if(a.named("$I30")&&(a.type()==rootkey||a.type()==indexdata||a.type()==bits))return retire(a,t.retired.p);
             if(a.type()>=rootkey&&a.type()<=bits)return unsupported;
             return a.type()>bits?ok:b.copy(a);
@@ -226,9 +257,11 @@
         if(blocks)TRY(stage_index(t,b,pages,blocks));
         // Native Windows roots can carry a $TXF_DATA utility stream
         // after $I30. Keep later attributes in their original sort order.
-        return visit(old,g.R,[&](Attr a){
+        TRY(visit(old,g.R,[&](Attr a){
             return a.type()>bits?b.copy(a):ok;
-        });
+        }));
+        if(listed(parent))t.repacked_parent=true;
+        return system_list(b,parent,&t);
     }
 #include "pack.hpp"
     // Page VCNs describe the logical byte stream. Stage physical runs

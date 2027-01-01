@@ -61,6 +61,7 @@
         }while(j<span.count&&low(member(span.at+j)));
         return ok;
     }
+    static bool split_system(u32 i){return i==2||i==4||i==6||i==10;}
     int bind_lists(const Buffer*staged=nullptr){
         u64 bytes=0;bool has_extent=false;
         for(u32 i=0;i<loaded;i++)if(active(i)){
@@ -69,12 +70,12 @@
                 const u64 base=r64(rec(i)+32);
                 if(base&&(i<12||base!=(u64(r16(rec(0)+16))<<48)))return unsupported;
                 if(i&&a){
-                    // Keep $LogFile, $AttrDef, $Bitmap and $UpCase in the
-                    // base record. Only their unnamed data may continue.
-                    if(nt4||(i!=2&&i!=4&&i!=6&&i!=10))return unsupported;
-                    auto value=attr(rec(i),stream);
-                    if(!value||!value.remote()||low(value)||!value.size()||
-                       value.initial()!=value.size()||r16(value.p+12))return unsupported;
+                    if(nt4||i>11||(i==3&&a.remote()))return unsupported;
+                    if(split_system(i)||i==1||i==7){
+                        auto value=attr(rec(i),stream);
+                        if(!value||!value.remote()||low(value)||!value.size()||
+                           value.initial()!=value.size()||r16(value.p+12))return unsupported;
+                    }
                 }
             }
             if(a)bytes+=a.size();
@@ -125,9 +126,10 @@
                    (units&&!same(a.p+r16(a.p+10),key+off,2*units)))return corrupt;
                 if(a.type()==standard&&target!=i)return corrupt;
                 if(i&&i<16){
+                    if(!split_system(i)&&(target!=i||low(a)))return unsupported;
                     if(target!=i&&(a.type()!=stream||units||!low(a)||
                        r16(rec(target)+18)||r16(rec(target)+22)!=1))return unsupported;
-                    if(a.type()==stream&&!units){
+                    if(a.type()==stream&&!units&&i!=3&&i!=8){
                         if(!a.remote()||r16(a.p+12))return unsupported;
                         TRY(a.runs(g.clusters,false,[](u64,u64,u64,bool hole){return hole?corrupt:ok;}));
                     }

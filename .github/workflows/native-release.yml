@@ -47,7 +47,7 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
-            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair quota-deletes; do
+            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair quota-deletes reparse-repair inheritance; do
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule "tests/$test.cpp" -ldl -o "build/$test"
               "build/$test" "$so"
             done
@@ -351,7 +351,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Retire unreferenced pending NTFS quota owner pairs through explicit offline repair with verified rollback on returned I/O errors."
+              --notes "Repair external reparse indexes and missing hard-link keys. Verify seven additional system lists and propagate compound and class-restricted inheritance entries."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

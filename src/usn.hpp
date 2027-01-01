@@ -235,7 +235,7 @@
             journal_slot=0;return ok;
         }
         if(!id){
-            if(logical_attr(11,reparse)||listed(11))return unsupported;
+            if(logical_attr(11,reparse))return unsupported;
             for(id=first_user;id<count&&active(id);id++){}
             if(id==count)TRY(grow_mft());
             TRY(load_through(id+1));

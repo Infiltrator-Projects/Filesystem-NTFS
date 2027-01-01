@@ -101,12 +101,14 @@
         auto b=build_record(image.p,3,r16(p+16),r16(p+22),r16(p+18));
         bool added=false;
         TRY(visit(p,g.R,[&](Attr a){
+            if(a.type()==attrlist)return ok;
             if(!added&&a.type()>=volname){
                 TRY(b.local(volname,value,units*2));added=true;
             }
             if(a.type()==volname)return a.named("")?ok:unsupported;
             return b.copy(a);
         }));
+        TRY(system_list(b,3));
         auto info=attr(image.p,volinfo);
         if(!info||!added)return corrupt;
         if(cancelled(h))return busy;
@@ -114,7 +116,8 @@
         // updating the name in both copies, then clear it after the flush.
         w16(info.value()+10,r16(info.value()+10)|1);
         failed=true;TRY(set_dirty(true));TRY(save(3,image.p));TRY(flush());
-        TRY(set_dirty(false));memcpy(label,name,len(name)+1);failed=false;return ok;
+        TRY(set_dirty(false));memcpy(label,name,len(name)+1);failed=false;
+        return listed(3)?rebind():ok;
     }
     static constexpr u32 time_masks[]={IFS_FS_METADATA_CREATED,IFS_FS_METADATA_MODIFIED,
                                        IFS_FS_METADATA_CHANGED,IFS_FS_METADATA_ACCESSED};

@@ -45,15 +45,27 @@
                 auto ace=source+8;
                 for(u32 j=0;j<r16(source+4);j++,ace+=r16(ace+2)){
                     u32 type=ace[0],flags=ace[1],len=r16(ace+2);
-                    const bool effective=flags&(folder?2:1);
+                    bool effective=flags&(folder?2:1);
                     const bool pass=folder&&(flags&3)&&!(flags&4);
                     if(!effective&&!pass)continue;
-                    if(type==4)return unsupported;
                     u32 pos=8;
+                    if(type==4){
+                        // A compound impersonation ACE embeds a server SID
+                        // followed by the client SID. A lease only supplies
+                        // a client identity. Never infer a server principal.
+                        const u32 server=sid_size(ace+12,len-12);
+                        if(!server)return corrupt;
+                        if(server==12&&same(ace+14,"\0\0\0\0\0\3",6))return unsupported;
+                        pos=12+server;
+                    }
                     if((type>=5&&type<=8)||type==11||type==12||type==15||type==16){
                         const u32 opt=r32(ace+8);
-                        if(opt&2)return unsupported; // No directory service object type.
-                        pos=12+(opt&1)*16;
+                        // A filesystem child has no directory-service
+                        // class GUID. Keep a restricted ACE for later
+                        // propagation only, with both GUIDs untouched.
+                        if(opt&2)effective=false;
+                        if(!effective&&!pass)continue;
+                        pos=12+(opt&1)*16+(opt&2)*8;
                     }
                     const u8*sid=ace+pos;
                     const u32 old=sid_size(sid,len-pos);

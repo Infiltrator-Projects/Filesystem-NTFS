@@ -297,7 +297,7 @@
            !same(live.bitmap.p,bitmap.p,bitmap.size))return busy;
         for(u32 i=0;i<=8;i++){
             if(!active(i)||!live.active(i)||!same(rec(i),live.rec(i),g.R))return busy;
-            if(listed(i)&&i!=0&&i!=4)return unsupported;
+            if(listed(i)&&(i==2||i==6))return unsupported;
         }
         TRY(prepare_writer());
         Buffer boot,other;TRY(boot.alloc(h,g.sector,false));TRY(other.alloc(h,g.sector,false));

@@ -86,8 +86,13 @@
         const u32 parent=lost.parent,child=lost.child;
         const auto fn=lost.name.value();
         if((parent!=5&&(parent<mirror_slots()||!user_record(parent)))||listed(parent)||listed(child)||
-           r16(rec(child)+18)!=1||fn[65]==2||r16(lost.name.p+12)||
+           fn[65]==2||r16(lost.name.p+12)||
            (!nt4&&(logical_attr(parent,reparse)||logical_attr(child,reparse))))return unsupported;
+        // Other hard links must have a live index entry (check_names).
+        // Never guess which long name owns a paired DOS entry.
+        if(r16(rec(child)+18)>1)TRY(visit(rec(child),g.R,[&](Attr a){
+            return a.type()==filename&&a.value()[65]==2?unsupported:ok;
+        }));
         char name[768];TRY(decode(fn+66,fn[64],name,sizeof name));
         if(equal(name,".")||equal(name,".."))return corrupt;
         for(auto p=name;*p;p++)if(*p=='/'||*p=='\\')return corrupt;
@@ -126,8 +131,7 @@
     // for replacing an existing association.
     int restore_point(Volume&mounted,u64&fixed,u32 child){
         u32 id;TRY(lookup(11,"$Reparse",id));
-        if(id<mirror_slots()||listed(id)||listed(child)||
-           logical_attr(id,indexdata,"$R")||logical_attr(id,bits,"$R"))return unsupported;
+        if(id<mirror_slots()||listed(id)||listed(child))return unsupported;
         Buffer raw;TRY(current_point(child,raw));
         const u32 tag=r32(raw.p);u32 names=0,points=0;
         TRY(visit(rec(child),g.R,[&](Attr a){
@@ -139,15 +143,25 @@
             return ok;
         }));
         if(points!=1||!names||names!=r16(rec(child)+18))return corrupt;
+        EntryKey key{};auto q=key.bytes;
+        w16(q,28);w16(q+8,32);w16(q+10,12);w32(q+16,tag);w64(q+20,reference(rec(child)));
         auto root=attr(rec(id),rootkey,"$R");
         if(!root||root.remote()||root.size()<48||r16(root.p+12)||
-           r32(root.value()+4)!=0x13||root.value()[28])return unsupported;
+           r32(root.value()+4)!=0x13||root.value()[28]>1)return unsupported;
+        const bool pages=bool(logical_attr(id,indexdata,"$R"));
+        if(pages!=bool(logical_attr(id,bits,"$R"))||pages!=bool(root.value()[28]))return corrupt;
+        if(pages||r32(rec(id)+24)>g.R-32){
+            if(mixed_files)return unsupported;
+            TRY(locate_journal(journal_slot));TRY(locate_quota());
+            Catalog table("$R",0x13,3);TRY(read_catalog(id,table,true));
+            TRY(table.change(h,key));
+            Catalog*indexes[]={&table};
+            return repair_catalogs(mounted,fixed,id,indexes,1,1);
+        }
         auto index=root.value()+16;
         const u32 size=r32(index+4);
         if(size!=root.size()-16||size!=r32(index+8)||r32(index)!=16||
            root.size()+r16(root.p+20)!=r32(root.p+4))return unsupported;
-        EntryKey key{};auto q=key.bytes;
-        w16(q,28);w16(q+8,32);w16(q+10,12);w32(q+16,tag);w64(q+20,reference(rec(child)));
         Catalog order("$R",0x13,3);u32 pos=16;
         while(size-pos>=32){
             auto item=index+pos;
