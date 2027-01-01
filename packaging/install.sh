@@ -5,7 +5,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=$(awk '/^NAME :=/{print $3}' "$root/Makefile")
-package="infiltrator-filesystem-${name,,}"
+package=$(<"$root/packaging/package-name")
 version=$(<"$root/VERSION")
 profile=aggressive
 output=''

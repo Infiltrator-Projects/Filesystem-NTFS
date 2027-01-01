@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 name=$1 so=$2 profile=$3 flags=$4
-id=${name,,}
 version=$(<VERSION)
-pkg=infiltrator-filesystem-$id
+pkg=$(<packaging/package-name)
 pdf=docs/$name.pdf
 [[ $(uname -m) == x86_64 && -s $pdf && -s $so ]]
 if [[ -f SOURCE-REVISION && -f SOURCE-EPOCH ]];then

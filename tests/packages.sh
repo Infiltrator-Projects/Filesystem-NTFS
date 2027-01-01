@@ -3,7 +3,8 @@
 set -euo pipefail
 name=$1
 id=${name,,}
-pkg=infiltrator-filesystem-$id
+pkg=filesystem-$id
+[[ $(<packaging/package-name) == "$pkg" ]]
 version=$(<VERSION)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

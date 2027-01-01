@@ -7,8 +7,9 @@ version=$(<VERSION)
 revision=$(git rev-parse HEAD)
 [[ $revision =~ ^[0-9a-f]{40}$ && -z $(git status --porcelain) ]]
 make -s deb
-asset="release/filesystem-${name,,}-$version-native-installer.run"
-deb="dist/infiltrator-filesystem-${name,,}_${version}_amd64.deb"
+package=$(<packaging/package-name)
+asset="release/${package}-$version-native-installer.run"
+deb="dist/${package}_${version}_amd64.deb"
 [[ $(dpkg-deb -f "$deb" X-Infiltrator-Source-Revision) == "$revision" ]]
 mkdir -p release
 [[ -z "$(find release -maxdepth 1 -mindepth 1 -print -quit)" ]]
@@ -17,7 +18,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/source"
 git archive "$revision" -- Makefile VERSION LICENSE include module src \
-    docs/FILESYSTEM_COMMON_ABI_V2.md "docs/$name.pdf" packaging/{install,deb}.sh \
+    docs/FILESYSTEM_COMMON_ABI_V2.md "docs/$name.pdf" packaging/{install,deb}.sh packaging/package-name \
     tools/contracts.sha256 tests/check-single-driver.sh | tar -xf - -C "$work/source"
 epoch=$(git show -s --format=%ct "$revision")
 printf '%s\n' "$revision" >"$work/source/SOURCE-REVISION"

@@ -19,7 +19,8 @@ fi
 epoch=$(<"$work/src/SOURCE-EPOCH")
 tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work/src" -cJf "$work/source.xz" .
 hash=$(sha256sum "$work/source.xz" |cut -d' ' -f1)
-runner="dist/infiltrator-filesystem-${name,,}_${version}_amd64.run"
+package=$(<packaging/package-name)
+runner="dist/${package}_${version}_amd64.run"
 sed "s/_ARCHIVE_HASH_/$hash/g" packaging/offline.in > "$runner"
 cat "$work/source.xz" >> "$runner"
 chmod 755 "$runner"
