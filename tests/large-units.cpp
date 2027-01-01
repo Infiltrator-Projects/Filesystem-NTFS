@@ -6,7 +6,7 @@ int main(int argc,char**argv){
     REQUIRE(argc==5||argc==6);Driver d(argv[1],"ntfs");
     const bool create=!std::strcmp(argv[2],"create"),native=!std::strcmp(argv[2],"native");
     REQUIRE((create&&argc==5)||native||(!std::strcmp(argv[2],"returned")&&argc==5));
-    const u32 unit=std::atoi(argv[3]);REQUIRE(unit==8192||unit==65536||unit==131072||unit==2097152);
+    const u32 unit=std::atoi(argv[3]);REQUIRE(unit==4096||unit==8192||unit==65536||unit==131072||unit==2097152);
     Disk disk(512,128ull<<20);auto h=disk.host(),ro=disk.host(true);auto c=d.c;
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
     if(create){
@@ -19,7 +19,12 @@ int main(int argc,char**argv){
                 std::fgetc(f)==EOF&&!std::ferror(f)&&!std::fclose(f));
     }
     if(!create)extended_mirror(d,disk,unit);
-    const char*path="/last-virtual-cluster";const u64 limit=u64(unit)*UINT32_MAX;
+    const char*path="/last-virtual-cluster";
+    const u64 ceiling=u64(unit)*UINT32_MAX;
+    // The native sparse file is opened in whole 64 KiB regions. Keep
+    // testing the full driver limit separately, including its first overflow.
+    const u64 exchange=ceiling&~u64(65535);
+    u64 limit=create||native?ceiling:exchange;
     auto check=[&](const char*tail){
         Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,path,&e));REQUIRE(e.size_bytes==limit);
         char bytes[8];OK(c->read(v,path,0,bytes,8));REQUIRE(!std::memcmp(bytes,"start\0\0",8));
@@ -49,7 +54,10 @@ int main(int argc,char**argv){
         check("end");const u64 writes=disk.io.writes;
         REQUIRE(c->truncate(v,path,limit+1)==IFS_FS_NO_SPACE);
         REQUIRE(c->write(v,path,limit,"x",1)==IFS_FS_NO_SPACE&&disk.io.writes==writes);
-        OK(c->truncate(v,path,5));OK(c->truncate(v,path,limit));
+        std::printf("Driver sparse ceiling %llu and no-write overflow PASS\n",(unsigned long long)ceiling);
+        OK(c->truncate(v,path,5));
+        limit=exchange;
+        OK(c->truncate(v,path,limit));
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));check(nullptr);
         OK(c->write(v,path,limit-3,"end",3));OK(c->unmount(v));
         if(create||argc==6){

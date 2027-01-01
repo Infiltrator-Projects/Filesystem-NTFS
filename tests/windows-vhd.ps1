@@ -17,6 +17,65 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+// Read only three aligned pages of a sparse file. Buffered I/O can retain
+// the mapping for a multi-petabyte section during virtual disk removal.
+public static class NativeSparse {
+    const int Page = 4096;
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
+        IntPtr security,uint mode,uint flags,IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetFileSizeEx(SafeFileHandle handle,out long length);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool SetFilePointerEx(SafeFileHandle handle,long distance,out long position,uint origin);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool ReadFile(SafeFileHandle handle,IntPtr address,uint length,out uint read,IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool WriteFile(SafeFileHandle handle,IntPtr address,uint length,out uint sent,IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool FlushFileBuffers(SafeFileHandle handle);
+    static void Require(bool ok,string operation) {
+        if (!ok) throw new IOException(operation+" failed, Windows error "+Marshal.GetLastWin32Error());
+    }
+    static void Seek(SafeFileHandle handle,long offset) {
+        long position;
+        Require(SetFilePointerEx(handle,offset,out position,0),"Sparse seek");
+        if (position!=offset) throw new IOException("Unexpected sparse file position");
+    }
+    static void Verify(SafeFileHandle handle,IntPtr page,long offset,int index,string expected) {
+        Seek(handle,offset);
+        uint count;
+        Require(ReadFile(handle,page,Page,out count,IntPtr.Zero),"Sparse read");
+        if (count!=Page) throw new IOException("Short sparse read");
+        for (int i=0;i<Page;i++) {
+            byte value = i>=index && i<index+expected.Length ? (byte)expected[i-index] : (byte)0;
+            if (Marshal.ReadByte(page,i)!=value) throw new IOException("Sparse byte differs at "+(offset+i));
+        }
+    }
+    public static void Check(string path,long limit,int unit) {
+        // OPEN_EXISTING, FILE_FLAG_NO_BUFFERING and FILE_FLAG_WRITE_THROUGH.
+        using (var file=CreateFileW(path,0xc0000000u,0,IntPtr.Zero,3,0xa0000000u,IntPtr.Zero)) {
+            Require(!file.IsInvalid,"Open sparse file at length "+limit);
+            long length;
+            Require(GetFileSizeEx(file,out length),"Sparse size");
+            if (length!=limit) throw new IOException("Sparse size "+length+" expected "+limit);
+            IntPtr buffer=Marshal.AllocHGlobal(Page*2);
+            try {
+                IntPtr page=new IntPtr((buffer.ToInt64()+Page-1)&~(Page-1L));
+                Verify(file,page,0,0,"start");
+                Verify(file,page,limit-unit-Page,0,"");
+                Verify(file,page,limit-Page,Page-3,"end");
+                for (int i=0;i<3;i++) Marshal.WriteByte(page,Page-3+i,(byte)"END"[i]);
+                Seek(file,limit-Page);
+                uint count;
+                Require(WriteFile(file,page,Page,out count,IntPtr.Zero),"Sparse write");
+                if (count!=Page) throw new IOException("Short sparse write");
+                Require(FlushFileBuffers(file),"Flush sparse file");
+                Verify(file,page,limit-Page,Page-3,"END");
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+}
 public static class NativeLongPath {
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     private static extern SafeFileHandle CreateFileW(string path,uint access,uint share,
@@ -299,7 +358,7 @@ $bytes = 128MB
 [System.Environment]::OSVersion.VersionString
 $failed = $false
 $hasEfs = $false
-$sizes = @(8192,65536,131072,2097152)
+$sizes = @(4096,8192,65536,131072,2097152)
 $kinds = @(
     if ($Group -in 'all','native') { 'native' }
     if ($Group -in 'all','provider') { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
@@ -307,7 +366,7 @@ $kinds = @(
     if ($Group -in 'all','journal') { 'journal'; 'journal-native'; 'ranges'; 'ranges-wide' }
     if ($Group -in 'all','quota') { 'quota'; 'quota-native'; 'quota-shapes' }
     foreach ($size in $sizes) {
-        if ($Group -in 'all','units',"units-$size") { "reference-$size"; "large-$size" }
+        if ($Group -in 'all','units',"units-$size" -or ($Group -eq 'units-8192' -and $size -eq 4096)) { "reference-$size"; "large-$size" }
     }
     if ($Group -in 'all','native') { 'efs' }
 )
@@ -569,27 +628,12 @@ foreach ($kind in $kinds) {
             $actualUnit = (Get-Volume -DriveLetter $letter).AllocationUnitSize
             if ($LASTEXITCODE -ne 0 -or $actualUnit -ne $unit) { throw "Windows reported $actualUnit for $kind" }
             if ($kind -notlike 'reference-*') {
-                $limit = [int64]$unit * [int64][uint32]::MaxValue
+                $limit = ([int64]$unit * [int64][uint32]::MaxValue) -band (-65536L)
                 $testFile = "$drive\last-virtual-cluster"
                 if (!([IO.File]::GetAttributes($testFile) -band [IO.FileAttributes]::SparseFile)) {
                     throw "Expected a sparse file on $kind"
                 }
-                $last = [IO.File]::Open($testFile,'Open','ReadWrite','None')
-                try {
-                    if ($last.Length -ne $limit) { throw "Unexpected sparse length on $kind" }
-                    $bytesAt = [byte[]]::new(8)
-                    $last.ReadExactly($bytesAt,0,8)
-                    if ($ascii.GetString($bytesAt,0,5) -cne 'start') { throw "Sparse head on $kind" }
-                    $last.Position = $limit - $unit - 8
-                    $last.ReadExactly($bytesAt,0,8)
-                    if ([BitConverter]::ToUInt64($bytesAt,0) -ne 0) { throw "Sparse hole on $kind" }
-                    $last.Position = $limit - 8
-                    $last.ReadExactly($bytesAt,0,8)
-                    if ($ascii.GetString($bytesAt,5,3) -cne 'end') { throw "Sparse tail on $kind" }
-                    $last.Position = $limit - 3
-                    $last.Write($ascii.GetBytes('END'),0,3)
-                    $last.Flush($true)
-                } finally { $last.Dispose() }
+                [NativeSparse]::Check($testFile,$limit,$unit)
                 Write-Output "Windows read and updated the final virtual cluster at length $limit on $kind"
             }
             if ($kind -like 'reference-*') {

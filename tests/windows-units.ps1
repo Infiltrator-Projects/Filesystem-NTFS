@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 # These other groups have independent VHDs, each with a unique work directory.
 $kinds = switch ($Group) {
     'journal' { 'journal'; 'journal-native'; 'ranges'; 'ranges-wide' }
+    'units-8192' { 'reference-4096'; 'large-4096'; 'reference-8192'; 'large-8192' }
     'earlier' { 'early-30'; 'early-12' }
     'quota' { 'quota'; 'quota-native'; 'quota-shapes' }
     'provider' { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
@@ -25,7 +26,12 @@ foreach ($kind in $kinds) {
             $argsList = @('-NoLogo','-NonInteractive','-NoProfile','-File','tests/windows-vhd.ps1',
                 '-Group',$Group,'-Only',$kind,'-PhaseFile',('"' + $phase + '"'))
             $proc = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList $argsList -PassThru -NoNewWindow
-            if ($proc.WaitForExit(90000)) {
+            $done = $proc.WaitForExit(90000)
+            if (!$done -and $kind -eq 'large-2097152' -and [IO.File]::ReadAllText($phase) -eq 'dismount') {
+                Write-Output "Waiting for Windows to release the 2 MiB cluster VHD"
+                $done = $proc.WaitForExit(180000)
+            }
+            if ($done) {
                 if ($proc.ExitCode -ne 0) { throw "$kind failed with code $($proc.ExitCode)" }
                 # The three MFT fixtures are checked on Windows only.
                 if ($kind -notin 'mft-512','mft-full-512','mft-external-512' -and

@@ -126,7 +126,7 @@ Creation, linking and rename build one combined 8.3 name when possible. Longer n
 
 ### Allocation and zero ranges
 
-The sparse writer addresses up to 4,294,967,295 virtual clusters. The [large allocation unit tests](tests/large-units.cpp) exercise the last three bytes, a hole preceding the final cluster, the first rejected byte, mapping totals and zero regrowth after truncation. Both formatter origins use 128 MiB disposable partitions with 8 KiB, 64 KiB, 128 KiB and 2 MiB clusters. The Windows exchange reads the sparse head, hole and tail and writes the final three bytes. This verifies logical size limits. It does not allocate a fully populated file of that size.
+The sparse writer addresses up to 4,294,967,295 virtual clusters. The [large allocation unit tests](tests/large-units.cpp) exercise the last three bytes, a hole preceding the final cluster, the first rejected byte, mapping totals and zero regrowth after truncation. Both formatter origins use 128 MiB disposable partitions with 4 KiB, 8 KiB, 64 KiB, 128 KiB and 2 MiB clusters. Windows refused the raw 8 KiB cluster limit at open. For Windows exchange, round the driver ceiling down to a whole 64 KiB region. This changes only the two smaller test lengths. Windows reads the sparse head, hole and tail using aligned I/O, rewrites the final three bytes and verifies the whole final page. These files have two allocated clusters each.
 
 These three METADATA properties operate on the unnamed data stream of an ordinary user file. Values use little-endian byte counts. Pass flags 0. They use the provider's existing interface and do not create stored extended attributes.
 
