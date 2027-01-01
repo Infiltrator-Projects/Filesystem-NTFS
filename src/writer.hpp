@@ -112,6 +112,34 @@
             highest=max(highest,i);w32(slot(n++),i);return ok;
         }
     };
+    // A rebuilt system index owns fresh pages. Retire its superseded
+    // continuation FILEs together with the base and its new list. Reserve
+    // capacity before any builder retains an address into the edit.
+    int fold_system(EditSet&t,u32 id,bool replace_sds=false){
+        if(!listed(id)||!has_system_tail(id))return ok;
+        if(id!=5&&id!=11&&id!=9)return unsupported;
+        const auto span=range(id);u32 count_parts=0;
+        for(u32 j=0;j<span.count;j++){
+            auto a=member(span.at+j);if(!low(a))continue;
+            if(!system_tail(id,a)||(!replace_sds&&a.type()==stream))return unsupported;
+            ++count_parts;
+        }
+        const u32 spare=(t.changes.size+t.parents.size)/t.stride-t.n;
+        TRY(t.reserve_parent(*this,count_parts+max(1,spare)));
+        for(u32 j=0;j<span.count;j++){
+            auto a=member(span.at+j);if(!low(a))continue;
+            const u32 slot=owner(a);
+            if(!bit(t.mft_bits.p,slot)){
+                if(!t.has(slot))return corrupt;
+                continue;
+            }
+            TRY(t.add(*this,slot));const u16 seq=r16(rec(slot)+16);
+            build_record(t.record(t.n-1),slot,seq==65535?1:seq+1,0,0);
+            mark(t.mft_bits.p,slot,false);
+        }
+        t.undo_metadata=true;
+        return ok;
+    }
     // A list may index attributes held entirely in their base
     // FILE. Rebuilding that FILE assigns new instance numbers. Generate
     // the list from those final instances, then put it after STANDARD.
@@ -252,6 +280,7 @@
         directory_page=r32(old_index.value()+8);
         if(!power(directory_page)||directory_page<512||directory_page>65536)return corrupt;
         if(split)return parent_list(t,parent,keys);
+        if(parent==5||parent==11)TRY(fold_system(t,parent));
         TRY(t.add(*this,parent));
         auto b=build_record(t.record(t.n-1),parent,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){
@@ -680,10 +709,10 @@
             Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j,true));
             auto a=attr(p,stream);
             if(!a||!a.remote()||r16(a.p+12)||a.initial()!=a.size()||a.size()<r64(j.info.value()+8)||
-               ch.offset>a.size()||(ch.offset<a.size()&&ch.count>a.size()-ch.offset)||links!=1)
+               ch.offset>a.size()||ch.count>INT64_MAX-ch.offset||links!=1)
                 return unsupported;
-            // Only a pure append has an unambiguous DATA_EXTEND reason.
-            // A write beginning before EOF must end at or before EOF.
+            // The range starts at the first touched unit even when the
+            // same request changes the end of the stream.
             const u64 unit=r64(j.info.value()+16);
             const u64 end=align(ch.offset+ch.count,unit);
             if(end>INT64_MAX||end<=ch.offset)return unsupported;
@@ -886,63 +915,162 @@
         w64(base.p+48,bytes);w64(base.p+56,bytes);
         return ok;
     }
-    // When an existing mapping-pair field is full, an already listed
-    // MFT may use a reserved, empty FILE in the old mapped prefix. Put
-    // the continuation key immediately after the existing DATA keys.
-    struct ListChange {Buffer data,retired;u64 at=0;};
-    int append_mft_segment(Volume&next,u64 bytes,u8*map,u32&tail,ListChange&change)const{
-        auto list=attr(next.rec(0),attrlist);
-        if(!listed(0)||!list||list.size()%8||list.size()>256*1024-32)return full;
-        Buffer keys;TRY(load(list,keys,256*1024));
-        auto table=attr(rec(0),stream);
-        const u64 old=r64(table.p+40)/g.C,required=ceildiv(bytes,g.C);
-        if(required<=old)return full;
-        u32 insert=0;
-        for(u32 pos=0;pos<list.size();){
-            auto key=keys.p+pos;
-            if(list.size()-pos<32||r16(key+4)<32||r16(key+4)>list.size()-pos)return corrupt;
-            pos+=r16(key+4);
-            if(r32(key)==stream&&!key[6])insert=pos;
-        }
-        if(!insert)return corrupt;
-        for(tail=12;tail<16;tail++){
-            auto r=rec(tail);
-            if(!active(tail)||r64(r+32)||r16(r+18)||r16(r+22)!=1||!r16(r+16))continue;
+    // Allocate only from the old mapped prefix. A continuation
+    // must never be required to locate its own record.
+    struct ListChange {Buffer data,retired,extra_keys;u64 at=0;u32 parts=0,moved_mask=0;};
+    int mft_slot(Volume&next,u32&candidate,u32&tail)const{
+        tail=0;
+        // Prefer the native reserve, then an unallocated old FILE.
+        // Never borrow an active file or a slot in the new suffix.
+        while(candidate<count){
+            const u32 id=candidate++;
+            if(id>=16&&id<first_user)continue;
+            if(!active(id)){
+                if(id<first_user||reserved_ref(id))continue;
+                mark(next.used.p,id,true);tail=id;break;
+            }
+            if(id>=16)continue;
+            auto r=rec(id);
+            if(r64(r+32)||r16(r+18)||r16(r+22)!=1||!r16(r+16))continue;
             bool empty=true;
             TRY(visit(r,g.R,[&](Attr a){
                 if(a.remote()||a.p[9]||(a.type()!=standard&&a.type()!=security&&
                    (a.type()!=stream||a.size())))empty=false;
                 return ok;
             }));
-            if(empty)break;
+            if(empty){tail=id;break;}
         }
-        if(tail==16)return full;
-        // Discard the uncommitted allocation attempt. No sectors have
-        // been written, so the original bitmap remains authoritative.
-        memcpy(map,bitmap.p,bitmap.size);
-        // Use the same gap walk as other allocations. The continuation
-        // must fit its FILE, independent of the number of free runs.
-        Spans runs;TRY(runs.init(h));TRY(allocate_runs(map,required-old,runs));
-        auto extra=build_record(next.rec(tail),tail,r16(rec(tail)+16),1,0);
-        w64(extra.r+32,reference(rec(0)));
-        TRY(extra.remote(stream,0,g.C,runs.list,runs.count));
-        auto part=attr(extra.r,stream);
-        w64(part.p+16,old);w64(part.p+24,required-1);w64(part.p+40,0);
+        return tail?ok:full;
+    }
+    // Build the initial list from the actual attribute instances. If
+    // the base is packed, move its bitmap to a proved prefix slot. Keep
+    // STANDARD_INFORMATION and the start of DATA in the base FILE.
+    int first_mft_list(Volume&next,Buffer&keys,u32&candidate,ListChange&change)const{
         auto r=next.rec(0);
-        const u32 size=r32(r+24),prior=r32(list.p+4),newbytes=keys.size+32;
+        auto si=attr(r,standard),data=attr(r,stream),mask=attr(r,bits);
+        if(!si||si.p!=r+r16(r+20)||!data||r16(data.p+32)!=64||
+           !mask||!mask.remote()||mask.p[9]||r16(mask.p+32)!=64)return unsupported;
+        const u16 instance=r16(r+40);
+        u32 n=0;
+        TRY(visit(r,g.R,[&](Attr a){
+            if(low(a)||r16(a.p+14)==instance)return unsupported;
+            n+=list_slot(a);return ok;
+        }));
+        if(n>256*1024-32)return full;
+        TRY(keys.alloc(h,n));
+        u32 bytes=r32(r+24);
+        if(g.R-bytes<80){
+            TRY(mft_slot(next,candidate,change.moved_mask));
+            const auto id=change.moved_mask;
+            const u16 seq=r16(rec(id)+16);
+            auto ext=build_record(next.rec(id),id,seq?seq:1,1,0);
+            w64(ext.r+32,reference(r));
+            TRY(ext.copy(mask));
+        }
+        auto key=keys.p;
+        TRY(visit(r,g.R,[&](Attr a){
+            const bool moved=a.p==mask.p&&change.moved_mask;
+            auto target=moved?next.rec(change.moved_mask):r;
+            w32(key,a.type());w16(key+4,list_slot(a));key[6]=a.p[9];key[7]=26;
+            w64(key+16,reference(target));w16(key+24,moved?0:r16(a.p+14));
+            if(key[6])memcpy(key+26,a.p+r16(a.p+10),2*key[6]);
+            key+=list_slot(a);return ok;
+        }));
+        if(change.moved_mask){
+            const u32 length=r32(mask.p+4);
+            memmove(mask.p,mask.p+length,r+bytes-(mask.p+length));
+            bytes-=length;memset(r+bytes,0,length);
+        }
+        if(bytes+24>g.R)return full;
+        // Reserve an empty resident header. The common path below can
+        // expand it or substitute a non-resident list before binding.
+        auto pos=si.p+r32(si.p+4);
+        memmove(pos+24,pos,r+bytes-pos);
+        memset(pos,0,24);w32(pos,attrlist);w32(pos+4,24);w16(pos+10,24);
+        w16(pos+14,instance);w16(pos+20,24);w16(r+40,instance+1);w32(r+24,bytes+24);
+        return ok;
+    }
+    int append_mft_segment(Volume&next,u64 bytes,u8*map,u32&tail,ListChange&change)const{
+        auto list=attr(next.rec(0),attrlist);
+        Buffer keys;u32 candidate=12;
+        if(!list){
+            if(listed(0))return corrupt;
+            TRY(first_mft_list(next,keys,candidate,change));
+            list=attr(next.rec(0),attrlist);
+            if(!list)return corrupt;
+        }else{
+            if(!listed(0)||list.size()%8||list.size()>256*1024-32)return full;
+            TRY(load(list,keys,256*1024));
+        }
+        auto table=attr(rec(0),stream);
+        const u64 old=r64(table.p+40)/g.C,required=ceildiv(bytes,g.C);
+        if(required<=old)return full;
+        u32 insert=0;
+        for(u32 pos=0;pos<keys.size;){
+            auto key=keys.p+pos;
+            if(keys.size-pos<32||r16(key+4)<32||r16(key+4)>keys.size-pos)return corrupt;
+            pos+=r16(key+4);
+            if(r32(key)==stream&&!key[6])insert=pos;
+        }
+        if(!insert)return corrupt;
+        // Stage every continuation in the prefix already covered by the
+        // old table. In particular, the new space must never map itself.
+        memcpy(map,bitmap.p,bitmap.size);
+        Spans runs;TRY(runs.init(h));TRY(allocate_runs(map,required-old,runs));
+        const u32 available=(256*1024-keys.size)/32;
+        TRY(change.extra_keys.alloc(h,32*min(available,runs.count)));
+        u32 offset=0;u64 vcn=old;
+        while(offset<runs.count){
+            if(cancelled(h))return busy;
+            if(change.parts>=available)return full;
+            TRY(mft_slot(next,candidate,tail));
+            const u16 seq=r16(rec(tail)+16);
+            auto build=[&](u32 n){
+                auto extra=build_record(next.rec(tail),tail,seq?seq:1,1,0);
+                w64(extra.r+32,reference(rec(0)));
+                return extra.remote(stream,0,g.C,runs.list+offset,n);
+            };
+            // Restart the signed LCN delta at each FILE boundary. Ask
+            // the encoder for a maximal prefix including its terminator.
+            u32 lo=0,hi=min(runs.count-offset,g.R/3);
+            while(lo<hi){
+                const u32 mid=lo+(hi-lo+1)/2;
+                const int status=build(mid);
+                if(!status)lo=mid;
+                else if(status==full)hi=mid-1;
+                else return status;
+            }
+            if(!lo)return full;
+            TRY(build(lo));
+            auto part=attr(next.rec(tail),stream);
+            const u64 end=vcn+r64(part.p+24)+1;
+            if(end<=vcn||end>required)return corrupt;
+            w64(part.p+16,vcn);w64(part.p+24,end-1);w64(part.p+40,0);
+            auto entry=change.extra_keys.p+32*change.parts++;
+            w32(entry,stream);w16(entry+4,32);entry[7]=26;
+            w64(entry+8,vcn);w64(entry+16,reference(next.rec(tail)));w16(entry+24,r16(part.p+14));
+            offset+=lo;vcn=end;
+        }
+        if(!change.parts||vcn!=required)return corrupt;
+        auto r=next.rec(0);
+        const u32 added=change.parts*32,size=r32(r+24),prior=r32(list.p+4),newbytes=keys.size+added;
         u8*key=nullptr;
-        if(!list.remote()&&size<=g.R-32){
-            key=list.value()+insert;
-            if(key<r||key>r+size)return corrupt;
-            memmove(key+32,key,r+size-key);
-            w32(list.p+4,prior+32);w32(list.p+16,newbytes);w32(r+24,size+32);
+        if(!list.remote()&&newbytes-list.size()<=g.R-size){
+            const u32 grow=newbytes-list.size();
+            auto value=list.value();
+            if(value+list.size()>r+size)return corrupt;
+            memmove(value+newbytes,value+list.size(),r+size-(value+list.size()));
+            memcpy(value,keys.p,insert);
+            memcpy(value+insert+added,keys.p+insert,keys.size-insert);
+            key=value+insert;
+            w32(list.p+4,prior+grow);w32(list.p+16,newbytes);w32(r+24,size+grow);
         }else{
             // Stage a fresh extent. The old list must remain usable
             // throughout the data, bitmap and continuation writes.
             if(list.p+prior>r+size)return corrupt;
             TRY(change.data.alloc(h,newbytes));
             memcpy(change.data.p,keys.p,insert);
-            memcpy(change.data.p+insert+32,keys.p+insert,keys.size-insert);
+            memcpy(change.data.p+insert+added,keys.p+insert,keys.size-insert);
             key=change.data.p+insert;
             if(list.remote()){
                 TRY(change.retired.alloc(h,bitmap.size));
@@ -962,8 +1090,7 @@
             w32(r+24,size-prior+length);
             if(length<prior)memset(r+size-prior+length,0,prior-length);
         }
-        memset(key,0,32);w32(key,stream);w16(key+4,32);key[7]=26;
-        w64(key+8,old);w64(key+16,reference(extra.r));w16(key+24,r16(part.p+14));
+        memcpy(key,change.extra_keys.p,added);
         auto updated=attr(r,stream);
         w64(updated.p+40,required*g.C);w64(updated.p+48,bytes);w64(updated.p+56,bytes);
         return ok;
@@ -1028,7 +1155,10 @@
         if(rc==full)TRY(append_mft_segment(next,bytes,map.p,tail,change));
         else if(rc)return rc;
         u64 replacement=0;
-        TRY(grow_record_map(next,slots,mask,map.p,mask_tail,change,replacement));
+        if(change.moved_mask){
+            auto moved=attr(next.rec(change.moved_mask),bits);
+            TRY(next.extend_mft_value(next,moved,mask,map.p,mask_tail));
+        }else TRY(grow_record_map(next,slots,mask,map.p,mask_tail,change,replacement));
         TRY(next.bind_lists(&change.data));
         auto data=next.logical_attr(0,stream),mb=next.logical_attr(0,bits);
         const Attr values[]={data,mb};
@@ -1063,23 +1193,41 @@
         const u64 mirrored=min(new_count,mirror_live_slots())*g.R;
         if(mirrored>records.size)
             TRY(write(g.mirror*g.C+records.size,next.rec(count),mirrored-records.size));
-        TRY(flush());failed=true;TRY(set_dirty(true));TRY(store_map(map.p));TRY(flush());
-        if(!replacement)TRY(next.transfer(mb,0,next.used.p,mask,true));
-        // The old prefix always maps its own extension records. Publish
-        // each changed extension once, before increasing the base size.
-        const u32 changed[]={tail,owner(slots),mask_tail};
-        for(u32 k=0;k<3;k++){
-            const u32 id=changed[k];
-            if(!id||same(next.rec(id),rec(id),g.R))continue;
-            bool earlier=false;for(u32 i=0;i<k;i++)earlier|=changed[i]==id;
-            if(!earlier)TRY(next.save(id,next.rec(id)));
+        TRY(flush());failed=true;
+        // Keep the published prefix and bitmap reversible until the
+        // new base FILE and mirror have both been committed.
+        RangeUndo undo(*this);
+        range_undo=next.range_undo=&undo;
+        auto publish=[&](){
+            TRY(set_dirty(true));TRY(store_map(map.p));TRY(flush());
+            if(!replacement)TRY(next.transfer(mb,0,next.used.p,mask,true));
+            // The old prefix always maps its own extension records. Publish
+            // each changed extension once, before increasing the base size.
+            for(u32 j=0;j<change.parts;j++){
+                const u32 id=r32(change.extra_keys.p+j*32+16);
+                TRY(next.save(id,next.rec(id)));
+            }
+            const u32 changed[]={change.parts?0u:tail,owner(slots),mask_tail};
+            for(u32 k=0;k<3;k++){
+                const u32 id=changed[k];
+                if(!id||same(next.rec(id),rec(id),g.R))continue;
+                bool earlier=false;for(u32 i=0;i<k;i++)earlier|=changed[i]==id;
+                if(!earlier)TRY(next.save(id,next.rec(id)));
+            }
+            TRY(flush());TRY(next.save(0,next.rec(0)));TRY(flush());
+            if(change.retired.p){
+                for(u32 j=0;j<map.size;j++)map.p[j]&=~change.retired.p[j];
+                TRY(store_map(map.p));TRY(flush());
+            }
+            TRY(set_dirty(false));return ok;
+        };
+        const int status=publish();
+        range_undo=next.range_undo=nullptr;
+        if(status){
+            if(undo.restore())return io;
+            return status;
         }
-        TRY(flush());TRY(next.save(0,next.rec(0)));TRY(flush());
-        if(change.retired.p){
-            for(u32 j=0;j<map.size;j++)map.p[j]&=~change.retired.p[j];
-            TRY(store_map(map.p));TRY(flush());
-        }
-        TRY(set_dirty(false));memcpy(next.rec(3),rec(3),g.R);
+        memcpy(next.rec(3),rec(3),g.R);
         auto adopt=[&](Buffer&to,Buffer&from){
             to.reset();to.owner=&h;to.p=from.p;to.size=from.size;from.p=nullptr;
         };

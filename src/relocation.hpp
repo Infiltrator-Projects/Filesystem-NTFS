@@ -177,9 +177,12 @@
         const u32 bytes=mirror_slots()*g.R;
         if(!mirror||!mirror.remote()||mirror.size()!=bytes||mirror.initial()!=bytes||
            r16(mirror.p+12))return corrupt;
-        TRY(mirror.runs(g.clusters,nt4,[&](u64 v,u64 l,u64 n,bool hole){
-            return hole||v||l!=g.mirror||n!=ceildiv(bytes,g.C)?corrupt:ok;
+        u64 seen=0;
+        TRY(file_runs(mirror,[&](u64 v,u64 l,u64 n,bool hole){
+            if(hole||v!=seen||l!=g.mirror+v)return corrupt;
+            seen+=n;return ok;
         }));
+        if(seen!=ceildiv(bytes,g.C))return corrupt;
         Buffer copy,scratch;TRY(copy.alloc(h,bytes,false));
         TRY(read(g.mirror*g.C,copy.p,copy.size));
         if(plan)TRY(scratch.alloc(h,g.R,false));

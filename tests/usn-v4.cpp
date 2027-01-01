@@ -4,7 +4,7 @@
 #include "../src/volume.hpp"
 // The guest supplies a native V4 journal. Local fixtures additionally
 // exercise a split range group, pagination and incomplete array handling.
-static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=nullptr){
+static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=nullptr,u64 unit=65536,bool native=false){
     Disk disk(sector,image?128ull<<20:16ull<<20);auto rw=disk.host(),ro=disk.host(true);
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     auto c=d.c;void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
@@ -56,7 +56,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
     const auto writes=disk.io.writes;
     OK(c->mount(&ro,&v,&info));OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
     REQUIRE(used==56&&journal[1]<journal[2]);
-    u64 cursor=journal[1];u32 groups=0,mask=0,current=0;u8 ref[16]{};bool closing=false;
+    u64 cursor=journal[1];u32 groups=0,mask=0,current=0;u8 ref[16]{};bool closing=false;u32 probe=0,probe_close=0;bool crossed=false;
     while(cursor<journal[2]){
         OK(read(cursor,sizeof records));
         auto next=fs::r64(records);REQUIRE(next>cursor&&next<=journal[2]);
@@ -78,7 +78,12 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
                 bool match=length==2*std::strlen(name)&&u32(off)+length<=size;
                 for(u32 j=0;match&&j<length/2;j++)match=fs::r16(p+off+2*j)==u8(name[j]);
                 if(match&&current==7){++groups;mask=current;}
-                current=0;closing=false;
+                if(crossed&&length==18&&u32(off)+length<=size){
+                    bool same=true;
+                    for(u32 j=0;j<9;j++)same&=fs::r16(p+off+2*j)==u8("cross.bin"[j]);
+                    if(same)probe_close=fs::r32(p+40+extra)&7;
+                }
+                current=0;closing=false;crossed=false;
             }
             if(version==4){
                 REQUIRE(size>=80);
@@ -86,9 +91,12 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
                 REQUIRE(count&&stride>=16&&count<=(size-64)/stride);
                 for(u32 k=0;k<count;k++){
                     auto pair=p+64+k*stride;const auto from=fs::r64(pair),len=fs::r64(pair+8);
+                    if(native&&from==(8ull<<20)-unit&&len==2*unit){
+                        probe=fs::r32(p+48)&7;crossed=true;
+                    }
                     u32 bit=1;
                     for(u64 target:{131072,4194304,7340032}){
-                        if(from==target&&len==65536)current|=bit;
+                        if(from==target&&len==unit)current|=bit;
                         bit<<=1;
                     }
                 }
@@ -99,6 +107,12 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         cursor=next;
     }
     REQUIRE(!closing&&groups&&mask==7);
+    if(native){
+        std::printf("Windows %llu-byte units crossing EOF V4 reason %u close %u\n",
+                    (unsigned long long)unit,probe,probe_close);
+        std::fflush(stdout);
+        REQUIRE(probe==2&&probe_close==2);
+    }
     if(image)for(u64 target:{131072,4194304,7340032}){
         char value=0;OK(c->read(v,"/ranges.bin",target,&value,1));REQUIRE(value=='X');
     }
@@ -106,11 +120,10 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
     if(image){
         // Overwrite three bytes straddling the next tracking unit.
         const auto initial=disk.image;
-        const u64 off=3*65536-1,begin=journal[2];
+        const u64 off=3*unit-1,begin=journal[2];
         OK(c->mount(&rw,&v,&info));
         const u64 eof=8ull<<20;
         REQUIRE(c->write(v,"/ranges.bin",eof+1,"x",1)==IFS_FS_UNSUPPORTED);
-        REQUIRE(c->write(v,"/ranges.bin",eof-1,"xy",2)==IFS_FS_UNSUPPORTED);
         REQUIRE(disk.io.writes==writes);
         auto before=disk.io;
         OK(c->write(v,"/ranges.bin",off,"abc",3));
@@ -127,7 +140,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         REQUIRE(fs::r64(detail+8)==fs::r64(first+8)&&!fs::r64(detail+16));
         REQUIRE(fs::r64(detail+24)==fs::r64(first+16)&&!fs::r64(detail+32));
         REQUIRE(!fs::r32(detail+56)&&fs::r16(detail+60)==1&&fs::r16(detail+62)==16);
-        REQUIRE(fs::r64(detail+64)==131072&&fs::r64(detail+72)==131072);
+        REQUIRE(fs::r64(detail+64)==2*unit&&fs::r64(detail+72)==2*unit);
         REQUIRE(fs::r16(last+4)==2&&fs::r32(last+40)==0x80000001&&fs::r64(last+8)==fs::r64(first+8));
         u64 file_usn=0,errors=1;
         OK(m->get_xattr(v,"/ranges.bin","system.ntfs_usn",&file_usn,8,&used));
@@ -138,16 +151,16 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         // overwrite must retain the native policy stream and all earlier records.
         const auto boundary=journal[2];
         OK(c->mount(&rw,&v,&info));
-        for(u32 n=0;n<18;n++)OK(c->write(v,"/ranges.bin",16*65536+n,"q",1));
+        for(u32 n=0;n<18;n++)OK(c->write(v,"/ranges.bin",16*unit+n,"q",1));
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
-        char repeated[18]{};OK(c->read(v,"/ranges.bin",16*65536,repeated,18));
+        char repeated[18]{};OK(c->read(v,"/ranges.bin",16*unit,repeated,18));
         for(char c:repeated)REQUIRE(c=='q');
         OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
         REQUIRE(journal[2]/4096>boundary/4096);
         OK(read(boundary,sizeof records));REQUIRE(used==8+18*240&&fs::r64(records)==journal[2]);
         for(u32 n=0;n<18;n++){
             auto extent=records+8+240*n+80;
-            REQUIRE(fs::r16(extent+4)==4&&fs::r64(extent+64)==16*65536&&fs::r64(extent+72)==65536);
+            REQUIRE(fs::r16(extent+4)==4&&fs::r64(extent+64)==16*unit&&fs::r64(extent+72)==unit);
             REQUIRE((fs::r64(extent+40)%4096)+80<=4096);
         }
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);
@@ -155,7 +168,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         // Append into a new pair of tracking units. Keep the exact
         // windows-generated journal prefix across a second cold mount.
         const auto extension_start=journal[2];
-        std::vector<u8> append(65537,0x65),returned(append.size());append.back()=0x79;
+        std::vector<u8> append(unit+1,0x65),returned(append.size());append.back()=0x79;
         OK(c->mount(&rw,&v,&info));
         OK(c->write(v,"/ranges.bin",eof,append.data(),append.size()));
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
@@ -163,7 +176,24 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
         OK(read(extension_start,sizeof records));REQUIRE(used==248&&fs::r64(records)==journal[2]);
         REQUIRE(fs::r32(first+40)==2&&fs::r16(detail+4)==4&&fs::r32(detail+48)==0x80000002);
-        REQUIRE(fs::r64(detail+64)==eof&&fs::r64(detail+72)==131072);
+        REQUIRE(fs::r64(detail+64)==eof&&fs::r64(detail+72)==2*unit);
+        REQUIRE(fs::r64(detail+8)==fs::r64(first+8)&&fs::r64(detail+8)==fs::r64(last+8));
+        REQUIRE(fs::r32(last+40)==0x80000002&&fs::r64(last+24)+80==journal[2]);
+        OK(m->get_xattr(v,"/ranges.bin","system.ntfs_usn",&file_usn,8,&used));
+        REQUIRE(file_usn==fs::r64(last+24));OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        // Cross the old EOF with one write, spanning the last byte
+        // of one unit and the first three bytes of the second unit.
+        const u64 mixed=journal[2];
+        OK(c->mount(&rw,&v,&info));
+        OK(c->write(v,"/ranges.bin",eof+unit-1,"abcd",4));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        OK(c->read(v,"/ranges.bin",eof+unit-2,value,5));
+        REQUIRE(!std::memcmp(value,"eabcd",5));
+        OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
+        OK(read(mixed,sizeof records));REQUIRE(used==248&&fs::r64(records)==journal[2]);
+        REQUIRE(fs::r32(first+40)==2&&fs::r16(detail+4)==4&&fs::r32(detail+48)==0x80000002);
+        REQUIRE(fs::r64(detail+64)==eof&&fs::r64(detail+72)==2*unit);
         REQUIRE(fs::r64(detail+8)==fs::r64(first+8)&&fs::r64(detail+8)==fs::r64(last+8));
         REQUIRE(fs::r32(last+40)==0x80000002&&fs::r64(last+24)+80==journal[2]);
         OK(m->get_xattr(v,"/ranges.bin","system.ntfs_usn",&file_usn,8,&used));
@@ -207,21 +237,25 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
             interrupt(1,false,partial);interrupt(writes_used/2,false,partial);
             for(u64 j=0;j<24;j++)interrupt(writes_used-j,false,partial);
         }
-        disk.image=initial;disk.io={};OK(c->mount(&rw,&v,&info));disk.io={};
-        OK(c->write(v,"/ranges.bin",eof,append.data(),append.size()));
-        const auto cost=disk.io;OK(c->unmount(v));
-        for(bool flush:{true,false})for(u64 at=1;at<=(flush?cost.flushes:cost.writes);at++){
+        for(u64 write_start:{eof,eof-1}){
             disk.image=initial;disk.io={};OK(c->mount(&rw,&v,&info));disk.io={};
-            (flush?disk.fail_flush:disk.fail_write)=at;
-            REQUIRE(c->write(v,"/ranges.bin",eof,append.data(),append.size())==IFS_FS_IO_ERROR);
-            disk.fail_flush=disk.fail_write=0;c->unmount(v);REQUIRE(!disk.allocated);
-            OK(c->mount(&ro,&v,&info));
-            Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,"/ranges.bin",&e));REQUIRE(e.size_bytes==eof);
-            OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));REQUIRE(journal[2]==begin);
-            OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
+            OK(c->write(v,"/ranges.bin",write_start,append.data(),append.size()));
+            const auto cost=disk.io;OK(c->unmount(v));
+            for(bool flush:{true,false})for(u64 at=1;at<=(flush?cost.flushes:cost.writes);at++){
+                disk.image=initial;disk.io={};OK(c->mount(&rw,&v,&info));disk.io={};
+                (flush?disk.fail_flush:disk.fail_write)=at;
+                REQUIRE(c->write(v,"/ranges.bin",write_start,append.data(),append.size())==IFS_FS_IO_ERROR);
+                disk.fail_flush=disk.fail_write=0;c->unmount(v);REQUIRE(!disk.allocated);
+                OK(c->mount(&ro,&v,&info));
+                Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,"/ranges.bin",&e));REQUIRE(e.size_bytes==eof);
+                char end=1;OK(c->read(v,"/ranges.bin",eof-1,&end,1));REQUIRE(!end);
+                OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));REQUIRE(journal[2]==begin);
+                OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
+            }
+            std::printf("USN V4 %s extension, %llu bytes and %llu interruptions PASS\n",
+                        write_start==eof?"pure":"mixed",(unsigned long long)append.size(),
+                        (unsigned long long)(cost.writes+cost.flushes));
         }
-        std::printf("USN V4 DATA_EXTEND 65537 bytes, two units and %llu interruptions PASS\n",
-                    (unsigned long long)(cost.writes+cost.flushes));
         // A second fault during rollback cannot be reported as a clean
         // mount. Preserve the dirty state until an independent recovery.
         disk.image=initial;disk.io={};
@@ -239,10 +273,13 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         std::printf("Windows range journal overwrite, cold read, %u returned errors and double failure PASS\n",
             unsigned(barriers+52));
     }
-    std::printf("NTFS %s sector %u USN V4 range groups %u, three distinct 64 KiB extents and matching close PASS\n",image?"Windows":"fixture",sector,groups);
+    std::printf("NTFS %s sector %u USN V4 range groups %u, three distinct native extents and matching close PASS\n",image?"Windows":"fixture",sector,groups);
 }
 int main(int argc,char**argv){
-    REQUIRE(argc>=2&&argc<=4);Driver d(argv[1],"ntfs");
-    if(argc>=3)check_ranges(d,512,argv[2],argc==4?argv[3]:nullptr);
+    REQUIRE(argc>=2&&argc<=5);Driver d(argv[1],"ntfs");
+    if(argc==5){
+        REQUIRE(!std::strcmp(argv[4],"65536")||!std::strcmp(argv[4],"131072"));
+        check_ranges(d,512,argv[2],argv[3],std::atoi(argv[4]),true);
+    }else if(argc>=3)check_ranges(d,512,argv[2],argc==4?argv[3]:nullptr);
     else for(u32 sector:{512u,4096u})check_ranges(d,sector,nullptr);
 }

@@ -309,7 +309,7 @@
            !same(live.bitmap.p,bitmap.p,bitmap.size))return busy;
         for(u32 i=0;i<=8;i++){
             if(!active(i)||!live.active(i)||!same(rec(i),live.rec(i),g.R))return busy;
-            if(listed(i)&&(i==2||i==6))return unsupported;
+            if(listed(i)&&(i==2||i==6||((i==1||i==8)&&has_system_tail(i))))return unsupported;
         }
         TRY(prepare_writer());
         Buffer boot,other;TRY(boot.alloc(h,g.sector,false));TRY(other.alloc(h,g.sector,false));
@@ -319,7 +319,7 @@
         if(end==g.bytes)return ok;
         auto data=attr(rec(7),stream);
         if(!data||!data.remote()||data.initial()<g.sector||r16(data.p+12))return corrupt;
-        TRY(data.runs(g.clusters,nt4,[&](u64 vcn,u64 lcn,u64,bool hole){
+        TRY(file_runs(data,[&](u64 vcn,u64 lcn,u64,bool hole){
             return hole||(!vcn&&lcn)?corrupt:ok;
         }));
         const auto map=attr(rec(6),stream);

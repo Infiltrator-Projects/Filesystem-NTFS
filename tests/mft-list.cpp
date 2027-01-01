@@ -18,7 +18,7 @@ static void fix(u8*r,bool protect){
 }
 // Use real sparse data to leave only isolated free clusters. Grow
 // the MFT in one batch that cannot use the previous 128-run buffer.
-static void isolated(Driver&d,Disk&original){
+static void isolated(Driver&d,Disk&original,u32 gaps){
     Disk disk(original.sector,original.image.size());disk.image=original.image;
     auto c=d.c;auto h=disk.host(),ro=disk.host(true);
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
@@ -28,9 +28,10 @@ static void isolated(Driver&d,Disk&original){
     OK(c->create(v,"/split-space",IFS_FS_ENTRY_FILE));
     IfsFsMetadataV2 a{};a.structure_bytes=sizeof a;a.mask=IFS_FS_METADATA_ATTRIBUTES;a.attributes=0x220;
     OK(m->set(v,"/split-space",&a));
-    std::vector<u8> bytes(424*unit,0x5c),check(bytes.size());
+    const u32 total=gaps==192?424:3232;
+    std::vector<u8> bytes(total*unit,0x5c),check(bytes.size());
     OK(c->write(v,"/split-space",0,bytes.data(),bytes.size()));
-    for(u32 i=0;i<424;i+=2){
+    for(u32 i=0;i<total;i+=2){
         u64 gap[]={i*unit,(i+1)*unit};
         OK(m->set_xattr(v,"/split-space","system.ntfs_zero_data",gap,sizeof gap,0));
         std::memset(bytes.data()+gap[0],0,unit);
@@ -49,25 +50,81 @@ static void isolated(Driver&d,Disk&original){
         OK(m->set_xattr(v,name,"system.ntfs_allocation_size",&largest,8,0));
     }
     OK(c->unmount(v));REQUIRE(!disk.allocated);
+    Counts io{};auto before=disk.image;u32 original_count=0;bool listed=false;
     {
         fs::Volume vol(h);OK(vol.open());OK(vol.prepare_writer());
+        original_count=vol.count;listed=vol.listed(0);
         const u64 old=vol.count*vol.g.R/unit;
         const auto writes=disk.io.writes;
-        REQUIRE(vol.grow_mft(256*unit/vol.g.R)==fs::full&&disk.io.writes==writes);
-        OK(vol.grow_mft(192*unit/vol.g.R));OK(vol.check());
+        REQUIRE(vol.grow_mft((gaps==192?256:1800)*unit/vol.g.R)==fs::full&&disk.io.writes==writes);
+        disk.io={};OK(vol.grow_mft(gaps*unit/vol.g.R));io=disk.io;OK(vol.check());
         u32 runs=0;
         OK(vol.file_runs(vol.logical_attr(0,fs::stream),[&](u64 vcn,u64,u64 n,bool hole){
             REQUIRE(!hole);
             if(vcn>=old){REQUIRE(n==1);++runs;}
             return fs::ok;
         }));
-        REQUIRE(runs==192);
+        REQUIRE(runs==gaps);
+        if(gaps>192){
+            auto span=vol.range(0);u32 parts=0;
+            for(u32 j=0;j<span.count;j++){
+                auto a=vol.member(span.at+j);
+                if(a.type()==fs::stream&&vol.low(a)>=old)++parts;
+            }
+            REQUIRE(parts>1&&(disk.sector!=512||parts>3));
+        }
     }
     OK(c->mount(&ro,&v,&info));u64 errors=1;
     OK(c->read(v,"/split-space",0,check.data(),check.size()));REQUIRE(check==bytes);
     OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
-    std::printf("NTFS listed MFT sector %u growth over 192 independent gaps and sparse data PASS\n",disk.sector);
+    u32 interrupted=0;
+    if(gaps>192){
+        REQUIRE(io.writes>gaps);
+        // Each gap was private until the pointer switch. Test staging,
+        // every publication write, partial transfers and every barrier.
+        for(u32 mode:{0u,1u,2u}){
+            auto host=h;
+            if(mode==2)host.write_at=[](void*ctx,u64 off,const void*data,u32 size){
+                auto&image=*static_cast<Disk*>(ctx);
+                REQUIRE(image.valid(off,size));
+                bool cut=++image.io.writes==image.fail_write;
+                std::memcpy(image.image.data()+off,data,cut?size/2:size);return cut?-1:0;
+            };
+            for(u64 k=1;k<=(mode?io.writes:io.flushes);++k){
+                if(mode&&k>2&&k<gaps&&k!=gaps/2)continue;
+                disk.image=before;
+                {
+                    fs::Volume vol(host);OK(vol.open());OK(vol.prepare_writer());disk.io={};
+                    (mode?disk.fail_write:disk.fail_flush)=k;
+                    REQUIRE(vol.grow_mft(gaps*unit/vol.g.R)==fs::io);
+                    disk.fail_write=disk.fail_flush=0;
+                }
+                {
+                    fs::Volume fresh(ro);OK(fresh.open());REQUIRE(fresh.count==original_count);OK(fresh.check());
+                }
+                REQUIRE(!disk.allocated);++interrupted;
+            }
+        }
+    }
+    if(!listed){
+        disk.image=before;u32 moved=0;
+        {
+            fs::Volume vol(h);OK(vol.open());OK(vol.prepare_writer());
+            const u32 prefix=disk.sector==512?192:1216;
+            OK(vol.grow_mft(prefix*unit/vol.g.R));
+            const u32 free=vol.g.R-fs::r32(vol.rec(0)+24);
+            std::printf("prefix sector %u free %u listed %u\n",disk.sector,free,vol.listed(0));
+            REQUIRE(!vol.listed(0)&&free<80);
+            OK(vol.grow_mft(128*unit/vol.g.R));OK(vol.check());
+            REQUIRE(vol.listed(0));
+            moved=vol.owner(vol.logical_attr(0,fs::bits));REQUIRE(moved>=12&&moved<original_count);
+        }
+        fs::Volume fresh(ro);OK(fresh.open());OK(fresh.check());
+        REQUIRE(fresh.owner(fresh.logical_attr(0,fs::bits))==moved);
+    }
+    std::printf("NTFS %s MFT sector %u growth over %u independent gaps, %u interrupted changes and sparse data PASS\n",
+                listed?"listed":"initial",disk.sector,gaps,interrupted);
 }
 int main(int argc,char**argv){
     const bool wide=argc>=3&&!std::strcmp(argv[2],"--wide");
@@ -78,6 +135,7 @@ int main(int argc,char**argv){
         if(wide&&!crowded)continue;
         Disk disk(sector,(wide?384ull:128ull)<<20);auto h=disk.host(),ro=disk.host(true);
         OK(d.v->format(&h,1,"MFT",0));
+        if(!layout)isolated(d,disk,1536);
         auto image=disk.image.data();
         const u32 rs=sector==512?1024:4096,cluster=4096;
         const u32 split=16*rs/cluster,blocks=64*rs/cluster;
@@ -247,7 +305,7 @@ int main(int argc,char**argv){
                 OK(vol.check());
             }
             std::printf("NTFS %u layout %u packed bitmap replacement and two failed staging attempts PASS\n",sector,layout);
-        }else if(external)isolated(d,disk);
+        }else if(external){isolated(d,disk,192);isolated(d,disk,1536);}
         if(crowded){
             // The bitmap is in the first extension. The volume holds
             // many more slots than the reader can allocate at once.

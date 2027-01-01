@@ -86,6 +86,7 @@
     // Rebuild all roots before their allocations and then the bitmaps.
     // File and index changes share the volume's single reservation map.
     int stage_catalogs(EditSet&t,u32 id,Catalog**tables,u32 nt,Buffer*descriptors=nullptr){
+        if(id==9)TRY(fold_system(t,id,descriptors!=nullptr));
         auto old=rec(id);TRY(t.add(*this,id));
         auto b=build_record(t.record(t.n-1),id,r16(old+16),r16(old+22),r16(old+18));
         TRY(visit(old,g.R,[&](Attr a){

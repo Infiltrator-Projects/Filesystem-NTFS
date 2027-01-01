@@ -61,7 +61,21 @@
         }while(j<span.count&&low(member(span.at+j)));
         return ok;
     }
-    static bool split_system(u32 i){return i==2||i==4||i==6||i==10;}
+    static bool split_system(u32 i){return i==1||i==2||i==4||i==6||i==7||i==10;}
+    bool system_tail(u32 i,Attr a)const{
+        if(!a.remote()||!low(a))return false;
+        if(split_system(i))return a.type()==stream&&!a.p[9];
+        if(i==8)return a.type()==stream&&a.named("$Bad");
+        if(i==9&&a.type()==stream)return a.named("$SDS");
+        if(a.type()!=indexdata&&a.type()!=bits)return false;
+        if(i==5||i==11)return a.named("$I30");
+        return i==9&&(a.named("$SII")||a.named("$SDH"));
+    }
+    bool has_system_tail(u32 i)const{
+        const auto span=range(i);
+        for(u32 j=0;j<span.count;j++)if(low(member(span.at+j)))return true;
+        return false;
+    }
     int bind_lists(const Buffer*staged=nullptr){
         u64 bytes=0;bool has_extent=false;
         for(u32 i=0;i<loaded;i++)if(active(i)){
@@ -71,7 +85,7 @@
                 if(base&&(i<12||base!=(u64(r16(rec(0)+16))<<48)))return unsupported;
                 if(i&&a){
                     if(nt4||i>11||(i==3&&a.remote()))return unsupported;
-                    if(split_system(i)||i==1||i==7){
+                    if(split_system(i)){
                         auto value=attr(rec(i),stream);
                         if(!value||!value.remote()||low(value)||!value.size()||
                            value.initial()!=value.size()||r16(value.p+12))return unsupported;
@@ -126,12 +140,28 @@
                    (units&&!same(a.p+r16(a.p+10),key+off,2*units)))return corrupt;
                 if(a.type()==standard&&target!=i)return corrupt;
                 if(i&&i<16){
-                    if(!split_system(i)&&(target!=i||low(a)))return unsupported;
-                    if(target!=i&&(a.type()!=stream||units||!low(a)||
-                       r16(rec(target)+18)||r16(rec(target)+22)!=1))return unsupported;
-                    if(a.type()==stream&&!units&&i!=3&&i!=8){
-                        if(!a.remote()||r16(a.p+12))return unsupported;
-                        TRY(a.runs(g.clusters,false,[](u64,u64,u64,bool hole){return hole?corrupt:ok;}));
+                    if(target!=i||low(a)){
+                        if(target==i||!system_tail(i,a)||r16(rec(target)+18)||
+                           r16(rec(target)+22)!=1)return unsupported;
+                    }
+                    // Never interpret an index page, the mirror or the
+                    // boot stream as sparse. Only $Bad may contain holes.
+                    if(i==8&&a.type()==stream&&a.named("$Bad")){
+                        if(!a.remote()||(r16(a.p+12)&&!a.sparse())||
+                           (!low(a)&&(a.size()!=g.clusters*g.C||r64(a.p+40)!=a.size())))return corrupt;
+                        TRY(a.runs(g.clusters,false,[](u64 v,u64 l,u64,bool hole){
+                            return hole||(v&&l==v)?ok:corrupt;
+                        }));
+                    }else if((a.type()==stream&&!units&&i!=3&&i!=8)||
+                             (i==9&&a.type()==stream&&a.named("$SDS"))||
+                             ((a.type()==indexdata||a.type()==bits)&&a.remote())){
+                        if(!a.remote()||(r16(a.p+12)&&!directory_continuation(a)))return unsupported;
+                        TRY(a.runs(g.clusters,false,[&](u64 v,u64 l,u64,bool hole){
+                            if(hole)return corrupt;
+                            if(i==1&&l!=g.mirror+v)return corrupt;
+                            if(i==7&&l!=v)return corrupt;
+                            return ok;
+                        }));
                     }
                 }
                 const u32 address=u32(a.p-records.p);

@@ -118,13 +118,15 @@
     int editable_journal(u32 id,const Journal&j,bool ranges=false)const{
         if(listed(id)||r16(rec(id)+18)!=1||j.maximum.remote()||j.maximum.size()!=32||
            j.data.initial()!=j.tail||ceildiv(j.tail,g.C)>UINT32_MAX)return unsupported;
-        // Only the Windows JI revision and range policy exercised by
+        // Only the Windows JI revision and range policies exercised by
         // the exchange fixture are writable. Keep all 40 bytes intact.
         if(j.info){
             if(!ranges||j.info.remote()||j.info.size()!=40||r16(j.info.p+12))return unsupported;
             auto p=j.info.value();
-            if(r32(p)!=0x0002494a||r32(p+4)!=1||r64(p+8)!=1048576||
-               r64(p+16)!=65536||r64(p+24)||r64(p+32))return unsupported;
+            const u64 threshold=r64(p+8),unit=r64(p+16);
+            if(r32(p)!=0x0002494a||r32(p+4)!=1||r64(p+24)||r64(p+32)||
+               !((unit==65536&&threshold==1048576)||(unit==131072&&threshold==2097152)))
+                return unsupported;
         }else if(ranges)return unsupported;
         u32 seen=0;
         TRY(visit(rec(id),g.R,[&](Attr a){
@@ -346,7 +348,7 @@
                     if(!prior||!next||!next.remote()||next.initial()!=next.size()||
                        next.size()<=prior.size()||r16(next.p+12))return corrupt;
                     const u64 unit=r64(j.info.value()+16);
-                    if(t.range_start!=prior.size()/unit*unit||
+                    if(t.range_start>prior.size()/unit*unit||
                        t.range_start+t.range_bytes!=align(next.size(),unit))return corrupt;
                 }
                 // Native NTFS writes a V2 reason, a V4 range and a V2

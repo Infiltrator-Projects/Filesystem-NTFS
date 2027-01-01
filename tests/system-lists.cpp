@@ -20,11 +20,16 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
     fix(r,false);
     auto first=r+get(r+20,2),insert=first+get(first+4,4);
     auto stop=r+get(r+24,4);
-    u32 bytes=24+(slot?32:0);
+    auto split=[&](u8*a){
+        if(!slot)return false;
+        if(id==5||id==11)return get(a,4)==160;
+        return get(a,4)==128&&((id==8||id==9)?a[9]==4:!a[9]);
+    };
+    u32 bytes=24;
     auto length=[](u8*a){return (26+2*a[9]+7)&~7;};
     for(auto a=first;get(a,4)!=UINT32_MAX;a+=get(a+4,4)){
         REQUIRE(get(a+4,4)>=24&&a+get(a+4,4)<=stop);
-        bytes+=length(a);
+        bytes+=length(a)*(split(a)?2:1);
     }
     REQUIRE(stop+bytes<=r+rs);
     std::memmove(insert+bytes,insert,stop-insert);
@@ -46,11 +51,11 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
     for(auto a=first;get(a,4)!=UINT32_MAX;a+=get(a+4,4)){
         if(a==insert)continue;
         add(a,0,base);
-        if(!slot||get(a,4)!=128||a[9])continue;
+        if(!split(a))continue;
         const auto blocks=get(a+24)+1;
         const auto runs=a+get(a+32,2);
         auto width=runs[0]&15,delta=runs[0]>>4;
-        REQUIRE(a[8]&&blocks>=2&&blocks<=512&&width&&delta&&get(runs+1,width)==blocks);
+        REQUIRE(a[8]&&blocks>=2&&blocks<=65536&&width&&(delta||id==8)&&get(runs+1,width)==blocks);
         const u64 lcn=get(runs+1+width,delta);
         auto ext=mft+slot*rs;
         fix(ext,false);
@@ -58,13 +63,16 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
         auto mask=image+8192;
         REQUIRE(!(mask[slot/8]&(1u<<(slot%8))));
         mask[slot/8]|=1u<<(slot%8);
-        put(ext+18,0,2);put(ext+22,1,2);put(ext+24,head+80,4);
+        const u32 off=get(a+32,2),length2=off+8;
+        put(ext+18,0,2);put(ext+22,1,2);put(ext+24,head+length2+8,4);
         put(ext+32,base);put(ext+40,1,2);
         auto part=ext+head;
         std::memset(part,0,rs-head);std::memcpy(part,a,40);
-        put(part+4,72,4);put(part+14,0,2);put(part+16,1);
-        put(part+32,64,2);const u32 count=blocks>128?2:1;
-        part[64]=0x40+count;put(part+65,blocks-1,count);
+        REQUIRE(off>=64&&off<=96);
+        std::memcpy(part+64,a+64,off-64);
+        put(part+4,length2,4);put(part+14,0,2);put(part+16,1);
+        const u32 count=blocks>128?2:1;
+        part[off]=(delta?0x40:0)+count;put(part+off+1,blocks-1,count);
         u64 next=lcn+1;
         if(id==2){
             // Split the two restart pages across different physical runs.
@@ -88,7 +96,8 @@ static u8* list(Disk&disk,u32 rs,u32 id,u32 slot){
             }
             fix(bitmap,true);next=start;
         }
-        put(part+65+count,next,4);put(part+72,UINT32_MAX,4);
+        if(delta)put(part+off+1+count,next,4);
+        put(part+length2,UINT32_MAX,4);
         put(a+24,0);put(runs+1,1,width);
         key=entry;add(part,1,ref);
         fix(ext,true);
@@ -164,11 +173,111 @@ static void system_tail(Driver&d,u32 sector,u32 version){
     std::printf("NTFS variant %u sector %u listed system shrink and %llu interruptions PASS\n",
                 version,sector,(unsigned long long)(io.writes+io.flushes));
 }
+static void system_directory(Driver&d,u32 sector,u32 version){
+    Disk disk(sector,16u<<20);auto h=disk.host(),ro=disk.host(true);auto c=d.c;
+    const u32 rs=sector==512?1024:4096;
+    OK(d.v->format(&h,version,"ROOT",0));void*v=nullptr;
+    Info info{};info.structure_bytes=sizeof info;
+    OK(c->mount(&h,&v,&info));
+    char path[256];
+    for(u32 i=0;i<16;i++){
+        std::snprintf(path,sizeof path,"/entry-%0150u",i);
+        OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(c->write(v,path,0,&i,4));
+    }
+    OK(c->unmount(v));
+    auto key=list(disk,rs,5,62);
+    REQUIRE(key[6]==4);
+    auto writes=disk.io.writes;
+    for(u32 pos:{8u,16u,22u,24u,26u}){
+        key[pos]^=1;
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&!disk.allocated&&disk.io.writes==writes);
+        key[pos]^=1;
+    }
+    auto check=[&](bool after){
+        OK(c->mount(&ro,&v,&info));
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        for(u32 i=0;i<16;i++){
+            std::snprintf(path,sizeof path,"/entry-%0150u",i);
+            u32 n=99;OK(c->read(v,after&&i==15?"/changed":path,0,&n,4));REQUIRE(n==i);
+        }
+        REQUIRE(bool(disk.image[8192+62/8]&(1u<<(62%8)))!=after);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    };
+    check(false);const auto saved=disk.image;
+    OK(c->mount(&h,&v,&info));disk.io={};
+    OK(c->rename(v,path,"/changed"));const auto cost=disk.io;
+    OK(c->unmount(v));check(true);
+    for(bool write:{false,true})for(u64 k=1;k<=(write?cost.writes:cost.flushes);++k){
+        disk.image=saved;OK(c->mount(&h,&v,&info));disk.io={};
+        (write?disk.fail_write:disk.fail_flush)=k;
+        REQUIRE(c->rename(v,path,"/changed")==IFS_FS_IO_ERROR);
+        disk.fail_write=disk.fail_flush=0;
+        const auto rc=c->unmount(v);REQUIRE(!rc||rc==IFS_FS_IO_ERROR);check(false);
+    }
+    std::printf("NTFS %u sector %u root directory extents, five invalid keys and %llu interrupted renames PASS\n",
+                version,sector,(unsigned long long)(cost.writes+cost.flushes));
+}
+static void system_extents(Driver&d,u32 sector,u32 version){
+    Disk disk(sector,16u<<20);auto h=disk.host(),ro=disk.host(true);
+    const auto c=d.c;auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    const u32 rs=sector==512?1024:4096;
+    OK(d.v->format(&h,version,"EXTENTS",0));
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    OK(c->mount(&h,&v,&info));OK(c->create(v,"/proof",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/proof",0,"extents",7));OK(c->unmount(v));
+    u32 checks=0;
+    for(u32 id:{7u,8u,9u,1u}){
+        if(id==1&&sector==512)continue; // Only one cluster in the mirror.
+        const auto key=list(disk,rs,id,id+27);
+        for(u32 at:{8u,16u,22u,24u}){
+            auto writes=disk.io.writes;
+            key[at]^=1;
+            REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&!disk.allocated&&writes==disk.io.writes);
+            key[at]^=1;++checks;
+        }
+        OK(c->mount(&ro,&v,&info));
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    OK(c->mount(&h,&v,&info));
+    u8 sd[4096]{};u32 bytes=0;
+    OK(m->get_acl(v,"/proof",sd,sizeof sd,&bytes));
+    const u32 owner=get(sd+4,4);REQUIRE(owner&&owner+12<=bytes);
+    const u32 last=owner+4+4*sd[owner+1];REQUIRE(last+4<=bytes);
+    put(sd+last,9257,4);
+    OK(c->unmount(v));const auto saved=disk.image;
+    auto check=[&](bool changed){
+        OK(c->mount(&ro,&v,&info));
+        u8 actual[4096]{};u32 got=0;OK(m->get_acl(v,"/proof",actual,sizeof actual,&got));
+        REQUIRE(got==bytes&&(get(actual+last,4)==9257)==changed);
+        const auto mask=disk.image.data()+8192;
+        REQUIRE(bool(mask[36/8]&(1u<<(36%8)))!=changed);
+        for(u32 slot:{34u,35u})REQUIRE(mask[slot/8]&(1u<<(slot%8)));
+        char value[7];OK(c->read(v,"/proof",0,value,7));REQUIRE(!std::memcmp(value,"extents",7));
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    };
+    check(false);OK(c->mount(&h,&v,&info));disk.io={};
+    OK(m->set_acl(v,"/proof",sd,bytes));const auto cost=disk.io;
+    OK(c->unmount(v));check(true);
+    for(bool write:{false,true})for(u64 k=1;k<=(write?cost.writes:cost.flushes);++k){
+        disk.image=saved;OK(c->mount(&h,&v,&info));disk.io={};
+        (write?disk.fail_write:disk.fail_flush)=k;
+        REQUIRE(m->set_acl(v,"/proof",sd,bytes)==IFS_FS_IO_ERROR);
+        disk.fail_write=disk.fail_flush=0;
+        const auto rc=c->unmount(v);REQUIRE(!rc||rc==IFS_FS_IO_ERROR);check(false);
+    }
+    std::printf("NTFS %u sector %u system extents, %u invalid references and %llu interrupted security edits PASS\n",
+        version,sector,checks,(unsigned long long)(cost.writes+cost.flushes));
+}
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);
     Driver d(argv[1],"ntfs");auto c=d.c;
     for(u32 sector:{512u,4096u})for(u32 version:{1u,30u}){
         const u32 rs=sector==512?1024:4096;
+        system_directory(d,sector,version);
+        system_extents(d,sector,version);
         system_tail(d,sector,version);
         {
             DefectDisk defects(sector,136ull<<20);auto init=defects.fixture();

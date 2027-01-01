@@ -219,8 +219,12 @@ jobs:
             build/quota-exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img"
           done
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/usn-v4.cpp -ldl -o build/usn-v4
-          build/usn-v4 build/NTFS.so media/ranges-return.img media/ranges-edited.img
-          build/usn-v4 build/native/NTFS.so media/ranges-return.img media/ranges-native-edited.img
+          for kind in ranges ranges-wide; do
+            unit=65536
+            if [[ "$kind" = ranges-wide ]]; then unit=131072; fi
+            build/usn-v4 build/NTFS.so "media/$kind-return.img" "media/$kind-edited.img" "$unit"
+            build/usn-v4 build/native/NTFS.so "media/$kind-return.img" "media/$kind-native-edited.img" "$unit"
+          done
           for kind in journal journal-native; do
             build/usn-exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img"
             build/usn-exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img"
@@ -351,7 +355,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Reconstruct verified first-sector losses in mirrored system records and roll back partial relocation recovery writes."
+              --notes "Grow fragmented MFTs across multiple records, bind split system streams and indexes, and handle USN writes across EOF with two Windows range policies."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
