@@ -328,7 +328,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Generate change journal V4 ranges for synchronous overwrites on qualified Windows tracking media. Includes Windows readback of provider-written records and page-boundary tests."
+              --notes "Restore the metadata of tracked overwrites after a returned I/O error while the host is present. Includes partial-write, flush, repeated-fault and Windows exchange checks. Full power-loss recovery remains open."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

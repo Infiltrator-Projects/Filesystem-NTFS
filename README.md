@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.101
+## C++20 Common V2 provider 1.0.102
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -234,6 +234,8 @@ The metadata group exposes the native `$Extend/$UsnJrnl` streams. All control fi
 
 The writer stages V2 changes together with the FILE and allocation map, including both rename events. A trim releases complete leading pages while offsets remain stable. Ordinary changes close immediately. The writer requires the single-record stream layout and 32-byte $Max header. A Windows journal with the validated 40-byte `$Info` range policy (64 KiB units and a 1 MiB threshold) also accepts synchronous overwrites of existing, fully initialised, uncompressed and singly linked ordinary data at or above the threshold. Each eligible call stages a V2 overwrite reason, one V4 extent covering the units touched, and a V2 close. It preserves the native policy. The exchange test asks Windows to query that policy and read back a two-unit change after both builds edit the same starting volume. Changes to range settings, other write types on a range-tracked volume, split journal records for writes, whole-session reason coalescing and full power-loss replay remain unqualified. This change journal serves a different purpose from the native recovery log below.
 
+For the range overwrite above, the provider temporarily saves the previous metadata sectors in host memory. A returned write or flush error triggers restoration in reverse order while the host is still present. The failing call still returns an error. Reopen to verify the durable state. This path uses additional memory for the touched file records and allocation maps. A second error can interrupt restoration. No volatile copy survives power loss.
+
 ### Native journal replay
 
 On NTFS 1.1 an exclusive repair can recover a committed NT 3.1 valid-data-length update on an ordinary nonresident file. It requires an unwrapped LFS 1.0 log, one dirty MFT page, matching old and new sizes, the correct physical mapping and no other transaction. The provider verifies the full log and allocation ownership again before writing. It saves and rereads the FILE, appends an empty checkpoint in unused log space and then updates the older and newer restart pages with a barrier between them. Both normal access and read-only mounts remain blocked during recovery. See [historical media](docs/HISTORICAL-MEDIA.md) for the tested disk, limits and reproduction.
@@ -296,7 +298,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.101-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.102-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

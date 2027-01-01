@@ -105,11 +105,15 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
     OK(c->unmount(v));REQUIRE(!disk.allocated&&writes==disk.io.writes);
     if(image){
         // Overwrite three bytes straddling the next tracking unit.
+        const auto initial=disk.image;
         const u64 off=3*65536-1,begin=journal[2];
         OK(c->mount(&rw,&v,&info));
         REQUIRE(c->write(v,"/ranges.bin",8ull<<20,"x",1)==IFS_FS_UNSUPPORTED);
         REQUIRE(disk.io.writes==writes);
+        auto before=disk.io;
         OK(c->write(v,"/ranges.bin",off,"abc",3));
+        const u64 writes_used=disk.io.writes-before.writes;
+        const u64 barriers=disk.io.flushes-before.flushes;
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
         char value[5]{};OK(c->read(v,"/ranges.bin",off-1,value,5));
         REQUIRE(!std::memcmp(value,"\0abc\0",5));
@@ -151,7 +155,55 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
             REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
             REQUIRE(!std::fclose(out));
         }
-        std::printf("Windows range journal write and remount PASS\n");
+        // The host stays up and reports the failed operation. Include
+        // partial writes, all metadata switches and every flush. Always
+        // start and finish with a fresh lease on the same disk image.
+        REQUIRE(writes_used>26&&barriers>=6);
+        auto interrupt=[&](u64 index,bool barrier,bool torn){
+            disk.image=initial;disk.io={};
+            auto fault=disk.host();
+            if(torn)fault.write_at=[](void*ctx,u64 at,const void*src,u32 size){
+                auto&store=*static_cast<Disk*>(ctx);
+                REQUIRE(store.valid(at,size)&&src);
+                const bool fail=++store.io.writes==store.fail_write;
+                std::memcpy(store.image.data()+at,src,fail?size/2:size);
+                return fail?-1:0;
+            };
+            OK(c->mount(&fault,&v,&info));
+            if(barrier)disk.fail_flush=disk.io.flushes+index;
+            else disk.fail_write=disk.io.writes+index;
+            REQUIRE(c->write(v,"/ranges.bin",off,"abc",3)==IFS_FS_IO_ERROR);
+            disk.fail_write=disk.fail_flush=0;
+            c->unmount(v);REQUIRE(!disk.allocated);
+            OK(c->mount(&ro,&v,&info));
+            OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
+            REQUIRE(journal[2]==begin);
+            OK(c->read(v,"/ranges.bin",off,value,3));
+            REQUIRE(!value[0]&&!value[1]&&!value[2]);
+            OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        };
+        for(u64 i=1;i<=barriers;i++)interrupt(i,true,false);
+        for(bool partial:{false,true}){
+            interrupt(1,false,partial);interrupt(writes_used/2,false,partial);
+            for(u64 j=0;j<24;j++)interrupt(writes_used-j,false,partial);
+        }
+        // A second fault during rollback cannot be reported as a clean
+        // mount. Preserve the dirty state until an independent recovery.
+        disk.image=initial;disk.io={};
+        auto repeated_fault=disk.host();
+        repeated_fault.flush=[](void*ctx){
+            auto&store=*static_cast<Disk*>(ctx);
+            if(++store.io.flushes!=store.fail_flush)return 0;
+            store.fail_write=store.io.writes+1;return -1;
+        };
+        OK(c->mount(&repeated_fault,&v,&info));disk.fail_flush=disk.io.flushes+2;
+        REQUIRE(c->write(v,"/ranges.bin",off,"abc",3)==IFS_FS_IO_ERROR);
+        REQUIRE(disk.fail_write&&disk.io.writes==disk.fail_write);
+        disk.fail_flush=disk.fail_write=0;REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+        REQUIRE(c->mount(&ro,&v,&info)!=0&&!v&&!disk.allocated);
+        std::printf("Windows range journal overwrite, cold read, %u returned errors and double failure PASS\n",
+            unsigned(barriers+52));
     }
     std::printf("NTFS %s sector %u USN V4 range groups %u, three distinct 64 KiB extents and matching close PASS\n",image?"Windows":"fixture",sector,groups);
 }

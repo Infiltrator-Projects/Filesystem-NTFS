@@ -1,3 +1,54 @@
+    // A synchronous range overwrite puts new file and journal contents
+    // in unowned clusters. During the metadata switch only, remember the
+    // previous sectors so a returned I/O error can be undone while this
+    // exclusive host is still present. Nothing here survives power loss.
+    struct RangeUndo {
+        struct Entry {
+            static void* operator new(size_t,void*p)noexcept{return p;}
+            Entry*prior;u64 at;u32 bytes;
+            u8*data(){return (u8*)(this+1);}
+        };
+        const Media&media;
+        Entry*last=nullptr;
+        explicit RangeUndo(const Media&m):media(m){}
+        ~RangeUndo(){
+            while(last){
+                auto item=last;last=item->prior;
+                media.h.release(media.h.context,item);
+            }
+        }
+        RangeUndo(const RangeUndo&)=delete;
+        RangeUndo&operator=(const RangeUndo&)=delete;
+        int capture(u64 at,u32 bytes){
+            const auto&host=media.h;
+            const u32 sector=host.logical_sector_bytes;
+            if(at>host.volume_bytes||bytes>host.volume_bytes-at)return invalid;
+            const auto first=at-at%sector;
+            const auto span=align(at-first+bytes,sector);
+            if(!span||span>UINT32_MAX||span>host.volume_bytes-first)return unsupported;
+            auto storage=host.allocate(host.context,sizeof(Entry)+span);
+            if(!storage)return nomem;
+            auto item=new(storage)Entry{last,first,u32(span)};
+            int rc=media.read(first,item->data(),item->bytes);
+            if(rc){host.release(host.context,item);return rc;}
+            last=item;return ok;
+        }
+        int restore()const{
+            // Flush in reverse order, including overlapping sectors, so
+            // the initial clean marker is the last state to be restored.
+            // A second I/O failure stops the rollback immediately.
+            for(auto item=last;item;item=item->prior){
+                TRY(media.write(item->at,item->data(),item->bytes));
+                TRY(media.flush());
+            }
+            return ok;
+        }
+    };
+    RangeUndo*range_undo=nullptr;
+    int write(u64 at,const void*src,u32 size)const{
+        if(range_undo&&size)TRY(range_undo->capture(at,size));
+        return Media::write(at,src,size);
+    }
     int save(u32 i,u8*record){
         if(i>=count||r16(record+4)!=(short_record(i)?42:48))return corrupt;
         Buffer disk;TRY(disk.alloc(h,g.R,false));memcpy(disk.p,record,g.R);
@@ -84,7 +135,23 @@
     int commit(EditSet&t,bool erase=false,bool control=false){
         if(!control){TRY(quota_edit(t));TRY(journal_edit(t));}
         if(cancelled(h))return busy;
-        TRY(flush());failed=true;TRY(set_dirty(true));
+        TRY(flush());failed=true;
+        if(t.range_bytes){
+            RangeUndo undo(*this);
+            range_undo=&undo;
+            int rc=publish_metadata(t,erase);
+            range_undo=nullptr;
+            if(rc){
+                // The in-memory view can be stale even on a full restore.
+                // Return the failure and require a fresh mount.
+                if(undo.restore())return io;
+                return rc;
+            }
+        }else TRY(publish_metadata(t,erase));
+        failed=false;recount();return t.repacked_parent?rebind():ok;
+    }
+    int publish_metadata(EditSet&t,bool erase){
+        TRY(set_dirty(true));
         TRY(store_map(t.map.p));TRY(flush());
         for(u32 i=0;i<t.n;i++)TRY(save(t.id(i),t.record(i)));
         if(!same(used.p,t.mft_bits.p,used.size)){
@@ -102,8 +169,7 @@
             TRY(flush());
         }
         for(size_t i=0;i<t.map.size;i++)t.map.p[i]&=~t.retired.p[i];
-        TRY(store_map(t.map.p));TRY(flush());TRY(set_dirty(false));
-        failed=false;recount();return t.repacked_parent?rebind():ok;
+        TRY(store_map(t.map.p));TRY(flush());return set_dirty(false);
     }
     int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false){
         if(parent!=5&&!user_record(parent)&&!(system&&parent==11&&!nt4))return denied;
