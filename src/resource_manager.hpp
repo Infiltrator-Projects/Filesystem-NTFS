@@ -8,7 +8,7 @@
         // Only active directories can enter this queue. An unused
         // suffix of the MFT does not require a queue of empty slots.
         Buffer pending;TRY(pending.alloc(h,u64(loaded)*sizeof(u32),false));
-        TRY(reserved_refs.alloc(h,ceildiv(count,8)));
+        TRY(reserved_refs.alloc(h,ceildiv(readonly(h)?loaded:count,8)));
         auto queue=(u32*)pending.p;u32 tail=1;
         queue[0]=11;mark(reserved_refs.p,11,true);
         for(u32 head=0;head<tail;head++){

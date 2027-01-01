@@ -358,7 +358,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Compact fragmented NTFS change journals, qualify sparse limits on both formatter origins and use automatic native LTO scheduling."
+              --notes "Read large ordinary and listed NTFS master file tables through a bounded prefix. Validate the high record bitmap in 64 KiB windows and refuse unaddressable active slots."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

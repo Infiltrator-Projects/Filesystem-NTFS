@@ -110,7 +110,7 @@ struct Volume : Session {
         loaded=slots;return ok;
     }
     u8*rec(u32 n)const{return records.p+size_t(n)*g.R;}
-    bool active(u64 i)const{return i<count&&bit(used.p,i);}
+    bool active(u64 i)const{return i<count&&i/8<used.size&&bit(used.p,i);}
     static int geometry(const Host&h,Geometry&out){
         if(h.volume_bytes<512)return missing;
         u8 b[512];TRY(ifs_fs_host_read_bytes_v2(&h,0,b,512));
@@ -233,6 +233,36 @@ struct Volume : Session {
             return ok;
         });
     }
+    // Only the decoded prefix uses 32-bit byte offsets. On larger
+    // read-only tables retain the bitmap through the last addressable
+    // FILE. Prove the remaining live bits are clear in 64 KiB windows.
+    // Partial final bytes contain padding, not additional record slots.
+    bool wide_table()const{return u64(count)*g.R>UINT32_MAX;}
+    int start_wide_map(Attr a){
+        if(!readonly(h)||!a.remote()||r16(a.p+12)||a.initial()!=a.size()||
+           a.size()<ceildiv(count,8)||a.size()>512*MiB)return corrupt;
+        loaded=UINT32_MAX/g.R;
+        return used.alloc(h,ceildiv(loaded,8),false);
+    }
+    int wide_map_run(u64 offset,u64 at,u64 bytes,Buffer&window){
+        const u64 end=min(offset+bytes,ceildiv(count,8));
+        if(offset<used.size){
+            const u64 part=min(used.size,end)-offset;
+            TRY(read(at,used.p+offset,part));
+            // The final byte also contains the first unaddressable slot.
+            if(offset+part==used.size&&loaded%8&&(used.p[used.size-1]>>(loaded%8)))return unsupported;
+            offset+=part;at+=part;
+        }
+        while(offset<end){
+            if(cancelled(h))return busy;
+            if(!window.p)TRY(window.alloc(h,64*1024,false));
+            const u64 step=min(end-offset,window.size);
+            TRY(read(at,window.p,step));
+            if(set_bits(window.p,min(step*8,count-offset*8)))return unsupported;
+            at+=step;offset+=step;
+        }
+        return ok;
+    }
     // Read a listed $MFT without trusting an as-yet-unread FILE. A
     // continuation record must itself lie in the already mapped prefix.
     // Keep raw FILEs untouched until the allocation bitmap is available.
@@ -240,7 +270,7 @@ struct Volume : Session {
     // against the same fully decoded table used for ordinary operations.
     int bootstrap_mft(u8*first,Attr list){
         if(!r16(first+16)||r16(first+22)!=1)return corrupt;
-        Buffer keys,scratch;TRY(load(list,keys,256*1024));TRY(scratch.alloc(h,g.R,false));
+        Buffer keys,scratch,window;TRY(load(list,keys,256*1024));TRY(scratch.alloc(h,g.R,false));
         // Resolve continuations using only extents proved by earlier
         // keys. On a read-only lease fetch each required prefix once.
         // The bitmap may itself be in a continuation, so it cannot be
@@ -253,6 +283,9 @@ struct Volume : Session {
         u64 mapped=0,mask=0,base=0;
         auto prefix=[&](u64 need)->int{
             if(need>mapped||need>bytes)return corrupt;
+            // List entries store byte offsets into the materialised prefix.
+            // Never narrow an offset or I/O length from a distant continuation.
+            if(need>UINT32_MAX)return unsupported;
             if(!compact||need<=records.size)return ok;
             Buffer next;TRY(next.alloc(h,need,false));
             u64 copied=records.size;
@@ -302,9 +335,12 @@ struct Volume : Session {
             if(type==stream&&!mapped&&(target||part.p!=attr(first,stream).p||
                part.initial()!=bytes))return corrupt;
             if(type==bits&&!mask){
-                if(used.p||part.size()<ceildiv(count,8)||part.size()>MiB||
-                   part.initial()!=part.size())return corrupt;
-                TRY(used.alloc(h,part.size(),false));
+                if(used.p||part.size()<ceildiv(count,8)||part.initial()!=part.size())return corrupt;
+                if(wide_table())TRY(start_wide_map(part));
+                else{
+                    if(part.size()>MiB)return corrupt;
+                    TRY(used.alloc(h,part.size(),false));
+                }
             }
             auto&dst=type==stream?records:used;
             auto&offset=type==stream?mapped:mask;
@@ -313,6 +349,9 @@ struct Volume : Session {
                 if(type==stream&&compact){
                     if(!block)return corrupt;
                     TRY(spans.append(block,n));
+                }else if(type==bits&&wide_table()){
+                    if(!block)return corrupt;
+                    TRY(wide_map_run(offset,block*g.C,n*g.C,window));
                 }else if(offset<dst.size){
                     const u64 size=min(dst.size-offset,n*g.C);
                     TRY(read(block*g.C,dst.p+offset,size));
@@ -320,7 +359,7 @@ struct Volume : Session {
                 offset+=n*g.C;return ok;
             }));
         }
-        if(mapped<bytes||!used.p||mask<used.size||!active(0))return corrupt;
+        if(mapped<bytes||!used.p||mask<ceildiv(count,8)||mask<used.size||!active(0))return corrupt;
         if(compact){
             while(loaded>16&&!active(loaded-1))--loaded;
             TRY(prefix(u64(loaded)*g.R));
@@ -338,20 +377,30 @@ struct Volume : Session {
         if(r64(first.p+32))return corrupt;
         Attr table=attr(first.p,stream),in_use=attr(first.p,bits),list=attr(first.p,attrlist);
         if(!table||!table.remote()||table.size()%g.R||table.size()<16*g.R)return corrupt;
-        // Attribute-list members are byte offsets in a 32-bit table.
-        // Ordinary read-only mounts need only its active prefix. Writers
-        // keep space for reuse and validate a free slot before changing it.
+        // FILE numbers still fit the host index. Only read-only mounts
+        // can skip a proven inactive suffix. Writers need all slots.
         if(table.size()>g.bytes)return corrupt;
-        if(table.size()>UINT32_MAX)return unsupported;
+        if(table.size()/g.R>UINT32_MAX||(!readonly(h)&&table.size()>UINT32_MAX))return unsupported;
         count=table.size()/g.R;loaded=count;
         if(list){
             if(!readonly(h))TRY(records.alloc(h,table.size(),false));
             TRY(bootstrap_mft(first.p,list));
         }else{
             if(!in_use||in_use.size()<ceildiv(count,8))return corrupt;
-            TRY(load(in_use,used,MiB));
+            if(wide_table()){
+                if(table.initial()!=table.size()||r16(table.p+12))return corrupt;
+                TRY(start_wide_map(in_use));
+                Buffer window;u64 next=0;
+                TRY(in_use.runs(g.clusters,nt4,[&](u64 v,u64 block,u64 n,bool hole){
+                    if(hole||!block||v*g.C!=next)return corrupt;
+                    TRY(wide_map_run(next,block*g.C,n*g.C,window));
+                    next+=n*g.C;return ok;
+                }));
+                if(next<in_use.size())return corrupt;
+            }else TRY(load(in_use,used,MiB));
             while(loaded>16&&!active(loaded-1))--loaded;
             const u64 bytes=u64(loaded)*g.R;
+            if(bytes>UINT32_MAX)return unsupported;
             TRY(records.alloc(h,readonly(h)?bytes:table.size(),false));
             TRY(transfer(table,0,records.p,bytes));
         }

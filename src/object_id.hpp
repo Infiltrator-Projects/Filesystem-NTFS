@@ -9,7 +9,8 @@
         TRY(read_catalog(catalog,table,absent!=nullptr));
         // Check both directions before changing a shared index. A stale
         // FILE sequence must not cause a newly reused slot to lose its ID.
-        Buffer seen;TRY(seen.alloc(h,ceildiv(count,8)));
+        const u32 slots=readonly(h)?loaded:count;
+        Buffer seen;TRY(seen.alloc(h,ceildiv(slots,8)));
         for(u32 j=0;j<table.used;j++){
             const auto p=table.data()[j].bytes;
             const auto ref=r64(p+32),slot=ref&u64(0xffffffffffff);
@@ -23,7 +24,7 @@
             }else if(a.remote()||a.size()!=16||r16(a.p+12)||!same(p+16,a.value(),16))return corrupt;
             mark(seen.p,slot,true);
         }
-        for(u32 i=scan_start();i<count;i++)if(active(i)&&user_record(i)&&!r64(rec(i)+32)){
+        for(u32 i=scan_start();i<slots;i++)if(active(i)&&user_record(i)&&!r64(rec(i)+32)){
             bool found=false;
             TRY(logical_visit(i,[&](Attr a){
                 if(a.type()!=object_id)return ok;
