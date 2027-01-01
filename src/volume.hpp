@@ -8,12 +8,23 @@ struct OpenFile {
     static void* operator new(size_t,void*storage) noexcept{return storage;}
     OpenFile*next;uintptr_t token;u64 ref;
     u32 flags,position;bool directory,pending=false;u64 access_ns=0;
+    u8 access=0,sharing=7;
 };
 struct Volume : Session {
     using Session::Session;
     // The mount owns the token chain across MFT growth and resize.
     // A pending request is volatile. No orphan is written to disk.
     OpenFile**handles=nullptr;
+    // A new open has two obligations. Every existing lease must
+    // admit its access and it must admit every existing lease's access.
+    // Compare full FILE references so aliases cannot evade either test.
+    bool conflicts(u32 id,u32 access,u32 sharing=7)const{
+        if(!creation.share_modes||!handles)return false;
+        const auto ref=reference(rec(id));
+        for(auto f=*handles;f;f=f->next)if(f->ref==ref&&
+            ((access&~f->sharing)||(f->access&~sharing)))return true;
+        return false;
+    }
     bool delete_pending(u32 id)const{
         if(!handles||!*handles||!creation.share_delete)return false;
         const auto ref=reference(rec(id));

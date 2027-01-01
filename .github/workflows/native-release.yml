@@ -47,7 +47,7 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
-            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair quota-deletes reparse-repair inheritance shrink-index replace; do
+            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair quota-deletes reparse-repair inheritance shrink-index replace share-modes; do
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule "tests/$test.cpp" -ldl -o "build/$test"
               "build/$test" "$so"
             done
@@ -351,7 +351,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Add opt-in rename replacement, shrink fragmented directory indexes and large sparse streams, repair erased mirror arrays and account for defects across split bitmaps."
+              --notes "Add per-open sharing checks, preserve multiply linked rename destinations and resolve server identities and inherited object types during creation."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

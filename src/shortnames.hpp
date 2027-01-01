@@ -1,7 +1,13 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // The input namespace stays UTF-8. OEM tables are used
     // only when the host explicitly selects a short-name policy.
-    struct CreationPolicy {u32 page=0;const u8*sd=nullptr;u32 bytes=0;bool resident_log=false,share_delete=false,rename_replace=false,delay_atime=false,follow_links=false,win32_names=false,posix_names=false;u32 path_units=32766;u8 link_drive=0;bool lx_root=false;};
+    struct CreationPolicy {
+        u32 page=0;const u8*sd=nullptr;u32 bytes=0;
+        const u8*server[2]{};const u8*classes[2]{};
+        bool resident_log=false,share_delete=false,share_modes=false,rename_replace=false;
+        bool delay_atime=false,follow_links=false,win32_names=false,posix_names=false;
+        u32 path_units=32766;u8 link_drive=0;bool lx_root=false;
+    };
     static bool creation_policy(const Host&host,CreationPolicy&policy){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return true;
         if(!host.options_data||!ifs_fs_format_id_equal(host.options_format_id,id))return false;
@@ -12,7 +18,11 @@
             if(n==pos)return true;
             if(p[pos++]!=',')return false;
         }
-        if(n-pos>=11&&same(p+pos,"sharedelete",11)){
+        if(n-pos>=10&&same(p+pos,"sharemodes",10)){
+            policy.share_modes=policy.share_delete=true;pos+=10;
+            if(n==pos)return true;
+            if(p[pos++]!=',')return false;
+        }else if(n-pos>=11&&same(p+pos,"sharedelete",11)){
             policy.share_delete=true;pos+=11;
             if(n==pos)return true;
             if(p[pos++]!=',')return false;
@@ -78,6 +88,22 @@
             }
             if(pos==n)return true;
             if(p[pos++]!=',')return false;
+        }
+        // Class GUIDs and the two server SIDs are byte sequences.
+        // Use their exact lengths before looking for the next separator.
+        if(n-pos>=40&&same(p+pos,"classes=",8)){
+            pos+=8;policy.classes[0]=p+pos;policy.classes[1]=p+pos+16;pos+=32;
+            if(n==pos)return true;
+            if(p[pos++]!=',')return false;
+        }
+        if(n-pos>=7&&same(p+pos,"server=",7)){
+            pos+=7;
+            for(auto&principal:policy.server){
+                const u32 length=sid_size(p+pos,n-pos);
+                if(!length)return false;
+                principal=p+pos;pos+=length;
+            }
+            if(pos==n||p[pos++]!=',')return false;
         }
         // The descriptor is the final binary field. Never search it
         // for commas, NULs or other option delimiters.

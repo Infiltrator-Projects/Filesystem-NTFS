@@ -47,6 +47,16 @@ static int open_token(void*handle,const char*path,u32 flags,void**out,bool direc
     const bool writable=flags&IFS_FS_OPEN_WRITE;
     if(writable&&readonly(v.h))return denied;
     if(writable&&v.plan_id)return busy;
+    u32 access=flags&(IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE),sharing=7;
+    if(!directory&&v.creation.share_modes&&len(path)>=6&&same(path,"share:",6)){
+        path+=6;
+        if(*path<'0'||*path>'7')return invalid;
+        sharing=*path++-'0';
+        if(*path=='d'){access|=4;++path;}
+        if(*path!=':'||!path[1])return invalid;
+        ++path;
+        if((access&4)&&readonly(v.h))return denied;
+    }
     const bool native=*path!='/';
     if(native&&(flags&IFS_FS_OPEN_CREATE))return invalid;
     Node n;
@@ -54,7 +64,7 @@ static int open_token(void*handle,const char*path,u32 flags,void**out,bool direc
     int state=native?v.by_id(path,n):follow?v.resolve_read(path,n):v.find(path,n);
     if(state&&!(state==missing&&(flags&IFS_FS_OPEN_CREATE)))return state;
     if(!state){
-        if(v.delete_pending(n.id))return busy;
+        if(v.delete_pending(n.id)||v.conflicts(n.id,access,sharing))return busy;
         if((flags&IFS_FS_OPEN_EXCLUSIVE)&&(flags&IFS_FS_OPEN_CREATE))return exists;
         if(n.type==IFS_FS_ENTRY_LINK)return unsupported;
         if(n.type!=(directory?dir:file))return invalid;
@@ -70,6 +80,7 @@ static int open_token(void*handle,const char*path,u32 flags,void**out,bool direc
     }
     if(rc){v.h.release(v.h.context,storage);return rc;}
     slot->first=new(storage)OpenFile{slot->first,++next_id,reference(v.rec(n.id)),flags,0,directory};
+    slot->first->access=access;slot->first->sharing=sharing;
     *out=(void*)next_id;return ok;
 }
 static int file_open(void*h,const char*p,u32 f,void**out){return open_token(h,p,f,out,false);}

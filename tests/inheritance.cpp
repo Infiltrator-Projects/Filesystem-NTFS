@@ -60,7 +60,57 @@ static void exercise(Driver&driver,u32 sector,u32 variant){
     }
     u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
-    std::printf("NTFS %u sectors %u compound client, inherited GUID, callback and no-propagate PASS\n",variant,sector);
+    // Bind dissimilar server SIDs and native class GUIDs. A comma in
+    // a binary SID must never be interpreted as an option separator.
+    const u8 principals[]={
+        1,2,0,0,0,0,0,5,21,0,0,0,44,0,0,0,
+        1,1,0,0,0,0,0,5,19,0,0,0
+    };
+    parent[77]=3;parent[59]=3;
+    for(u32 which:{0u,1u}){
+        parent[60]=2+which;
+        OK(c->mount(&h,&v,&info));OK(m->set_acl(v,"/p",parent,sizeof parent));
+        auto before=disk.io.writes;
+        REQUIRE(c->create(v,"/p/unbound",IFS_FS_ENTRY_FILE)==IFS_FS_UNSUPPORTED);
+        REQUIRE(before==disk.io.writes);OK(c->unmount(v));
+        std::vector<u8> params;
+        auto add=[&](const void*data,u32 length){
+            auto first=static_cast<const u8*>(data);params.insert(params.end(),first,first+length);
+        };
+        add("classes=",8);add(parent+104,16);add(parent+(which?88:104),16);
+        add(",server=",8);add(principals,sizeof principals);add(",",1);add(opt.data(),opt.size());
+        auto bound=h;bound.options_data=params.data();
+        for(u32 cut:{39u,49u,70u,75u}){
+            bound.options_bytes=cut;
+            REQUIRE(c->mount(&bound,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
+        }
+        bound.options_bytes=params.size();OK(c->mount(&bound,&v,&info));
+        std::memset(params.data(),0,params.size());
+        const char*folder=which?"/p/group":"/p/owner";
+        const char*child=which?"/p/group/file":"/p/owner/file";
+        OK(c->create(v,folder,IFS_FS_ENTRY_DIRECTORY));OK(c->create(v,child,IFS_FS_ENTRY_FILE));
+        OK(c->unmount(v));OK(c->mount(&cold,&v,&info));
+        for(auto path:{folder,child}){
+            u8 result[512]{};u32 got=0;OK(m->get_acl(v,path,result,sizeof result,&got));
+            const u32 at=word(result+16),length=which?12:16;
+            REQUIRE(at+8<=got&&result[at+4]==(path==child?2:which?3:4));
+            auto a=result+at+8;
+            REQUIRE(a[0]==4&&a[1]==16&&a[2]==28+length);
+            REQUIRE(!std::memcmp(a+12,principals+(which?16:0),length));
+            REQUIRE(!std::memcmp(a+12+length,token+20,16));a+=a[2];
+            if(path==folder){
+                REQUIRE(a[0]==4&&a[1]==27&&!std::memcmp(a+2,parent+42,34));a+=36;
+            }
+            if(!which||path==child){
+                REQUIRE(a[0]==11&&a[1]==16&&a[2]==64&&word(a+4)==0x120116);
+                REQUIRE(!std::memcmp(a+8,parent+84,36)&&!std::memcmp(a+44,token+20,16));
+                REQUIRE(!std::memcmp(a+60,parent+132,4));a+=64;
+            }
+            if(path==folder)REQUIRE(a[0]==11&&a[1]==27&&!std::memcmp(a+2,parent+78,58));
+        }
+        OK(driver.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::printf("NTFS %u sectors %u compound server and client, matching and unmatched GUIDs, callback and no-propagate PASS\n",variant,sector);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==2);Driver driver(argv[1],"ntfs");

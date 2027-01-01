@@ -48,22 +48,26 @@
                     bool effective=flags&(folder?2:1);
                     const bool pass=folder&&(flags&3)&&!(flags&4);
                     if(!effective&&!pass)continue;
-                    u32 pos=8;
+                    u32 pos=8,server_bytes=0,server_index=0;
+                    bool server_creator=false;
                     if(type==4){
-                        // A compound impersonation ACE embeds a server SID
-                        // followed by the client SID. A lease only supplies
-                        // a client identity. Never infer a server principal.
-                        const u32 server=sid_size(ace+12,len-12);
-                        if(!server)return corrupt;
-                        if(server==12&&same(ace+14,"\0\0\0\0\0\3",6))return unsupported;
-                        pos=12+server;
+                        server_bytes=sid_size(ace+12,len-12);
+                        if(!server_bytes)return corrupt;
+                        if(server_bytes==12&&same(ace+14,"\0\0\0\0\0\3",6)){
+                            // CREATOR_OWNER_SERVER and CREATOR_GROUP_SERVER
+                            // are distinct from the client creator SIDs.
+                            const auto rid=r32(ace+20);
+                            if(rid!=2&&rid!=3)return unsupported;
+                            server_creator=true;server_index=rid-2;
+                        }
+                        pos=12+server_bytes;
                     }
                     if((type>=5&&type<=8)||type==11||type==12||type==15||type==16){
                         const u32 opt=r32(ace+8);
-                        // A filesystem child has no directory-service
-                        // class GUID. Keep a restricted ACE for later
-                        // propagation only, with both GUIDs untouched.
-                        if(opt&2)effective=false;
+                        // The inherited object type follows the optional
+                        // object type. Match native GUID bytes only.
+                        const auto cls=creation.classes[folder];
+                        if((opt&2)&&(!cls||!same(ace+12+16*(opt&1),cls,16)))effective=false;
                         if(!effective&&!pass)continue;
                         pos=12+(opt&1)*16+(opt&2)*8;
                     }
@@ -71,16 +75,21 @@
                     const u32 old=sid_size(sid,len-pos);
                     const bool creator=old==12&&same(sid+2,"\0\0\0\0\0\3",6)&&r32(sid+8)<=1;
                     const u32 mask=r32(ace+4);
-                    const bool split=pass&&effective&&(creator||(mask>>28));
+                    const bool split=pass&&effective&&(creator||server_creator||(mask>>28));
                     auto append=[&](bool actual,bool propagate){
                         auto to=actual&&creator?who[r32(sid+8)]:sid;
                         if(!to)return unsupported;
-                        const u32 size=8+4*to[1],count=len-old+size;
+                        const bool replace=actual&&server_creator;
+                        const auto principal=replace?creation.server[server_index]:nullptr;
+                        if(replace&&!principal)return unsupported;
+                        const u32 client=replace?12+8+4*principal[1]:pos;
+                        const u32 size=8+4*to[1],count=len-pos-old+client+size;
                         if(used+count>65536)return full;
-                        u8*e=out+used;memcpy(e,ace,pos);
+                        u8*e=out+used;memcpy(e,ace,replace?12:pos);
+                        if(replace)memcpy(e+12,principal,client-12);
                         e[1]=(flags&0xe0)|16|(propagate?(flags&3):0)|(actual?0:8);
                         w16(e+2,count);w32(e+4,actual?file_rights(mask):mask);
-                        memcpy(e+pos,to,size);memcpy(e+pos+size,ace+pos+old,len-pos-old);
+                        memcpy(e+client,to,size);memcpy(e+client+size,ace+pos+old,len-pos-old);
                         used+=count;++entries;return ok;
                     };
                     if(effective)TRY(append(true,pass&&!split));

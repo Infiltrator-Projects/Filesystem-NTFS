@@ -201,14 +201,23 @@
         for(size_t i=0;i<t.map.size;i++)t.map.p[i]&=~t.retired.p[i];
         TRY(store_map(t.map.p));TRY(flush());return set_dirty(false);
     }
-    int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false,u32 discard=UINT32_MAX){
+    int parent_edit(EditSet&t,u32 parent,u32 omit,u8*replacement,bool system=false,u32 discard=UINT32_MAX,Attr displaced={},Attr alias={}){
         if(parent!=5&&!user_record(parent)&&!(system&&parent==11&&!nt4))return denied;
         if(!nt4&&logical_attr(parent,reparse))return unsupported;
         if(!(r16(rec(parent)+22)&2))return invalid;
         Keys keys;
         TRY(keys.buf.alloc(h,min(4096,u64(count)+2)*sizeof(Key),false));
         TRY(entries(parent,[&](u32 child,const u8*fn){
-            if(child==omit||child==discard)return ok;
+            if(child==omit)return ok;
+            if(child==discard){
+                // Omit just the selected link. Other names of this
+                // same destination FILE may be in this very index.
+                auto matches=[&](Attr a){
+                    return a&&fn[65]==a.value()[65]&&fn[64]==a.value()[64]&&
+                        same(fn+66,a.value()+66,2u*fn[64]);
+                };
+                if(matches(displaced)||matches(alias))return ok;
+            }
             return insert(keys,reference(rec(child)),fn);
         }));
         if(replacement){
@@ -517,7 +526,12 @@
         TRY(editable_name(name));TRY(prepare_writer());
         int status=lookup(parent,name,i);
         if(open_ref&&!status&&reference(rec(i))!=open_ref)return missing;
-        if(!open_ref&&!status&&delete_pending(i))return busy;
+        if(!open_ref&&!status){
+            if(delete_pending(i))return busy;
+            if((ch.op==Edit::rename||ch.op==Edit::unlink)&&conflicts(i,4))return busy;
+            if((ch.op==Edit::write||ch.op==Edit::shrink||ch.op==Edit::reserve||ch.op==Edit::zero)
+                &&conflicts(i,2))return busy;
+        }
         bool inherit_efs=false,inherit_compression=false;
         if(ch.op==Edit::create){
             if(nt4&&ch.to)return unsupported;
@@ -608,26 +622,30 @@
                 break;
             }
         }
-        u32 dest_parent=parent,discard=UINT32_MAX;
+        u32 dest_parent=parent,discard=UINT32_MAX,retained=0;
+        Attr displaced{},alias{};
         if(ch.op==Edit::rename||link){
             TRY(resolve(ch.to,dest_parent,name,directory?i:0));TRY(editable_name(name));
             TRY(check_destination(dest_parent,name));
             u32 other;int rc=lookup(dest_parent,name,other);
             if(!rc&&other!=i&&!link&&creation.rename_replace){
-                // Replace only the last name of an ordinary closed file.
-                // No other link, catalogue or open handle may be orphaned.
+                // Keep a multiply linked target alive under its other
+                // names. Only final retirement requires a closed FILE.
                 if(directory||creation.page||listed(i)||!user_record(other)||listed(other)||
                    tracking||journal_slot||(!nt4&&attr(rec(i),reparse)))return unsupported;
                 auto victim=rec(other);
-                if(r64(victim+32)||r16(victim+18)!=1||r16(victim+22)!=1||
+                if(r64(victim+32)||!r16(victim+18)||r16(victim+18)>1024||r16(victim+22)!=1||
                    (!nt4&&(attr(victim,object_id)||attr(victim,reparse))))return unsupported;
                 auto si=attr(victim,standard);
                 if(!si||si.remote()||si.size()<36||!attr(victim,stream))return corrupt;
                 if(r32(si.value()+32)&(encrypted|0x407))return denied;
-                Attr target;TRY(select_name(other,dest_parent,name,target));
-                if(target.value()[65]==2)return unsupported;
-                if(handles)for(auto f=*handles;f;f=f->next)
-                    if(f->ref==reference(victim))return busy;
+                TRY(select_name(other,dest_parent,name,displaced));
+                if(displaced.value()[65]==2)return unsupported;
+                TRY(alias_partner(other,dest_parent,displaced,alias));
+                retained=r16(victim+18)-1-u32(bool(alias));
+                if(delete_pending(other)||conflicts(other,4))return busy;
+                if(handles&&(!retained||!creation.share_delete))
+                    for(auto f=*handles;f;f=f->next)if(f->ref==reference(victim))return busy;
                 discard=other;
             }else if(!rc){
                 if(link||i!=other||dest_parent!=parent)return exists;
@@ -736,13 +754,23 @@
             if(discard!=UINT32_MAX){
                 auto victim=rec(discard);
                 const auto old_sequence=r16(victim+16);
-                TRY(visit(victim,g.R,[&](Attr a){return retire(a,t.retired.p);}));
                 TRY(t.add(*this,discard));
-                build_record(t.record(t.n-1),discard,old_sequence==65535?1:old_sequence+1,0,0);
-                mark(t.mft_bits.p,discard,false);t.undo_metadata=true;
+                if(retained){
+                    auto kept=build_record(t.record(t.n-1),discard,old_sequence,1,retained);
+                    TRY(visit(victim,g.R,[&](Attr a){
+                        if(a.p==displaced.p||a.p==alias.p)return ok;
+                        return kept.copy(a);
+                    }));
+                    w64(attr(kept.r,standard).value()+16,when);
+                }else{
+                    TRY(visit(victim,g.R,[&](Attr a){return retire(a,t.retired.p);}));
+                    build_record(t.record(t.n-1),discard,old_sequence==65535?1:old_sequence+1,0,0);
+                    mark(t.mft_bits.p,discard,false);
+                }
+                t.undo_metadata=true;
             }
-            if(!link)TRY(parent_edit(t,parent,i,b.r,false,parent==dest_parent?discard:UINT32_MAX));
-            if(link||dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r,false,discard));
+            if(!link)TRY(parent_edit(t,parent,i,b.r,false,parent==dest_parent?discard:UINT32_MAX,displaced,alias));
+            if(link||dest_parent!=parent)TRY(parent_edit(t,dest_parent,i,b.r,false,discard,displaced,alias));
             return commit(t);
         }else{
             Attr old=attr(p,stream);

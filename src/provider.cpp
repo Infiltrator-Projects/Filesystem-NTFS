@@ -99,6 +99,7 @@ static int list(void*handle,const char*path,u32 index,Entry*out){
 static int read(void*handle,const char*path,u64 offset,void*p,u32 size){
     ACTIVE;Node n;TRY(v.find(path,n));
     if(n.type!=file||offset>n.size||size>n.size-offset||(!p&&size))return invalid;
+    if(v.conflicts(n.id,1))return busy;
     return size?v.data(n,offset,p,size):ok;
 }
 static int edit(void*handle,const Change&ch){
