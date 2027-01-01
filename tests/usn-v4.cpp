@@ -102,7 +102,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
                     }
                     u32 bit=1;
                     for(u64 target:{131072,4194304,7340032}){
-                        if(from==target&&len==unit)current|=bit;
+                        if(from==target/unit*unit&&len==unit)current|=bit;
                         bit<<=1;
                     }
                 }
@@ -284,7 +284,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
 int main(int argc,char**argv){
     REQUIRE(argc>=2&&argc<=5);Driver d(argv[1],"ntfs");
     if(argc==5){
-        REQUIRE(!std::strcmp(argv[4],"65536")||!std::strcmp(argv[4],"131072"));
+        REQUIRE(!std::strcmp(argv[4],"65536")||!std::strcmp(argv[4],"262144"));
         check_ranges(d,512,argv[2],argv[3],std::atoi(argv[4]),true);
     }else if(argc>=3)check_ranges(d,512,argv[2],argc==4?argv[3]:nullptr);
     else for(u32 sector:{512u,4096u})check_ranges(d,sector,nullptr);

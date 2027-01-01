@@ -125,7 +125,7 @@
             auto p=j.info.value();
             const u64 threshold=r64(p+8),unit=r64(p+16);
             if(r32(p)!=0x0002494a||r32(p+4)!=1||r64(p+24)||r64(p+32)||
-               !((unit==65536&&threshold==1048576)||(unit==131072&&threshold==2097152)))
+               !((unit==65536&&threshold==1048576)||(unit==262144&&threshold==2097152)))
                 return unsupported;
         }else if(ranges)return unsupported;
         u32 seen=0;

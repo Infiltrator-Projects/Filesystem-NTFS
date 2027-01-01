@@ -221,7 +221,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/usn-v4.cpp -ldl -o build/usn-v4
           for kind in ranges ranges-wide; do
             unit=65536
-            if [[ "$kind" = ranges-wide ]]; then unit=131072; fi
+            if [[ "$kind" = ranges-wide ]]; then unit=262144; fi
             build/usn-v4 build/NTFS.so "media/$kind-return.img" "media/$kind-edited.img" "$unit"
             build/usn-v4 build/native/NTFS.so "media/$kind-return.img" "media/$kind-native-edited.img" "$unit"
           done

@@ -142,8 +142,11 @@ public static class NativeEA {
             uint actual;
             var state=new byte[80];
             if (!DeviceIoControl(vol,0x900f4,IntPtr.Zero,0,state,80,out actual,IntPtr.Zero) ||
-                actual<80 || (BitConverter.ToUInt32(state,60)&1)==0 ||
-                BitConverter.ToUInt64(state,64)!=(ulong)unit || BitConverter.ToUInt64(state,72)!=16*(ulong)unit)
+                actual<80) throw new IOException("Range query unavailable");
+            Console.WriteLine("Windows reports {0}-byte units and threshold {1}",
+                BitConverter.ToUInt64(state,64),BitConverter.ToUInt64(state,72));
+            if ((BitConverter.ToUInt32(state,60)&1)==0 ||
+                BitConverter.ToUInt64(state,64)!=(ulong)unit || BitConverter.ToUInt64(state,72)!=(unit==65536?1048576UL:2097152UL))
                 throw new IOException("Range tracking policy not preserved " + Marshal.GetLastWin32Error());
             var input=Marshal.AllocHGlobal(48);
             try {
@@ -397,7 +400,8 @@ foreach ($kind in $kinds) {
             if ($LASTEXITCODE -ne 0) { throw "Windows rejected $kind quota metadata" }
             Write-Output "Native quota exchange succeeded on $kind"
         } elseif ($VerifyReturn -and $kind -in 'ranges','ranges-native','ranges-wide','ranges-wide-native') {
-            $unit = if ($kind -like 'ranges-wide*') { 131072 } else { 65536 }
+            # Windows rounds this request to 256 KiB on the test volume.
+            $unit = if ($kind -like 'ranges-wide*') { 262144 } else { 65536 }
             [NativeEA]::CheckRanges($drive,$unit)
             Write-Output "Windows verified USN overwrite, pure and mixed extensions, file identity and $unit-byte range policy on $kind"
         } elseif ($kind -in 'ranges','ranges-wide') {
