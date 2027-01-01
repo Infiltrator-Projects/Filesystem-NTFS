@@ -172,7 +172,19 @@
         TRY(compatible_copy(before,source));
         ++plan.damaged;return ok;
     }
-    int mirrors(MirrorPlan*plan=nullptr)const{
+    // For relocation recovery publish the exact clean successor to the
+    // mirror first. An interrupted update is recognisable only if all
+    // protected bytes agree, including the next update sequence, every
+    // trailer, the file reference and the complete original attributes.
+    bool prepared_clean=false;
+    int clean_successor(Buffer&out)const{
+        TRY(out.alloc(h,g.R,false));memcpy(out.p,rec(3),g.R);
+        auto state=attr(out.p,volinfo);
+        if(!state||state.remote()||state.size()<12||!(r16(state.value()+10)&1))return corrupt;
+        w16(state.value()+10,r16(state.value()+10)&~1u);
+        protect(out.p);return ok;
+    }
+    int mirrors(MirrorPlan*plan=nullptr,bool*prepared=nullptr)const{
         const auto mirror=attr(rec(1),stream);
         const u32 bytes=mirror_slots()*g.R;
         if(!mirror||!mirror.remote()||mirror.size()!=bytes||mirror.initial()!=bytes||
@@ -189,6 +201,10 @@
         for(u32 i=0;i<min(count,mirror_slots());i++){
             if(!active(i))continue;
             auto p=copy.p+i*g.R;
+            if(prepared&&i==3){
+                Buffer next;TRY(clean_successor(next));
+                if(same(p,next.p,g.R)){*prepared=true;continue;}
+            }
             if(plan){memcpy(scratch.p,p,g.R);p=scratch.p;}
             if(decode_file(p,g.R,i)){
                 if(!plan)return corrupt;
@@ -411,13 +427,19 @@
     }
     int audit(bool recoverable,bool mutation){
         if(backup.damaged)TRY(verify(g.mirror*g.C,backup.before.p,backup.before.size));
-        else TRY(mirrors());
+        else{
+            const bool retry=recoverable&&mutation&&dirty&&!readonly(h)&&!log_active&&
+                             !primary.damaged&&!boot_repair.before.p;
+            if(retry)prepared_clean=false;
+            TRY(mirrors(nullptr,retry?&prepared_clean:nullptr));
+        }
         if(mutation){
             u32 file_id;
             int hiber=lookup(5,"hiberfil.sys",file_id);
             if(hiber!=missing)return hiber==ok?denied:hiber;
             if(!log_active)TRY(check_log(256*MiB));
             if(log_active){
+                if(prepared_clean)return corrupt;
                 if(!recoverable)return busy;
                 recoverable=false; // Require exact ownership, never infer allocation during redo.
             }
@@ -468,6 +490,10 @@
         }
         if(!recoverable)return ok;
         for(u64 i=0;i<g.clusters;i++)if(bit(owned.p,i)!=bit(bitmap.p,i))++surplus;
+        // When the primary still carries its dirty bit but every map
+        // already agrees, only a matching, advanced mirror is evidence
+        // of a final write still due. An isolated dirty bit is insufficient.
+        if(!surplus&&prepared_clean&&!log_active)return ok;
         if(!surplus||surplus>262144)return unsupported;
         // Link surplus clusters by a cheap content fingerprint. The final
         // test always compares every byte and consumes each live copy once.
@@ -552,15 +578,32 @@
                (log_plan.proof.size&&!same(log_plan.proof.p,other.proof.p,other.proof.size)))return corrupt;
             return replay_log(number);
         }
-        if(!fresh.surplus)return corrupt;
+        if(prepared_clean!=fresh.prepared_clean||fresh.surplus!=surplus||
+           (!fresh.surplus&&!prepared_clean)||g.mirror!=fresh.g.mirror||
+           g.C!=fresh.g.C||g.R!=fresh.g.R||g.mft!=fresh.g.mft||
+           g.bytes!=fresh.g.bytes||used.size!=fresh.used.size||
+           !same(used.p,fresh.used.p,used.size))return corrupt;
+        if(recovered.size!=fresh.recovered.size||
+           (recovered.size&&!same(fresh.recovered.p,recovered.p,recovered.size)))return corrupt;
+        if(prepared_clean&&!explicit_repair)return unsupported;
         if(range_undo)return busy;
+        TRY(fresh.check_names());
+        if(!fresh.nt4){
+            u32 slot;Catalog ids("$O",0x13,4);
+            TRY(fresh.object_table(ids,slot));TRY(fresh.check_points());
+        }
+        Buffer next;TRY(clean_successor(next));
+        const u64 target=g.mirror*g.C+3ull*g.R;
         failed=true;
-        // Reconciliation replaces the allocation map and both volume
-        // records. Retain the dirty, independently recoverable state
-        // until the clean view has passed a fresh ownership check.
+        // Keep the primary dirty until both the expected mirror and
+        // the allocation map have reached stable storage.
         RangeUndo undo(*this);
         auto apply=[&](){
-            TRY(store_map(fresh.recovered.p));TRY(flush());TRY(set_dirty(false));
+            if(!prepared_clean){TRY(write(target,next.p,g.R));TRY(flush());}
+            TRY(verify(target,next.p,g.R));
+            if(fresh.surplus){TRY(store_map(fresh.recovered.p));TRY(flush());}
+            TRY(transfer(attr(rec(0),stream),3ull*g.R,next.p,g.R,true));TRY(flush());
+            TRY(decode_file(next.p,g.R,3));memcpy(rec(3),next.p,g.R);
             recount();return check();
         };
         range_undo=&undo;
@@ -570,7 +613,8 @@
             if(undo.restore())return io;
             return rc;
         }
-        number=fresh.surplus;dirty=failed=false;return ok;
+        number=fresh.surplus?fresh.surplus:1;
+        prepared_clean=dirty=failed=false;return ok;
     }
     // The ordinal within the FILE record survives a resident/nonresident
     // conversion. Native attribute instance numbers need not be consecutive.

@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.121
+## C++20 Common V2 provider 1.0.122
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -297,6 +297,8 @@ The [format data provenance](docs/provenance/README.md) describes the static sys
 
 Scrub checks native metadata, then reads the full partition in bounded transfers. It stops on the first read or structure error. Ordinary file data has no general content checksum, so a successful scan cannot establish that its bytes have never changed.
 
+During relocation repair the driver writes and verifies the clean successor of the volume record in the mirror, flushes the recovered allocation map and writes the primary volume record last. If storage becomes unavailable during that sequence, explicit volume repair can resume when the protected mirror exactly matches the next clean record, including the update sequence and every sector trailer. It rechecks the log, names, references and allocation evidence. A dirty flag alone cannot authorise recovery. The [relocation tests](tests/relocation-faults.cpp) cut writes before and after the record switch across three versions and two sector sizes, then compare the entire recovered image.
+
 Repair verifies a clean volume without writing. It shares the defrag recovery path for interrupted relocation and the supported log cases, then rechecks the result. Unsupported dirty states still require native recovery. Scrub takes flags 0. Repair also supports the explicit case-table migration described above.
 
 Trim requires the host discard callback, an exclusive durable session and a newly audited allocation map that agrees with the mounted map. It rounds the requested range inward to whole physical sectors, skips live and reserved storage and respects the host transfer limit. A discard failure or cancellation can leave a partially trimmed range. The tests use only disposable memory and do not issue hardware discards.
@@ -331,7 +333,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.121-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.122-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
