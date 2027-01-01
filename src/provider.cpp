@@ -395,6 +395,12 @@ static int hardlink(void*h,const char*existing,const char*target){
 static int get_property(void*handle,const char*path,const char*key,void*out,u32 cap,u32*size){
     if(!key||!size||(!out&&cap))return invalid;
     *size=0;ACTIVE;Node n;TRY(v.find(path,n));
+    if(equal(key,Volume::case_key)){
+        if(n.type!=dir)return invalid;
+        auto si=v.case_information(n.id);if(!si)return unsupported;
+        *size=4;if(cap<4)return full;
+        w32((u8*)out,r32(si.value()+40));return ok;
+    }
     if(equal(key,Volume::manager_key)||equal(key,Volume::txf_key)||equal(key,Volume::repair_key))
         return v.maintenance_info(n,key,out,cap,size);
     if(auto type=Volume::historical_type(key))return v.read_historical(n.id,type,out,cap,size);
@@ -443,6 +449,13 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 bytes,u32 flags){
     if(!key||(!data&&bytes))return invalid;
+    if(equal(key,Volume::case_key)){
+        if(flags||!data||bytes!=4)return invalid;
+        ACTIVE;
+        if(readonly(v.h))return denied;
+        if(slot->first||v.plan_id||cancelled(v.h))return busy;
+        Node n;TRY(v.find(path,n));return v.set_directory_case(n,r32((const u8*)data));
+    }
     if(equal(key,"system.ntfs_valid_data_length")){
         ACTIVE;
         if(readonly(v.h))return denied;

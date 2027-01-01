@@ -47,7 +47,7 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/NTFS.so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ntfs
-            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair quota-deletes reparse-repair inheritance shrink-index replace share-modes log-basic relocation-faults; do
+            for test in pending-group log-wrap mft-capacity windowed usn-v4 leaf-repair quota-deletes directory-case reparse-repair inheritance shrink-index replace share-modes log-basic relocation-faults; do
               g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule "tests/$test.cpp" -ldl -o "build/$test"
               "build/$test" "$so"
             done
@@ -214,6 +214,9 @@ jobs:
           done
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/usn-exchange.cpp -ldl -o build/usn-exchange
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/quota-exchange.cpp -ldl -o build/quota-exchange
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/directory-case.cpp -ldl -o build/directory-case
+          build/directory-case build/NTFS.so media/quota-shapes-return.img media/quota-shapes-edited.img
+          build/directory-case build/native/NTFS.so media/quota-shapes-return.img media/quota-shapes-native-edited.img
           for kind in quota quota-native; do
             build/quota-exchange build/NTFS.so returned "media/$kind-return.img" "media/$kind-edited.img"
             build/quota-exchange build/native/NTFS.so returned "media/$kind-return.img" "media/$kind-native.img"
@@ -355,7 +358,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Restore missing quota mappings and reconcile marked stale totals from consistent NTFS 3.x file charges."
+              --notes "Support native per-directory case policies and preserve Windows quota accounting for resident, named, sparse and compressed streams."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

@@ -111,7 +111,8 @@ int main(int argc,char**argv){
         OK(c->create(v,"/from-linux.txt",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/from-linux.txt",0,"reopen",6));
         u8 charge[12];OK(m->get_xattr(v,"/from-linux.txt","system.ntfs_quota_charge",charge,sizeof charge,&n));
-        u64 used;std::memcpy(&used,charge+4,8);REQUIRE(n==12&&used==6);
+        u64 used;std::memcpy(&used,charge+4,8);REQUIRE(n==12&&used==1024);
+        OK(d.v->repair(v,256,&fixed));REQUIRE(!fixed);
     }
     u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);

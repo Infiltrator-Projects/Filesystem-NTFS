@@ -484,7 +484,7 @@
             if(same(fn+66,utf,2*units)){
                 if(selected)return corrupt;
                 selected=a;
-            }else if(!exact_required(id,fn)&&!compare(fn+66,units,utf,units)){
+            }else if(!exact_required(parent,id,fn)&&!compare(fn+66,units,utf,units)){
                 if(fallback)ambiguous=true;
                 fallback=a;
             }
@@ -751,6 +751,11 @@
             TRY(inherit_security(t,parent,directory,child_sid,descriptor,length));
             const u32 flags=(ch.to?0x420u:0x20u)|(inherit_efs?encrypted:0u)|(inherit_compression?0x800u:0u);
             TRY(attributes(b,when,flags,child_sid));
+            if(directory&&sensitive(parent)){
+                auto info=attr(b.r,standard);
+                if(!info||info.remote()||info.size()!=72)return unsupported;
+                w32(info.value()+40,1);
+            }
             // Publish the two names in the same FILE and parent edit.
             TRY(file_name(b,reference(rec(parent)),name,directory?0x10000000|flags:flags,when,0,0,generated.space));
             if(generated.paired())TRY(generated.append(b,attr(b.r,filename).value()));

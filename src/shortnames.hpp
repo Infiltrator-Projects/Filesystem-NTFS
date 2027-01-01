@@ -173,7 +173,7 @@
     };
     int generate_short(u32 parent,const char*name,u32 slot,bool fresh,bool linking,
                        Attr old,Attr partner,ShortName&out)const{
-        const auto page=creation.page;if(!page)return ok;
+        const auto page=creation.page;if(!page||sensitive(parent))return ok;
         TRY(load_case());
         const auto table=oem_table(page);
         u8 utf[510];u32 units;TRY(encode(name,utf,255,units));

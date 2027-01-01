@@ -6,7 +6,24 @@
     static constexpr char quota_file[]="system.ntfs_quota_charge";
     static constexpr u32 track=0x10,enforce=0x20,requested=0x40;
     u32 quota_slot=0;
-    bool tracking=false;
+    bool tracking=false,record_quota=false;
+    // Windows charges the base FILE once, another record unit for each
+    // named DATA stream, and the allocation field of each first extent.
+    // In particular the sparse and compressed field is the virtual
+    // allocation, not the physically occupied bytes.
+    bool add_record_charge(Attr a,u64&value)const{
+        if(a.type()!=stream||low(a))return true;
+        if(a.p[9]){
+            if(value>u64(INT64_MAX)-g.R)return false;
+            value+=g.R;
+        }
+        if(a.remote()){
+            const auto amount=r64(a.p+40);
+            if(amount%g.C||amount<a.size()||amount>INT64_MAX-value)return false;
+            value+=amount;
+        }
+        return true;
+    }
     struct Quotas {
         Catalog owners{"$O",0x11,0},rows{"$Q",0x10,1};
         u8*find(u32 id)const{
@@ -144,11 +161,7 @@
                 if(a.type()==stream&&!low(a)){
                     if(a.size()>INT64_MAX-length)return corrupt;
                     length+=a.size();
-                    if(a.remote()){
-                        if(r16(a.p+12)||a.initial()!=a.size()||r64(a.p+40)!=a.size()||
-                           a.size()>INT64_MAX-record)windows=false;
-                        else record+=a.size();
-                    }
+                    if(!add_record_charge(a,record))windows=false;
                 }
                 return ok;
             }));
@@ -244,7 +257,7 @@
         return repair_catalogs(live,number,quota_slot,index,2,remove);
     }
     int locate_quota(){
-        quota_slot=0;tracking=false;
+        quota_slot=0;tracking=false;record_quota=false;
         if(nt4)return ok;
         u32 slot=0;int rc=lookup(11,"$Quota",slot);
         if(rc==missing)return ok;
@@ -255,6 +268,20 @@
         if(!rows.used||r32(rows.data()[0].bytes+16)!=1)return corrupt;
         const u32 flags=r32(rows.data()[0].bytes+24);
         tracking=(flags&(track|enforce))!=0;
+        // The provider never creates charges on the root or the protected
+        // resource manager. Windows does, including on returned provider
+        // volumes. Select record units only from that independent evidence.
+        if(g.R==1024&&g.C==4096&&!short_files&&!mixed_files){
+            for(u32 j=5;j<loaded&&!record_quota;j++){
+                if(!active(j)||(j!=5&&!reserved_ref(j))||r64(rec(j)+32)||listed(j))continue;
+                auto si=logical_attr(j,standard);
+                if(!si||si.remote()||si.size()<72||r32(si.value()+48)<256)continue;
+                const auto charged=r64(si.value()+56);if(!charged)continue;
+                u64 expected=g.R;
+                TRY(logical_visit(j,[&](Attr a){return add_record_charge(a,expected)?ok:corrupt;}));
+                if(expected==charged)record_quota=true;
+            }
+        }
         return ok;
     }
     int quota_query(const Node&n,const char*key,void*out,u32 cap,u32*size)const{
@@ -292,8 +319,8 @@
         }
         return ok;
     }
-    // Charge the logical lengths of DATA streams once per base FILE.
-    // Compression, link count, run count and allocated capacity are irrelevant.
+    // Count a base FILE only once, regardless of links or continuations.
+    // Keep logical-length policy on provider-origin tracking volumes.
     int quota_assign(EditSet&t,Quotas&q,u32 slot,u8*record,bool check_limit){
         auto si=attr(record,standard);
         if(!si||si.remote()||si.size()<72)return unsupported;
@@ -312,8 +339,9 @@
         if(!bytes)return unsupported;
         u32 owner;TRY(q.ensure(h,sid,bytes,owner));
         auto row=q.find(owner);if(!row)return corrupt;
-        u64 charge=0;
+        u64 charge=record_quota?g.R:0;
         auto inspect=[&](Attr a){
+            if(record_quota)return add_record_charge(a,charge)?ok:full;
             if(a.type()==stream&&!low(a)){
                 if(a.size()>INT64_MAX-charge)return full;
                 charge+=a.size();
@@ -422,6 +450,19 @@
                 if(active(i)&&user_record(i)&&!r64(rec(i)+32))++live;
             TRY(t.prepare(*this,live+1));
             for(u32 k=1;k<q.rows.used;k++)w64(q.rows.data()[k].bytes+28,0);
+            if(record_quota){
+                // A policy scan updates user files only. Retain each
+                // protected FILE's charge in its existing owner's row.
+                for(u32 i=0;i<loaded;i++){
+                    if(!active(i)||user_record(i)||r64(rec(i)+32))continue;
+                    auto si=logical_attr(i,standard);
+                    if(!si||si.remote()||si.size()<72)continue;
+                    const u64 used=r64(si.value()+56);if(!used)continue;
+                    auto id=r32(si.value()+48);auto r=q.find(id);
+                    if(id<256||!r||used>INT64_MAX-r64(r+8))return corrupt;
+                    w64(r+8,r64(r+8)+used);
+                }
+            }
             for(u32 i=first_user;i<count;i++){
                 if(cancelled(h))return busy;
                 if(!active(i)||!user_record(i)||r64(rec(i)+32))continue;

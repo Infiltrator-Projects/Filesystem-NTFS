@@ -321,7 +321,7 @@ if ($Only) {
 if (!$kinds.Count) { throw "No test images selected for $Group" }
 if ($VerifyReturn) {
     if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
-    $kinds = @('native','provider','early-30','early-12','quota','quota-native','journal','journal-native','ranges','ranges-native','ranges-wide','ranges-wide-native')
+    $kinds = @('native','provider','early-30','early-12','quota','quota-native','quota-shapes','quota-shapes-native','journal','journal-native','ranges','ranges-native','ranges-wide','ranges-wide-native')
 }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
@@ -407,7 +407,32 @@ foreach ($kind in $kinds) {
             }
             Write-Output 'Windows verified both streams relocated during NTFS shrink'
         }
-        if ($kind -eq 'quota-shapes') {
+        if ($VerifyReturn -and $kind -in 'quota-shapes','quota-shapes-native') {
+            foreach ($dir in 'sensitive','sensitive\child','active','switch','ordinary') {
+                $result = fsutil.exe file queryCaseSensitiveInfo "$drive\$dir"
+                $expected = if ($dir -in 'switch','ordinary') { 'disabled' } else { 'enabled' }
+                if ($LASTEXITCODE -ne 0 -or ($result -join ' ') -notmatch "is $expected") {
+                    throw "Case policy for $dir on $kind differs from $expected. $result"
+                }
+            }
+            foreach ($pair in @(
+                @('sensitive\Case','A'), @('sensitive\case','B'),
+                @('active\Name','C'), @('active\NAME','D'),
+                @('ordinary\single','E'), @('ordinary\alias','A'),
+                @('sensitive\child\é','F'), @('sensitive\child\É','G'))) {
+                $path = Join-Path "$drive\" $pair[0]
+                if ([IO.File]::ReadAllText($path) -cne $pair[1]) { throw "Case lookup failed for $path" }
+            }
+            foreach ($sample in 'external','second:large') {
+                $raw = [IO.File]::ReadAllBytes("$drive\$sample")
+                if ($raw.Length -ne 8193 -or $raw[0] -ne 67 -or $raw[-1] -ne 67) {
+                    throw "Quota data differs on $sample"
+                }
+            }
+            fsutil.exe quota query $drive
+            if ($LASTEXITCODE -ne 0) { throw "Windows rejected quota edits on $kind" }
+            Write-Output "Windows verified directory policies, exact case pairs and charged streams on $kind"
+        } elseif ($kind -eq 'quota-shapes') {
             # Keep the reference set separate from the two write exchanges.
             fsutil.exe quota track $drive
             if ($LASTEXITCODE -ne 0) { throw 'Could not enable quota sampling' }
@@ -434,11 +459,10 @@ foreach ($kind in $kinds) {
             [void][IO.Directory]::CreateDirectory("$drive\ordinary")
             [void][IO.Directory]::CreateDirectory("$drive\sensitive")
             fsutil.exe file setCaseSensitiveInfo "$drive\sensitive" enable
-            if ($LASTEXITCODE -eq 0) {
-                fsutil.exe file queryCaseSensitiveInfo "$drive\sensitive"
-                if ($LASTEXITCODE -ne 0) { throw 'Directory policy readback' }
-                Write-Output 'Native per-directory case fixture enabled'
-            } else { Write-Output 'This Windows host has no case-sensitive directory fixture' }
+            if ($LASTEXITCODE -ne 0) { throw 'Could not set native directory policy' }
+            fsutil.exe file queryCaseSensitiveInfo "$drive\sensitive"
+            if ($LASTEXITCODE -ne 0) { throw 'Directory policy readback' }
+            Write-Output 'Native per-directory case fixture enabled'
             fsutil.exe quota query $drive
             if ($LASTEXITCODE -ne 0) { throw 'Quota sample query failed' }
         } elseif ($kind -in 'quota','quota-native') {

@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included in Volume. An alias belongs to a directory entry, not to all
 // the hard links of the file. Resolve the pair again after any MFT growth.
+    int set_directory_case(const Node&n,u32 value){
+        if(value>1||n.type!=dir)return invalid;
+        if(!user_record(n.id)||(n.attrs&0x401))return denied;
+        auto info=case_information(n.id);
+        if(!info||listed(n.id)||creation.resident_log)return unsupported;
+        if(r32(info.value()+40)==value)return ok;
+        TRY(prepare_writer());
+        // Never change the interpretation of an existing set of names.
+        TRY(entries(n.id,[](u32,const u8*){return busy;}));
+        EditSet t;TRY(t.prepare(*this));TRY(t.add(*this,n.id));
+        auto p=t.record(0);memcpy(p,rec(n.id),g.R);
+        auto si=attr(p,standard);if(!si||si.remote()||si.size()!=72)return corrupt;
+        w32(si.value()+40,value);w64(si.value()+16,stamp(h));
+        t.undo_metadata=true;
+        UsnScope reason(usn_reason,0x8000);
+        return commit(t);
+    }
     int name_pair(const char*path,u32 id,u32&parent,Attr&primary,Attr&dos)const{
         char key[768];TRY(resolve(path,parent,key));
         TRY(select_name(id,parent,key,primary));

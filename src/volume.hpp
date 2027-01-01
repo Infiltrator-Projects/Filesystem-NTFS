@@ -604,19 +604,34 @@ struct Volume : Session {
         };
         return walk(p+16,root.size()-16,a,b,0,left,entry);
     }
+    // Windows 3.1 volumes store the per-directory case policy in
+    // STANDARD_INFORMATION at offset 40. Do not interpret the older
+    // version fields on volumes or files using historical layouts.
+    static constexpr char case_key[]="system.ntfs_case_sensitive";
+    Attr case_information(u32 id)const{
+        if(short_files||mixed_files||id>=loaded||!active(id)||!(r16(rec(id)+22)&2))return {};
+        auto a=logical_attr(id,standard);
+        if(!a||a.remote()||a.size()!=72||r32(a.value()+36)||(r32(a.value()+40)&~1u))return {};
+        return a;
+    }
+    bool sensitive(u32 parent)const{
+        auto a=case_information(parent);
+        return a&&r32(a.value()+40)==1;
+    }
     // NTFS directory collation compares the volume's uppercase weights
     // first, breaking POSIX ties with the original UTF-16 code units.
     int filename_order(const u8*a,const u8*b)const{
         const int order=compare(a+66,a[64],b+66,b[64]);
-        if(order||a[65]||b[65])return order;
+        if(order)return order;
+        if((a[65]||b[65])&&(r64(a)!=r64(b)||!sensitive(u32(r64(a)))))return 0;
         for(u32 j=0;j<a[64];j++){
             const u16 x=r16(a+66+2*j),y=r16(b+66+2*j);
             if(x!=y)return x<y?-1:1;
         }
         return 0;
     }
-    bool exact_required(u32 id,const u8*k)const{
-        return creation.posix_names&&user_record(id)&&k[65]==0;
+    bool exact_required(u32 parent,u32 id,const u8*k)const{
+        return sensitive(parent)||(creation.posix_names&&user_record(id)&&k[65]==0);
     }
     int lookup(u32 parent,const char*name,u32&found)const{
         TRY(load_case());
@@ -627,7 +642,7 @@ struct Volume : Session {
             if(same(k+66,utf,2*n)){
                 if(found!=UINT32_MAX)return corrupt;
                 found=id;
-            }else if(!exact_required(id,k)&&!compare(k+66,n,utf,n)){
+            }else if(!exact_required(parent,id,k)&&!compare(k+66,n,utf,n)){
                 if(fallback!=UINT32_MAX)ambiguous=true;
                 fallback=id;
             }
