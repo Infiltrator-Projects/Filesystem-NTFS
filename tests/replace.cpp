@@ -42,6 +42,14 @@ static void replace(Driver&d,u32 sector,u32 version,bool move,bool linked,u32 sp
         REQUIRE(n==8);return value;
     };
     const auto source=ref("/src"),target=ref(dst);
+    const char*control="system.ntfs_usn_journal";
+    const bool journal=split&8;
+    u64 cursor=0;
+    auto tail=[&](){
+        u64 hdr[7]{};u32 length=0;OK(m->get_xattr(v,"/",control,hdr,sizeof hdr,&length));
+        REQUIRE(length==sizeof hdr);return hdr[2];
+    };
+    if(journal){u64 limits[]={8u<<20,1u<<20};OK(m->set_xattr(v,"/",control,limits,16,0));}
     REQUIRE(c->rename(v,"/src",dst)==IFS_FS_EXISTS);OK(c->unmount(v));
     host.options_format_id="ntfs";host.options_data="sharedelete,rename_replace";host.options_bytes=26;
     OK(c->mount(&host,&v,&info));
@@ -54,6 +62,7 @@ static void replace(Driver&d,u32 sector,u32 version,bool move,bool linked,u32 sp
     if(linked){
         OK(m->hardlink(v,dst,move?"/folder/same":"/folder/other"));
     }else OK(c->remove(v,"/linked"));
+    if(journal)cursor=tail();
     OK(c->unmount(v));const auto saved=disk.image;
     auto verify=[&](bool done){
         OK(c->mount(&ro,&v,&info));
@@ -64,6 +73,31 @@ static void replace(Driver&d,u32 sector,u32 version,bool move,bool linked,u32 sp
         auto check=[&](const char*path,const std::vector<u8>&data){
             std::vector<u8>got(data.size());OK(c->read(v,path,0,got.data(),got.size()));REQUIRE(got==data);
         };
+        if(journal){
+            if(!done)REQUIRE(tail()==cursor);
+            else{
+                char value[80];std::snprintf(value,sizeof value,"system.ntfs_usn_records.%llu",(unsigned long long)cursor);
+                u8 data[4096]{};u32 n=0,at=8;
+                OK(m->get_xattr(v,"/",value,data,sizeof data,&n));
+                auto num=[](const u8*p,u32 size=8){u64 x=0;std::memcpy(&x,p,size);return x;};
+                REQUIRE(num(data)==tail());
+                for(u32 k=0;k<4;k++){
+                    REQUIRE(at+60<=n);const auto p=data+at;
+                    const u32 reasons[]={linked?0x80010000u:0x80000200u,0x1000,0x2000,0x80002000};
+                    REQUIRE(num(p+4,2)==2&&num(p+8)==(k?source:target)&&num(p+40,4)==reasons[k]);
+                    REQUIRE(num(p,4)==72&&at+72<=n&&num(p+56,2)==6&&num(p+58,2)==60);
+                    const auto name=k==1?"src":"dst";
+                    for(u32 j=0;j<3;++j)REQUIRE(num(p+60+2*j,2)==u8(name[j]));
+                    if((!k&&linked)||k==3){
+                        u64 usn=0;u32 length=0;
+                        OK(m->get_xattr(v,k?dst:"/linked","system.ntfs_usn",&usn,8,&length));
+                        REQUIRE(length==8&&usn==num(p+24));
+                    }
+                    at+=72;
+                }
+                REQUIRE(at==n);
+            }
+        }
         if(tracked){
             auto verify_tracking=[&](const char*path,const u8*id,u64 size,bool extra){
                 u8 got[64]{};u32 used=0;u64 bytes=0;
@@ -107,7 +141,7 @@ static void replace(Driver&d,u32 sector,u32 version,bool move,bool linked,u32 sp
 int main(int argc,char**argv){
     REQUIRE(argc==2);Driver d(argv[1],"ntfs");
     for(u32 s:{512u,4096u})for(u32 version:{1u,30u})for(bool move:{false,true})for(bool links:{false,true})
-        for(u32 split:{4u,7u})replace(d,s,version,move,links,split);
+        for(u32 split:{8u,15u,4u,7u})replace(d,s,version,move,links,split);
     for(u32 s:{512u,4096u})for(u32 version:{1u,30u,12u})for(bool move:{false,true})for(bool links:{false,true})replace(d,s,version,move,links);
     for(u32 s:{512u,4096u})for(u32 version:{1u,30u,12u})for(bool move:{false,true})for(bool links:{false,true})
         for(u32 split:{1u,2u,3u})replace(d,s,version,move,links,split);

@@ -129,7 +129,7 @@ public static class NativeEA {
                 bool moved=MoveFileExW(a,b,1);
                 int error=moved?0:Marshal.GetLastWin32Error();
                 Console.WriteLine("Windows MoveFileEx {0} moved={1} error={2}",kind,moved,error);
-                if(!moved&&(old==null||(error!=5&&error!=32)))
+                if(old!=null?(moved||error!=5):!moved)
                     throw new IOException("Unexpected replacement result "+error);
                 if(File.Exists(a)==moved||File.ReadAllBytes(b)[0]!=(moved?65:66)||
                    (kind=="linked"&&File.ReadAllBytes(link)[0]!=66)||
@@ -486,7 +486,15 @@ foreach ($kind in $kinds) {
                 if ($LASTEXITCODE -ne 0 -or !($entries -match 'journal-edited\.txt')) {
                     throw 'Windows did not find the offline appended USN record'
                 }
-                Write-Output "Windows verified creator SIDs and offline USN append on $kind"
+                foreach ($pair in @('bb-last','bb-linked','left')) {
+                    $expected = if ($pair -eq 'left') { 'B' } else { 'A' }
+                    if ([IO.File]::ReadAllText("$drive\$pair") -cne $expected -or
+                        !($entries -match $pair)) { throw "Missing replacement or history on $pair" }
+                }
+                if ([IO.File]::Exists("$drive\aa-last") -or [IO.File]::Exists("$drive\aa-linked")) {
+                    throw 'Replaced source is still visible'
+                }
+                Write-Output "Windows verified creator SIDs, both replacements and offline USN append on $kind"
             } else {
                 [NativeEA]::Replace($drive)
                 [IO.File]::WriteAllText("$drive\from-windows.txt",'changes')

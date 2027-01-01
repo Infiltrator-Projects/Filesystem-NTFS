@@ -17,6 +17,8 @@ int main(int argc,char**argv){
     // A host-supplied creator descriptor with SYSTEM as owner and
     // BUILTIN/Users as primary group. Verify both SIDs in Windows.
     const u8 options[]={
+        's','h','a','r','e','d','e','l','e','t','e',',',
+        'r','e','n','a','m','e','_','r','e','p','l','a','c','e',',',
         'c','r','e','a','t','o','r','=',
         1,0,4,128, 20,0,0,0, 32,0,0,0, 0,0,0,0, 48,0,0,0,
         1,1,0,0,0,0,0,5,18,0,0,0,
@@ -35,6 +37,34 @@ int main(int argc,char**argv){
         OK(c->write(v,"/from-provider.txt",0,"provider",8));
     }
     OK(m->get_xattr(v,"/",key,header,sizeof header,&used));REQUIRE(used==56&&header[0]);
+    // Independently read Windows V2 records and match the four-event
+    // replacement group on both native and provider media. Ignore other
+    // file events but require the exact references and names in order.
+    struct Events {
+        u32 step=0;u64 source=0,target=0;
+        void see(const u8*p,u32 n,const char*from,const char*to,bool linked){
+            if(n<60||p[4]!=2)return;
+            const u32 off=p[58]+256*p[59],len=p[56]+256*p[57];
+            REQUIRE(off+len<=n);
+            auto match=[&](const char*name){
+                if(len!=std::strlen(name)*2)return false;
+                for(u32 j=0;j<len;j+=2)if(p[off+j]!=name[j/2]||p[off+j+1])return false;
+                return true;
+            };
+            const bool old=match(from),dest=match(to);
+            if(!old&&!dest)return;
+            u32 reason=0;u64 ref=0;
+            std::memcpy(&reason,p+40,4);std::memcpy(&ref,p+8,8);
+            const u32 expected[]={linked?0x80010000u:0x80000200u,0x1000,0x2000,0x80002000};
+            if(!step&&reason!=expected[0])return;
+            REQUIRE(step<4&&reason==expected[step]&&(step==1?old:dest));
+            if(step==0)target=ref;
+            else if(step==1){source=ref;REQUIRE(source!=target);}
+            else REQUIRE(ref==source);
+            ++step;
+        }
+    };
+    Events last,linked;
     u64 cursor=header[1];bool seen=false;
     const char*want=create?"from-provider.txt":"from-windows.txt";
     while(cursor<header[2]){
@@ -44,6 +74,8 @@ int main(int argc,char**argv){
         for(u32 j=8;j<used;){
             auto p=records+j;u32 bytes=0;std::memcpy(&bytes,p,4);
             REQUIRE(bytes>=60&&bytes<=used-j);
+            last.see(p,bytes,"source-last","target-last",false);
+            linked.see(p,bytes,"source-linked","target-linked",true);
             auto len=p[56]+256*p[57],off=p[58]+256*p[59];
             if(p[4]==2&&u32(len)==std::strlen(want)*2&&u32(off+len)<=bytes){
                 bool same=true;
@@ -55,7 +87,26 @@ int main(int argc,char**argv){
     }
     REQUIRE(seen);
     if(!create){
+        REQUIRE(last.step==4&&linked.step==4);
         const auto serial=header[0];
+        for(bool keep:{false,true}){
+            const char*from=keep?"/aa-linked":"/aa-last";
+            const char*to=keep?"/bb-linked":"/bb-last";
+            OK(c->create(v,from,IFS_FS_ENTRY_FILE));OK(c->write(v,from,0,"A",1));
+            OK(c->create(v,to,IFS_FS_ENTRY_FILE));OK(c->write(v,to,0,"B",1));
+            if(keep)OK(m->hardlink(v,to,"/left"));
+            OK(m->get_xattr(v,"/",key,header,sizeof header,&used));
+            char query[72];std::snprintf(query,sizeof query,"system.ntfs_usn_records.%llu",
+                                        (unsigned long long)header[2]);
+            OK(c->rename(v,from,to));
+            u8 data[4096];OK(m->get_xattr(v,"/",query,data,sizeof data,&used));
+            Events result;
+            for(u32 j=8;j<used;){
+                REQUIRE(used-j>=60);u32 n;std::memcpy(&n,data+j,4);
+                REQUIRE(n>=60&&n<=used-j);result.see(data+j,n,from+1,to+1,keep);j+=n;
+            }
+            REQUIRE(result.step==4);
+        }
         OK(c->create(v,"/journal-edited.txt",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/journal-edited.txt",0,"return",6));
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));

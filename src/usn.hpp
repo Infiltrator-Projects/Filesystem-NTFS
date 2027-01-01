@@ -275,8 +275,10 @@
         Journal j;TRY(load_journal(journal_slot,j));TRY(editable_journal(journal_slot,j,ranged));
         auto si=attr(removed?before:after,standard);
         if(!si||si.remote()||si.size()<72)return unsupported;
-        u8 block[2048]{};u32 used=0;
-        auto emit=[&](Attr a,u32 reason){
+        // A replacement can require four maximal V2 names and padding
+        // to the next journal page. Build all of them before publishing.
+        u8 block[4096]{};u32 used=0;
+        auto event=[&](Attr a,u32 reason,const u8*subject,Attr identity,bool live){
             if(!valid_name(a))return unsupported;
             auto name=a.value();const u32 bytes=name[64]*2,span=align(60+bytes,8);
             const u32 left=4096-(j.tail+used)%4096;
@@ -284,13 +286,16 @@
             if(used+span>sizeof block)return full;
             auto p=block+used;
             w32(p,span);w16(p+4,2);
-            w64(p+8,reference(removed?before:after));w64(p+16,r64(name));
+            w64(p+8,reference(subject));w64(p+16,r64(name));
             w64(p+24,j.tail+used);w64(p+32,stamp(h));w32(p+40,reason);
-            w32(p+48,r32(si.value()+52));
-            w32(p+52,r32(si.value()+32)|((r16((removed?before:after)+22)&2)?16:0));
+            w32(p+48,r32(identity.value()+52));
+            w32(p+52,r32(identity.value()+32)|((r16(subject+22)&2)?16:0));
             w16(p+56,bytes);w16(p+58,60);memcpy(p+60,name+66,bytes);
-            if(!removed)w64(si.value()+64,j.tail+used);
+            if(live)w64(identity.value()+64,j.tail+used);
             used+=span;return ok;
+        };
+        auto emit=[&](Attr a,u32 reason){
+            return event(a,reason,removed?before:after,si,!removed);
         };
         Attr oldname,newname,first;
         // Use the changed link for rename and hard-link events, even if
@@ -330,7 +335,22 @@
             if(!known)oldname=a;
             return ok;
         }));
-        if(created)TRY(emit(newname,0x80000100));
+        if(t.displaced_id!=UINT32_MAX){
+            // On both native and provider volumes MoveFileEx first
+            // records the displaced name, then the old and new source
+            // names and a separate close. Each FILE owns its own USN.
+            const u32 victim=t.displaced_id;
+            if(created||removed||usn_reason!=0x1000||!oldname||!newname||
+               victim==id||!active(victim)||!t.displaced_name)return corrupt;
+            u32 k=0;while(k<t.n&&t.id(k)!=victim)++k;
+            if(k==t.n)return corrupt;
+            const bool live=bit(t.mft_bits.p,victim);
+            auto subject=live?t.record(k):rec(victim);
+            auto identity=attr(subject,standard);
+            if(!identity||identity.remote()||identity.size()<72)return unsupported;
+            TRY(event(t.displaced_name,live?0x80010000:0x80000200,subject,identity,live));
+            TRY(emit(oldname,0x1000));TRY(emit(newname,0x2000));TRY(emit(newname,0x80002000));
+        }else if(created)TRY(emit(newname,0x80000100));
         else if(removed)TRY(emit(oldname,0x80000200));
         else if(usn_reason==0x1000&&oldname&&newname){
             TRY(emit(oldname,0x1000));TRY(emit(newname,0x80002000));

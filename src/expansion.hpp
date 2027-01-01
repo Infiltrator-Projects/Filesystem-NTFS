@@ -251,6 +251,7 @@
         if(discard!=UINT32_MAX){
             if(add||remove||!displaced||discard==id)return corrupt;
             TRY(physical_visit(discard,[&](Attr){++victims;return ok;}));
+            t.displaced_id=discard;t.displaced_name=displaced;
             t.undo_metadata=true;
         }
         TRY(t.prepare(*this,2*(members+victims)+5));

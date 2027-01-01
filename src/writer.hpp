@@ -75,6 +75,8 @@
         // A range belongs to the first staged FILE in this edit only.
         u64 range_start=0,range_bytes=0;
         bool range_mixed=false;
+        u32 displaced_id=UINT32_MAX;
+        Attr displaced_name{};
         bool repacked_parent=false,undo_metadata=false;
         u32 new_sd=0;u8 new_owner[68]{};
         u32 n=0,stride=0,highest=0;
@@ -662,7 +664,7 @@
             if(!rc&&other!=i&&!link&&creation.rename_replace){
                 // Keep a multiply linked target alive under its other
                 // names. Only final retirement requires a closed FILE.
-                if(directory||creation.page||!user_record(other)||journal_slot||
+                if(directory||creation.page||!user_record(other)||
                    (!nt4&&logical_attr(i,reparse)))return unsupported;
                 auto victim=rec(other);
                 if(r64(victim+32)||!r16(victim+18)||r16(victim+18)>1024||r16(victim+22)!=1||
@@ -693,7 +695,7 @@
         ShortName generated;
         if(creating||link||ch.op==Edit::rename)
             TRY(generate_short(dest_parent,name,i,creating,link,selected,partner,generated));
-        if(!creating&&(listed(i)||(discard!=UINT32_MAX&&(listed(discard)||tracking||
+        if(!creating&&(listed(i)||(discard!=UINT32_MAX&&(listed(discard)||tracking||journal_slot||
            (!nt4&&logical_attr(discard,object_id))))||(link&&r32(p+24)+align(90+2*len(name),8)+
             (generated.paired()?120:0)>g.R)))
             return change_names(ch,i,selected,partner,parent,dest_parent,name,generated,discard,displaced,alias);
