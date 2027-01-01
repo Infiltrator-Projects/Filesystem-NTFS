@@ -49,9 +49,12 @@
     // Prefer one contiguous extent. If no gap is large enough, fill
     // the request from separate runs on the private allocation map.
     // The caller validates that the mapping pairs fit before publishing.
-    int allocate_runs(u8*map,u64 blocks,Spans&spans)const{
+    template<class Put>int allocate_runs(u8*map,u64 blocks,Spans&spans,Put put)const{
         if(!blocks)return ok;
-        if(auto at=take(map,blocks))return spans.append(at,blocks);
+        if(auto at=take(map,blocks)){
+            TRY(spans.append(at,blocks));return put(at,blocks,0);
+        }
+        const u64 wanted=blocks;
         for(u64 pos=1;pos<g.clusters&&blocks;){
             if(cancelled(h))return busy;
             while(pos<g.clusters&&bit(map,pos))++pos;
@@ -59,9 +62,14 @@
             while(pos<g.clusters&&pos-at<blocks&&!bit(map,pos)){
                 mark(map,pos,true);++pos;
             }
-            TRY(spans.append(at,pos-at));blocks-=pos-at;
+            if(pos==at)break;
+            TRY(spans.append(at,pos-at));
+            TRY(put(at,pos-at,wanted-blocks));blocks-=pos-at;
         }
         return blocks?full:ok;
+    }
+    int allocate_runs(u8*map,u64 blocks,Spans&spans)const{
+        return allocate_runs(map,blocks,spans,[](u64,u64,u64){return ok;});
     }
     // FSCTL_SET_ZERO_DATA on a dense stream keeps its native allocation.
     // Stage only the initialized clusters overlapping the requested bytes.
@@ -165,21 +173,23 @@
                     TRY(spans.append(from,n));pos+=n;continue;
                 }
                 const u64 n=write_here?next-pos:1;
-                const u64 at=take(t.map.p,n);if(!at)return full;
-                TRY(spans.append(at,n));
-                for(u64 k=0;k<n;k++){
-                    const u64 start=offset+k*g.C;
-                    const u64 lo=max(start,ch.offset),hi=min(start+g.C,ch.end_byte());
-                    if(cancelled(h))return busy;
-                    memset(data.p,0,g.C);
-                    if(!hole){
-                        if(start<keep&&(lo>start||hi<min(keep,start+g.C)))
-                            TRY(read((from+k)*g.C,data.p,min(g.C,keep-start)));
-                        mark(t.retired.p,from+k,true);
+                TRY(allocate_runs(t.map.p,n,spans,[&](u64 at,u64 length,u64 skip){
+                    for(u64 part=0;part<length;part++){
+                        const u64 k=skip+part;
+                        const u64 start=offset+k*g.C;
+                        const u64 lo=max(start,ch.offset),hi=min(start+g.C,ch.end_byte());
+                        if(cancelled(h))return busy;
+                        memset(data.p,0,g.C);
+                        if(!hole){
+                            if(start<keep&&(lo>start||hi<min(keep,start+g.C)))
+                                TRY(read((from+k)*g.C,data.p,min(g.C,keep-start)));
+                            mark(t.retired.p,from+k,true);
+                        }
+                        ch.apply(data.p,start,start+g.C);
+                        TRY(write((at+part)*g.C,data.p,g.C));TRY(verify((at+part)*g.C,data.p,g.C));
                     }
-                    ch.apply(data.p,start,start+g.C);
-                    TRY(write((at+k)*g.C,data.p,g.C));TRY(verify((at+k)*g.C,data.p,g.C));
-                }
+                    return ok;
+                }));
                 pos+=n;
             }
             return ok;
@@ -210,11 +220,15 @@
             for(u32 j=0;j<unit;j+=4096)
                 size+=chunk_encode(plain.p+j,packed.p+size,(u16*)last.p);
             const u32 n=min(16,ceildiv(size,g.C));
-            const u32 at=take(t.map.p,n);if(!at)return full;
             if(n<16)memset(packed.p+size,0,g.C*n-size);
             auto src=n==16?plain.p:packed.p;
-            TRY(write(u64(at)*g.C,src,g.C*n));TRY(verify(u64(at)*g.C,src,g.C*n));
-            TRY(spans.append(at,n));TRY(spans.append(0,16-n));
+            // A unit has one logical stored prefix, potentially several
+            // physical extents. Its only hole is the final padding.
+            TRY(allocate_runs(t.map.p,n,spans,[&](u64 at,u64 length,u64 skip){
+                TRY(write(at*g.C,src+skip*g.C,g.C*length));
+                return verify(at*g.C,src+skip*g.C,g.C*length);
+            }));
+            TRY(spans.append(0,16-n));
         }
         TRY(retire(old,t.retired.p));
         return b.remote(stream,bytes,g.C,spans.list,spans.count,name,false,1);

@@ -469,7 +469,7 @@ int main(int argc,char**argv){
             lost_key(driver,disk);
             windows_names(driver,disk,1);
             point_edits(driver,disk);
-            object_recovery(driver,disk,false);
+            object_recovery(driver,disk,false,true);
             paired_names(driver,disk);
             active_log(driver,disk);
             log_write(driver,disk);

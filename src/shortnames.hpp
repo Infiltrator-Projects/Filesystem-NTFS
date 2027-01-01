@@ -62,6 +62,7 @@
     }
     CreationPolicy creation{};
 #include "oem.hpp"
+#include "double-oem.hpp"
     // Match the device stem before the first extension. This policy
     // governs new names only. Existing names must remain removable.
     static bool device_stem(const u8*utf,u32 units){
@@ -84,6 +85,14 @@
         if(c<128)return c;
         if(table)for(u32 j=0;j<128;j++)if(table[j]==c)return 128+j;
         return 0;
+    }
+    static bool included(const u64*bits,u32 position){
+        return (bits[position/64]>>(position%64))&1;
+    }
+    u32 oem_width(const u16*table,u16 c)const{
+        if(oem_byte(table,c))return 1;
+        const auto db=double_page(creation.page);
+        return db&&included(db->unicode,c)?2:0;
     }
     // Pairwise UTF-16 fold for the four hexadecimal digits of the
     // collision name. The low digit is written first.
@@ -116,16 +125,23 @@
         while(lead<units&&r16(utf+2*lead)=='.')++lead;
         for(u32 j=lead;j<units;j++)if(r16(utf+2*j)=='.')dot=j;
         u16 body[8]{},ext[3]{};u32 count=0,suffix=0;
+        u32 base_bytes=0,ext_bytes=0;
         bool simple=!lead&&dot<=8&&(dot==units||units-dot<=4);
         for(u32 j=lead;j<units;j++){
             if(j==dot)continue;
             const auto c=r16(utf+2*j);
-            if(c<=32||c=='.'||c==127||!oem_byte(table,c)){simple=false;continue;}
+            if(c<=32||c=='.'||c==127||!oem_width(table,c)){simple=false;continue;}
             u16 upper=r16(uppercase.p+2*c);
-            if(!oem_byte(table,upper)){simple=false;continue;}
+            const u32 width=oem_width(table,upper);
+            if(!width){simple=false;continue;}
             if(c==','||c=='+'||c=='='||c==';'||c=='['||c==']'){upper='_';simple=false;}
-            if(j<dot){if(count<8)body[count++]=upper;}
-            else if(suffix<3)ext[suffix++]=upper;
+            if(j<dot){
+                base_bytes+=width;
+                if(base_bytes<=8)body[count++]=upper;else simple=false;
+            }else{
+                ext_bytes+=width;
+                if(ext_bytes<=3)ext[suffix++]=upper;else simple=false;
+            }
         }
         if(simple&&count){
             out.space=3;return ok;
@@ -158,8 +174,13 @@
             do{digits[n++]='0'+serial%10;serial/=10;}while(serial);
             u8 raw[24];u32 used=0;
             auto add=[&](u16 v){w16(raw+2*used++,v);};
-            for(u32 j=0;j<min(count,hashed?2:6)&&used<7-n;j++)add(body[j]);
-            if(hashed)for(u32 j=0;j<4&&used<7-n;j++)add("0123456789ABCDEF"[(checksum>>(4*j))&15]);
+            u32 budget=7-n;
+            for(u32 j=0;j<count;j++){
+                const u32 width=oem_width(table,body[j]);
+                if(width>budget||(hashed&&7-n-budget+width>2))break;
+                add(body[j]);budget-=width;
+            }
+            if(hashed)for(u32 j=0;j<4&&j<budget;j++)add("0123456789ABCDEF"[(checksum>>(4*j))&15]);
             add('~');while(n)add(digits[--n]);
             if(suffix){add('.');for(u32 j=0;j<suffix;j++)add(ext[j]);}
             TRY(decode(raw,used,out.alias,sizeof out.alias));

@@ -6,7 +6,7 @@
         if(absent)*absent=nullptr;
         if(nt4)return unsupported;
         TRY(lookup(11,"$ObjId",catalog));
-        TRY(read_catalog(catalog,table));
+        TRY(read_catalog(catalog,table,absent!=nullptr));
         // Check both directions before changing a shared index. A stale
         // FILE sequence must not cause a newly reused slot to lose its ID.
         Buffer seen;TRY(seen.alloc(h,ceildiv(count,8)));

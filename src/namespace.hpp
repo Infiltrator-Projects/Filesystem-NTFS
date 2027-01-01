@@ -164,7 +164,6 @@
         u32 catalog=0;Catalog ids("$O",0x13,4);const u8*evidence=nullptr;
         TRY(object_table(ids,catalog,&evidence));
         if(!evidence)return ok;
-        if(logical_attr(catalog,indexdata,"$O")||logical_attr(catalog,bits,"$O"))return unsupported;
         const u32 id=u32(r64(evidence+32));
         if(id<mirror_slots()||id==catalog)return corrupt;
         auto r=rec(id);
@@ -185,7 +184,16 @@
         return insert_resident(mounted,fixed,id,at,addition,sizeof addition,[&](){
             w16(r+40,instance+1);
             Catalog verified("$O",0x13,4);
-            return object_table(verified,catalog);
+            const u8*missing_id=nullptr;
+            TRY(object_table(verified,catalog,&missing_id));
+            if(missing_id||ids.used!=verified.used||
+               !same(ids.data(),verified.data(),u64(ids.used)*sizeof(EntryKey)))return corrupt;
+            // The FILE holding the index root and mapping pairs must
+            // still match the same volume snapshot used for the proof.
+            Buffer current;TRY(current.alloc(h,g.R,false));
+            TRY(transfer(logical_attr(0,stream),u64(catalog)*g.R,current.p,g.R));
+            TRY(validate(current.p,catalog));
+            return same(current.p,rec(catalog),g.R)?ok:corrupt;
         });
     }
     // All three repairs publish one contiguous, verified FILE.

@@ -114,6 +114,53 @@ static void generated_names(Driver&d,Disk&disk,u32 variant,bool exchange){
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));expect(doc,x.upper);
         OK(c->remove(v,doc));OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    // Double-byte pages count encoded bytes. A numeric collision tail
+    // and a three-byte extension may never bisect a character.
+    struct Multi {const char*option;u8 lead,alpha,lower,upper;};
+    const Multi dbcs[]={
+        {"shortnames=932",0x81,0x83,0xbf,0x9f},
+        {"shortnames=936",0x81,0xa6,0xc1,0xa1},
+        {"shortnames=949",0x81,0xa5,0xe1,0xc1},
+        {"shortnames=950",0xa1,0xa3,0x5c,0x44}
+    };
+    for(auto x:dbcs){
+        mount(x.option);OK(c->mount(&h,&v,&info));
+        const char*doc="/中文日本 report.文ax";
+        const char*other="/中文日本 revision.文ax";
+        OK(c->create(v,doc,IFS_FS_ENTRY_FILE));expect(doc,"中文日~1.文A");
+        OK(c->create(v,other,IFS_FS_ENTRY_FILE));expect(other,"中文日~2.文A");
+        OK(c->write(v,"/中文日~1.文a",0,"D",1));
+        auto writes=disk.io.writes;
+        for(auto bad:{"中文日本A.B","中.中文"})
+            REQUIRE(m->set_xattr(v,doc,key,bad,std::strlen(bad),0)==IFS_FS_INVALID);
+        REQUIRE(disk.io.writes==writes);
+        const char exact[]="日本中文.文a";
+        OK(m->set_xattr(v,doc,key,exact,sizeof exact-1,0));expect(doc,"日本中文.文A");
+        const char*update="system.ntfs_ea_update";
+        u8 item[]={0,0,0,0,0,2,1,0,x.lead,0x61,0,1},buf[64]{};u32 used=0;
+        OK(m->set_xattr(v,doc,update,item,sizeof item,0));
+        item[9]=0x41;item[11]=2;OK(m->set_xattr(v,doc,update,item,sizeof item,0));
+        OK(m->get_xattr(v,doc,"system.ntfs_ea",buf,sizeof buf,&used));
+        REQUIRE(used==24&&buf[9]==0x61&&buf[21]==0x41);
+        if(x.alpha!=0xa5){
+            item[9]=0x5c;OK(m->set_xattr(v,doc,update,item,sizeof item,0));
+        }
+        writes=disk.io.writes;
+        item[9]=0x20;REQUIRE(m->set_xattr(v,doc,update,item,sizeof item,0)==IFS_FS_INVALID);
+        item[5]=1;item[9]=0;REQUIRE(m->set_xattr(v,doc,update,item,sizeof item,0)==IFS_FS_INVALID);
+        REQUIRE(writes==disk.io.writes);
+        item[5]=2;item[8]=x.alpha;item[9]=x.lower;
+        OK(m->set_xattr(v,doc,update,item,sizeof item,0));
+        OK(m->get_xattr(v,doc,"system.ntfs_ea",buf,sizeof buf,&used));
+        REQUIRE(buf[used-4]==x.alpha&&buf[used-3]==x.upper);
+        item[9]=x.upper;item[11]=3;
+        OK(m->set_xattr(v,doc,update,item,sizeof item,0));
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        read("/日本中文.文a",'D');expect(other,"中文日~2.文A");
+        u32 again=0;OK(m->get_xattr(v,doc,"system.ntfs_ea",buf,sizeof buf,&again));
+        REQUIRE(again==used&&buf[used-1]==3);
+        OK(c->remove(v,doc));OK(c->remove(v,other));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
     mount("shortnames");OK(c->mount(&h,&v,&info));
     name(6,path);
     if(variant==1){

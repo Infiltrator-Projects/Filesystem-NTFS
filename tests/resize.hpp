@@ -2,6 +2,7 @@
 #pragma once
 #include "host.hpp"
 #include "mirror-extended.hpp"
+#include "shrink-gaps.hpp"
 static void shrink_occupied_tail(Driver&driver){
     constexpr u64 MB=1u<<20,initial=16*MB,smaller=8*MB;
     auto c=driver.c;auto ops=driver.v;
@@ -70,6 +71,7 @@ static void shrink_occupied_tail(Driver&driver){
 }
 static void test_resize(Driver&driver){
     shrink_occupied_tail(driver);
+    for(u32 variant:{1u,30u})for(u32 sector:{512u,4096u})shrink_gaps(driver,sector,variant);
     constexpr u64 MB=1ull<<20,initial=16*MB,grown=27*MB,smaller=8*MB;
     auto c=driver.c;auto ops=driver.v;
     for(u32 variant:{1u,12u,30u})for(u32 sector:{512u,4096u}){

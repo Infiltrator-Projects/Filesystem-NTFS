@@ -45,12 +45,25 @@
             data()[pos]=item;++used;return ok;
         }
     };
-    int read_catalog(u32 id,Catalog&table)const{
+    int read_catalog(u32 id,Catalog&table,bool proof=false)const{
         if(!active(id)||listed(id)||r64(rec(id)+32))return unsupported;
         Attr root=attr(rec(id),rootkey,table.name),pages=attr(rec(id),indexdata,table.name);
         if(!root||root.remote()||root.size()<48)return corrupt;
         auto p=root.value();const u32 block=r32(p+8);
         if(r32(p)||r32(p+4)!=table.rule||!power(block)||block<512||block>65536)return unsupported;
+        // Before using an external index as repair evidence, prove
+        // that every live INDX page is reachable exactly once.
+        Buffer pending;
+        if(proof){
+            const Attr map=attr(rec(id),bits,table.name);
+            if(bool(map)!=bool(pages))return corrupt;
+            if(pages){
+                if(!pages.remote()||pages.size()%block||pages.size()>g.bytes||
+                   pages.initial()!=pages.size()||map.size()<ceildiv(pages.size()/block,8)||
+                   map.initial()!=map.size()||r16(pages.p+12)||r16(map.p+12))return corrupt;
+                TRY(load(map,pending,align(ceildiv(g.bytes/block,8),8)));
+            }
+        }
         table.page_size=block;
         u32 left=walk_budget(pages,block);
         auto entry=[&](u8*item,u32 n,u32 key){
@@ -66,7 +79,9 @@
             w16(saved.bytes+8,n);w16(saved.bytes+12,0);
             return table.change(h,saved,false,true);
         };
-        return walk(p+16,root.size()-16,pages,block,0,left,entry);
+        TRY(walk(p+16,root.size()-16,pages,block,0,left,entry,pending.p));
+        if(pending.p&&set_bits(pending.p,pending.size*8))return corrupt;
+        return ok;
     }
     // Rebuild all roots before their allocations and then the bitmaps.
     // File and index changes share the volume's single reservation map.

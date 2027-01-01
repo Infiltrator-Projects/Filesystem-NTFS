@@ -448,7 +448,7 @@ struct Volume : Session {
     }
     // A directory is a native B-tree. Branch separator keys are entries
     // in their own right. Each child is visited before its separator.
-    template<class Fn>int walk(u8*index,u32 bytes,Attr nodes,u32 block,u32 depth,u32&budget,Fn&fn)const{
+    template<class Fn>int walk(u8*index,u32 bytes,Attr nodes,u32 block,u32 depth,u32&budget,Fn&fn,u8*pending=nullptr)const{
         if(depth>12||!budget||bytes<16)return corrupt;
         --budget;
         u32 pos=r32(index),limit=r32(index+4);
@@ -460,9 +460,14 @@ struct Volume : Session {
                 if(!nodes||!nodes.remote()||!block)return corrupt;
                 const u64 child=r64(p+n-8),stride=g.C<=block?g.C:512;
                 if(child>=nodes.size()/stride||child*stride%block)return corrupt;
+                if(pending){
+                    const u64 number=child*stride/block;
+                    if(!bit(pending,number))return corrupt;
+                    mark(pending,number,false);
+                }
                 Buffer buf;TRY(buf.alloc(h,block,false));TRY(transfer(nodes,child*stride,buf.p,block));
                 TRY(restore(buf.p,block,"INDX"));if(r64(buf.p+16)!=child)return corrupt;
-                TRY(walk(buf.p+24,block-24,nodes,block,depth+1,budget,fn));
+                TRY(walk(buf.p+24,block-24,nodes,block,depth+1,budget,fn,pending));
             }
             if(flags&2)return ok;
             TRY(fn(p,n-8*(flags&1),key));

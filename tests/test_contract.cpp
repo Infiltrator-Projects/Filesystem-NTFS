@@ -446,6 +446,8 @@ int main(int argc,char**argv){
         if(version!=12){
             auto host=ids.host();OK(driver.v->format(&host,version,"Restore",0));
             object_recovery(driver,ids,true);
+            OK(driver.v->format(&host,version,"Pages",0));
+            object_recovery(driver,ids,true,true);
         }
     }
     for(u32 s:{512u,4096u}){Disk disk(s);native_metadata(driver,disk);}
@@ -471,6 +473,7 @@ int main(int argc,char**argv){
         if(variant!=12){
             point_edits(driver,disk);
             mixed_streams(driver,s,variant);
+            mixed_streams(driver,s,variant,true);
             relative_links(driver,s,variant);
         }
     }

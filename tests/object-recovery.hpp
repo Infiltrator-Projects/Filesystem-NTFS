@@ -3,7 +3,7 @@
 #include "host.hpp"
 // Remove only an OBJECT_ID from a clean fixture, retaining the matching
 // native index, names, data, record sequence and all birth information.
-static void object_recovery(Driver&d,Disk&disk,bool two){
+static void object_recovery(Driver&d,Disk&disk,bool two,bool external=false){
     auto h=disk.host(),ro=disk.host(true);auto c=d.c;
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
@@ -16,6 +16,20 @@ static void object_recovery(Driver&d,Disk&disk,bool two){
         for(u32 b=0;b<64;b++)ids[i][b]=u8(160+b+i);
         OK(m->set_xattr(v,name,key,ids[i],64,0));
     }
+    auto populate=[&](bool create){
+        if(!external)return;
+        for(u32 i=1;i<=52;i++){
+            char name[24];std::snprintf(name,sizeof name,"/oid-page-%02u",i);
+            u8 item[64];std::memcpy(item,ids[0],64);item[0]=u8(i);item[30]=u8(i+64);
+            if(create){
+                OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(m->set_xattr(v,name,key,item,64,0));
+            }else{
+                OK(m->get_xattr(v,name,key,got,64,&bytes));
+                REQUIRE(bytes==64&&!std::memcmp(item,got,64));OK(c->remove(v,name));
+            }
+        }
+    };
+    populate(true);
     u64 fixed=1,errors=1;OK(d.v->repair(v,32,&fixed));REQUIRE(!fixed);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     auto base=disk.image.data();
@@ -83,5 +97,9 @@ static void object_recovery(Driver&d,Disk&disk,bool two){
         OK(c->read(v,path,0,got,6));REQUIRE(!std::memcmp(got,"stored",6));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::printf("NTFS object identity restored from intact index with write and flush restarts, sector %u PASS\n",disk.sector);
+    if(external){
+        OK(c->mount(&h,&v,&info));populate(false);OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::printf("NTFS object identity restored from intact %s index with write and flush restarts, sector %u PASS\n",external?"external":"resident",disk.sector);
 }

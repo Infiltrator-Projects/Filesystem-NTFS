@@ -7,10 +7,23 @@ trap 'rm -rf -- "$tmp"' EXIT
 gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/mapped-fixture.c -lntfs-3g -lpthread -o "$tmp/oracle"
 gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/reparse-fixture.c -lntfs-3g -lpthread -o "$tmp/setlink"
 gcc -std=gnu11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE tests/object-fixture.c -lntfs-3g -lpthread -o "$tmp/object-fixture"
-for test in sparse compression reparse object-exchange;do
+for test in sparse compression reparse object-exchange mixed-exchange;do
     g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule "tests/$test.cpp" -ldl -o "$tmp/$test"
 done
 cd "$tmp"
+# Independently read both streams from each cold checkpoint. Bound disk
+# consumption to six images even when the full matrix runs on one guest.
+for revision in 30 1;do
+    for sector in 512 1024 2048 4096;do
+        ./mixed-exchange "$so" "$sector" "$revision"
+        for i in {0..5};do
+            ntfscat "mixed-$i.img" /link | cmp - "mixed-$i.data"
+            ntfscat -n auxiliary "mixed-$i.img" /main | cmp - "mixed-$i.ads"
+            rm "mixed-$i.img" "mixed-$i.data" "mixed-$i.ads"
+        done
+    done
+done
+echo "NTFS-3G independently read 96 fragmented data and named streams"
 python3 - <<'PY'
 from pathlib import Path
 import random

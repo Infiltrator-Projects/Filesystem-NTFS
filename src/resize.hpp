@@ -9,7 +9,7 @@
         struct Part {
             static void*operator new(size_t,void*p) noexcept{return p;}
             Part*prev=nullptr,*next=nullptr;
-            Attr file{};u64 offset=0,blocks=0;
+            Attr file{};u64 offset=0,blocks=0,source=0;
             Buffer before,after;
         };
         Part*first=nullptr,*last=nullptr;
@@ -21,10 +21,10 @@
                 auto p=first;first=p->next;p->~Part();v.h.release(v.h.context,p);
             }
         }
-        int add(Attr file,u64 pos,u64 blocks=0){
+        int add(Attr file,u64 pos,u64 blocks=0,u64 source=0){
             auto storage=v.h.allocate(v.h.context,sizeof(Part));if(!storage)return nomem;
             auto p=new(storage)Part;
-            p->prev=last;p->file=file;p->offset=pos;p->blocks=blocks;
+            p->prev=last;p->file=file;p->offset=pos;p->blocks=blocks;p->source=source;
             if(last)last->next=p;else first=p;
             last=p;return ok;
         }
@@ -65,7 +65,7 @@
                 const u32 batch=max(v.g.C,MiB);
                 if(!data.p)TRY(data.alloc(v.h,batch,false));
                 u64 moved=0;
-                TRY(p->file.runs(v.g.clusters,v.nt4,[&](u64,u64 l,u64 n,bool hole){
+                auto copy=[&](u64,u64 l,u64 n,bool hole){
                     if(hole)return ok;
                     if(n>p->blocks-moved)return corrupt;
                     for(u64 k=0;k<n;){
@@ -77,7 +77,9 @@
                         moved+=blocks;k+=blocks;
                     }
                     return ok;
-                }));
+                };
+                if(p->source)TRY(copy(0,p->source,p->blocks,false));
+                else TRY(p->file.runs(v.g.clusters,v.nt4,copy));
                 if(moved!=p->blocks)return corrupt;
             }
             return ok;
@@ -186,6 +188,35 @@
         }
         return corrupt;
     }
+    // Split a DATA extent when no single gap below the new end can
+    // hold it. Preserve the virtual holes, including compression padding.
+    // Read only old locations and never reserve a retired live cluster.
+    int split_destination(SizeChange&edit,Attr a,u8*image,u8*out,u64 target,u8*next){
+        Spans pieces;TRY(pieces.init(h));u64 at=1;
+        TRY(a.runs(g.clusters,nt4,[&](u64,u64 from,u64 left,bool hole){
+            if(hole)return pieces.append(0,left);
+            while(left){
+                if(cancelled(h))return busy;
+                while(at<target&&(bit(bitmap.p,at)||bit(next,at)))++at;
+                if(at==target)return denied;
+                const u64 start=at;
+                while(at<target&&at-start<left&&!bit(bitmap.p,at)&&!bit(next,at)){
+                    mark(next,at,true);++at;
+                }
+                const u64 length=at-start;
+                TRY(pieces.append(start,length));TRY(edit.add({},start,length,from));
+                from+=length;left-=length;
+            }
+            return ok;
+        }));
+        // A continuation can start at a nonzero VCN. Its size fields
+        // describe the whole stream, not just this extent. Only the pair
+        // array and the attribute's encoded length may change.
+        TRY(size_pairs(image,Attr{out},pieces.list,pieces.count,a.size(),a.initial()));
+        const u32 off=r16(a.p+32);
+        memcpy(out+8,a.p+8,off-8);
+        return Attr{out}.runs(target,nt4,[](u64,u64,u64,bool){return ok;});
+    }
     // Remap an entire physical attribute extent if any part crosses
     // the new boundary. Keep type, name, instance, list offsets, VCNs,
     // valid length and FILE sequence intact. A stream can have several
@@ -219,11 +250,20 @@
                     if(!live.active(id)||id>=live.loaded||!same(record,live.rec(id),g.R))return busy;
                     memcpy(preview.p,record,g.R);changed=true;
                 }
+                // An earlier stream in this FILE may now have a longer
+                // or shorter pair array. The original walker stays fixed.
+                const auto pos=u64(a.p-record)+r32(preview.p+24)-r32(record+24);
+                if(pos>=g.R||r32(a.p+4)>g.R-pos)return corrupt;
+                auto out=preview.p+pos;
+                if(!same(out,a.p,r32(a.p+4)))return corrupt;
                 u64 dest=0;int rc=reserve(physical,dest);
-                if(rc)return rc==full?denied:rc;
-                const Move move{id,0,u32(dest),u32(physical),0};
-                TRY(remap_extent(a,move,preview.p+(a.p-record)));
-                TRY(edit.add(a,dest,physical));
+                if(rc==full&&!directory){
+                    TRY(split_destination(edit,a,preview.p,out,target,next));
+                }else{
+                    if(rc)return rc==full?denied:rc;
+                    const Move move{id,0,u32(dest),u32(physical),0};
+                    TRY(remap_extent(a,move,out));TRY(edit.add(a,dest,physical));
+                }
                 return a.runs(g.clusters,nt4,[&](u64,u64 l,u64 n,bool hole){
                     if(!hole)for(u64 j=l;j<l+n;j++){
                         if(!bit(remaining,j))return corrupt;

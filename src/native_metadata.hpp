@@ -32,17 +32,21 @@
         }
         u8 utf[24];u32 n;TRY(encode(text,utf,12,n));TRY(load_case());
         const auto table=oem_table(creation.page);
-        u32 dot=n;
+        u32 dot=n,stem=0,extension=0;
         for(u32 i=0;i<n;i++){
             const auto c=r16(utf+2*i);
-            if(c<33||c==127||!oem_byte(table,c))return invalid;
+            if(c<33||c==127||!oem_width(table,c))return invalid;
             for(auto p="\"*+,/:;<=>?[\\]|";*p;p++)if(c==u8(*p))return invalid;
             if(c=='.'){
                 if(dot!=n||i+1==n||n-i>4)return invalid;
                 dot=i;
             }
             const auto up=r16(uppercase.p+2*c);
-            if(!oem_byte(table,up))return invalid;
+            const u32 width=oem_width(table,up);
+            if(!width)return invalid;
+            if(i<dot)stem+=width;
+            else if(i>dot)extension+=width;
+            if(stem>8||extension>3)return invalid;
             w16(utf+2*i,up);
         }
         TRY(decode(utf,n,name,37));
@@ -139,9 +143,31 @@
         const auto up=oem_byte(table,r16(uppercase.p+2*table[c-128]));
         return up?up:c;
     }
+    // Walk validated OEM characters as units. A trail byte can look
+    // like a lower-case ASCII letter, punctuation or a path separator.
+    u16 ea_character(const u8*name,u32 length,u32&pos)const{
+        const u8 first=name[pos++];
+        const auto db=double_page(creation.page);
+        if(!db||first<128||oem_table(creation.page)[first-128])return ea_fold(first);
+        if(pos==length)return 0;
+        const u16 pair=(u16(first)<<8)|name[pos++];
+        if(!included(db->pairs,pair-0x8000))return 0;
+        u32 lo=0,hi=db->count;
+        while(lo<hi){
+            const u32 mid=(lo+hi)/2;
+            if(db->fold[mid].pair<pair)lo=mid+1;else hi=mid;
+        }
+        if(lo<db->count){
+            const auto&f=db->fold[lo];
+            if(f.pair==pair&&r16(uppercase.p+2*f.lower)==f.upper)return f.capital;
+        }
+        return pair;
+    }
     bool same_ea_name(const u8*a,const u8*b)const{
         if(a[5]!=b[5])return false;
-        for(u32 i=0;i<a[5];i++)if(ea_fold(a[8+i])!=ea_fold(b[8+i]))return false;
+        for(u32 i=0,j=0;i<a[5];){
+            if(ea_character(a+8,a[5],i)!=ea_character(b+8,b[5],j)||i!=j)return false;
+        }
         return true;
     }
     int ea_summary(const u8*raw,u32 bytes,u8*info)const{
@@ -155,9 +181,9 @@
             u32 n=p[5],length=9+n+r16(p+6),span=align(length,4);
             if(length>left||p[8+n]||(!r32(p)&&left!=span&&left!=length)||
                 (r32(p)&&(span>left||r32(p)!=span)))return invalid;
-            for(u32 j=0;j<n;j++){
-                const u8 c=p[8+j];
-                if(c<32||(c>=128&&table&&!table[c-128]))return invalid;
+            for(u32 j=0;j<n;){
+                const auto c=ea_character(p+8,n,j);
+                if(c<32||(c>=128&&c<256&&table&&!table[c-128]))return invalid;
                 for(auto bad="\"*+,/:;<=>?[\\]|";*bad;bad++)if(c==u8(*bad))return invalid;
             }
             for(u32 pos=0;pos<off;pos+=r32(raw+pos))
@@ -199,7 +225,11 @@
             const u32 size=9+p[5]+r16(p+6),span=align(size,4);
             if(span>ea_limit-used)return full;
             auto dst=merged.p+used;memcpy(dst,p,size);w32(dst,span);
-            if(uppercase)for(u32 j=0;j<p[5];j++)dst[8+j]=ea_fold(dst[8+j]);
+            if(uppercase)for(u32 j=0;j<p[5];){
+                const auto code=ea_character(p+8,p[5],j);
+                if(code>255)dst[8+j-2]=u8(code>>8);
+                dst[8+j-1]=u8(code);
+            }
             used+=span;return ok;
         };
         // With no selected OEM page, only ASCII keys can be matched safely.
