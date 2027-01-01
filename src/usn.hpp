@@ -348,8 +348,12 @@
                     if(!prior||!next||!next.remote()||next.initial()!=next.size()||
                        next.size()<=prior.size()||r16(next.p+12))return corrupt;
                     const u64 unit=r64(j.info.value()+16);
-                    if(t.range_start>prior.size()/unit*unit||
+                    const auto boundary=prior.size()/unit*unit;
+                    if(t.range_start>boundary||(!t.range_mixed&&t.range_start!=boundary)||
                        t.range_start+t.range_bytes!=align(next.size(),unit))return corrupt;
+                    // Windows reports both OVERWRITE and EXTEND for one
+                    // request crossing EOF, including the closing pair.
+                    if(t.range_mixed)reason|=1;
                 }
                 // Native NTFS writes a V2 reason, a V4 range and a V2
                 // close. The USN for each is its own offset in $J.

@@ -56,7 +56,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
     const auto writes=disk.io.writes;
     OK(c->mount(&ro,&v,&info));OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
     REQUIRE(used==56&&journal[1]<journal[2]);
-    u64 cursor=journal[1];u32 groups=0,mask=0,current=0;u8 ref[16]{};bool closing=false;u32 probe=0,probe_close=0;bool crossed=false;
+    u64 cursor=journal[1];u32 groups=0,mask=0,current=0;u8 ref[16]{};bool closing=false;u32 probe=0,probe_close=0,probe_start=0;bool crossed=false;
     while(cursor<journal[2]){
         OK(read(cursor,sizeof records));
         auto next=fs::r64(records);REQUIRE(next>cursor&&next<=journal[2]);
@@ -65,6 +65,12 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
             REQUIRE(used-pos>=8);
             const u32 size=fs::r32(p);const u32 version=fs::r16(p+4);
             REQUIRE(size>=60&&size<=used-pos);
+            if(native&&version==2&&size>=78&&fs::r32(p+40)==3&&fs::r16(p+56)==18&&
+               fs::r16(p+58)==60){
+                bool same=true;
+                for(u32 j=0;j<9;j++)same&=fs::r16(p+60+2*j)==u8("cross.bin"[j]);
+                if(same)++probe_start;
+            }
             if(closing){
                 // The native NTFS stream can store a V2 close for a
                 // 64-bit FILE reference. Compare all 128 bits on V3.
@@ -111,7 +117,7 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         std::printf("Windows %llu-byte units crossing EOF V4 reason %u close %u\n",
                     (unsigned long long)unit,probe,probe_close);
         std::fflush(stdout);
-        REQUIRE(probe==2&&probe_close==2);
+        REQUIRE(probe_start==1&&probe==3&&probe_close==3);
     }
     if(image)for(u64 target:{131072,4194304,7340032}){
         char value=0;OK(c->read(v,"/ranges.bin",target,&value,1));REQUIRE(value=='X');
@@ -192,10 +198,10 @@ static void check_ranges(Driver&d,u32 sector,const char*image,const char*output=
         REQUIRE(!std::memcmp(value,"eabcd",5));
         OK(m->get_xattr(v,"/",control,journal,sizeof journal,&used));
         OK(read(mixed,sizeof records));REQUIRE(used==248&&fs::r64(records)==journal[2]);
-        REQUIRE(fs::r32(first+40)==2&&fs::r16(detail+4)==4&&fs::r32(detail+48)==0x80000002);
+        REQUIRE(fs::r32(first+40)==3&&fs::r16(detail+4)==4&&fs::r32(detail+48)==0x80000003);
         REQUIRE(fs::r64(detail+64)==eof&&fs::r64(detail+72)==2*unit);
         REQUIRE(fs::r64(detail+8)==fs::r64(first+8)&&fs::r64(detail+8)==fs::r64(last+8));
-        REQUIRE(fs::r32(last+40)==0x80000002&&fs::r64(last+24)+80==journal[2]);
+        REQUIRE(fs::r32(last+40)==0x80000003&&fs::r64(last+24)+80==journal[2]);
         OK(m->get_xattr(v,"/ranges.bin","system.ntfs_usn",&file_usn,8,&used));
         REQUIRE(file_usn==fs::r64(last+24));OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated);

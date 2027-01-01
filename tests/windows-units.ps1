@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 # Keep the native volume and its dependent EFS fixture in one process.
 # These other groups have independent VHDs, each with a unique work directory.
 $kinds = switch ($Group) {
-    'journal' { 'journal'; 'journal-native'; 'ranges' }
+    'journal' { 'journal'; 'journal-native'; 'ranges'; 'ranges-wide' }
     'earlier' { 'early-30'; 'early-12' }
     'quota' { 'quota'; 'quota-native' }
     'provider' { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }

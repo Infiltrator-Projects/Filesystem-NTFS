@@ -147,7 +147,7 @@ public static class NativeEA {
                 throw new IOException("Range tracking policy not preserved " + Marshal.GetLastWin32Error());
             var input=Marshal.AllocHGlobal(48);
             try {
-                bool overwritten=false; int extensions=0;
+                bool overwritten=false,extended=false,mixed=false;
                 var records=new byte[65536];
                 var cursor=BitConverter.ToInt64(state,8);
                 Marshal.WriteInt32(input,8,-1);
@@ -177,8 +177,9 @@ public static class NativeEA {
                             uint reason=BitConverter.ToUInt32(records,i+48);
                             long start=BitConverter.ToInt64(records,i+64);
                             if ((reason&1)!=0 && start==2*unit) overwritten=true;
-                            if ((reason&2)!=0 && start==8388608) extensions++;
-                            if (overwritten&&extensions==2) return;
+                            if ((reason&3)==2 && start==8388608) extended=true;
+                            if ((reason&3)==3 && start==8388608) mixed=true;
+                            if (overwritten&&extended&&mixed) return;
                         }
                         i+=size;
                     }

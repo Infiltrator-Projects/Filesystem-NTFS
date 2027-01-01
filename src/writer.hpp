@@ -74,6 +74,7 @@
         Buffer map,retired,changes,mft_bits,parents;
         // A range belongs to the first staged FILE in this edit only.
         u64 range_start=0,range_bytes=0;
+        bool range_mixed=false;
         bool repacked_parent=false,undo_metadata=false;
         u32 new_sd=0;u8 new_owner[68]{};
         u32 n=0,stride=0,highest=0;
@@ -717,6 +718,7 @@
             const u64 end=align(ch.offset+ch.count,unit);
             if(end>INT64_MAX||end<=ch.offset)return unsupported;
             t.range_start=(ch.offset/unit)*unit;t.range_bytes=end-t.range_start;
+            t.range_mixed=ch.offset<a.size()&&ch.count>a.size()-ch.offset;
         }
         if(ch.op==Edit::unlink&&links==1+pair){
             TRY(forget_object(t,i));
