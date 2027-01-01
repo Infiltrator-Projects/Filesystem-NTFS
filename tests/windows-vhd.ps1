@@ -322,6 +322,7 @@ if (!$kinds.Count) { throw "No test images selected for $Group" }
 if ($VerifyReturn) {
     if ($Group -ne 'all') { throw 'Return verification requires the full exchange' }
     $kinds = @('native','provider','early-30','early-12','quota','quota-native','quota-shapes','quota-shapes-native','journal','journal-native','ranges','ranges-native','ranges-wide','ranges-wide-native')
+    foreach ($unit in $sizes) { $kinds += "boundary-$unit" }
 }
 foreach ($kind in $kinds) {
     if ($kind -eq 'efs') {
@@ -331,7 +332,7 @@ foreach ($kind in $kinds) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Write-Output "Creating disposable $kind VHD"
     $check = $null
-    $start = if ($kind -match '^(large|reference)-') { 2MB } else { 1MB }
+    $start = if ($kind -match '^(large|reference|boundary)-') { 2MB } else { 1MB }
     $image = Join-Path $work "$kind.vhd"
     $script = Join-Path $work 'create.txt'
     @("create vdisk file=`"$image`" maximum=132 type=fixed",'exit') | Set-Content -LiteralPath $script -Encoding ascii
@@ -562,11 +563,35 @@ foreach ($kind in $kinds) {
                 throw 'Windows did not journal the new file'
             }
             Write-Output "Native USN journal exchange succeeded on $kind"
-        } elseif ($kind -like 'large-*' -or $kind -like 'reference-*') {
+        } elseif ($kind -like 'large-*' -or $kind -like 'reference-*' -or $kind -like 'boundary-*') {
             $unit = [int]($kind.Split('-')[1])
             fsutil.exe fsinfo ntfsinfo $drive
             $actualUnit = (Get-Volume -DriveLetter $letter).AllocationUnitSize
             if ($LASTEXITCODE -ne 0 -or $actualUnit -ne $unit) { throw "Windows reported $actualUnit for $kind" }
+            if ($kind -notlike 'reference-*') {
+                $limit = [int64]$unit * [int64][uint32]::MaxValue
+                $testFile = "$drive\last-virtual-cluster"
+                if (!([IO.File]::GetAttributes($testFile) -band [IO.FileAttributes]::SparseFile)) {
+                    throw "Expected a sparse file on $kind"
+                }
+                $last = [IO.File]::Open($testFile,'Open','ReadWrite','None')
+                try {
+                    if ($last.Length -ne $limit) { throw "Unexpected sparse length on $kind" }
+                    $bytesAt = [byte[]]::new(8)
+                    $last.ReadExactly($bytesAt,0,8)
+                    if ($ascii.GetString($bytesAt,0,5) -cne 'start') { throw "Sparse head on $kind" }
+                    $last.Position = $limit - $unit - 8
+                    $last.ReadExactly($bytesAt,0,8)
+                    if ([BitConverter]::ToUInt64($bytesAt,0) -ne 0) { throw "Sparse hole on $kind" }
+                    $last.Position = $limit - 8
+                    $last.ReadExactly($bytesAt,0,8)
+                    if ($ascii.GetString($bytesAt,5,3) -cne 'end') { throw "Sparse tail on $kind" }
+                    $last.Position = $limit - 3
+                    $last.Write($ascii.GetBytes('END'),0,3)
+                    $last.Flush($true)
+                } finally { $last.Dispose() }
+                Write-Output "Windows read and updated the final virtual cluster at length $limit on $kind"
+            }
             if ($kind -like 'reference-*') {
                 $sampleFile = [IO.File]::Open("$drive\wide",'CreateNew','Write','None')
                 try {
@@ -580,7 +605,9 @@ foreach ($kind in $kinds) {
                 $streamFile.Position = $unit-3
                 $sample = [byte[]]::new(5)
                 if ($streamFile.Read($sample,0,5) -ne 5 -or $sample[0] -ne 0 -or
-                    $ascii.GetString($sample,1,4) -cne 'abcd') { throw "Boundary read failed for $kind" }
+                    $ascii.GetString($sample,1,4) -cne $(if ($VerifyReturn) { 'WXYZ' } else { 'abcd' })) {
+                    throw "Boundary read failed for $kind"
+                }
                 $streamFile.Position = $unit-2
                 $streamFile.Write($ascii.GetBytes('WXYZ'),0,4)
                 $streamFile.Flush($true)

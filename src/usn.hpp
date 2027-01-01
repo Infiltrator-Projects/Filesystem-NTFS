@@ -177,24 +177,75 @@
         }
         TRY(t.reserve_parent(*this,2));TRY(t.add(*this,id));
         auto old=rec(id);auto seq=r16(old+16);
-        auto b=build_record(t.record(t.n-1),id,seq?seq:1,fresh?5:r16(old+22));
-        if(fresh){
-            const auto when=stamp(h);
-            // A named child of $Extend has the FILE extension flag.
-            // A fresh journal starts with $J and $Max.
-            TRY(attributes(b,when,0x206,257));
-            TRY(file_name(b,reference(rec(11)),"$UsnJrnl",6,when,0,0,0));
-        }else{
-            TRY(visit(old,g.R,[&](Attr a){
-                return a.type()<stream||(a.type()==stream&&!a.p[9])||a.p==j.info.p?b.copy(a):ok;
-            }));
+        auto encode_layout=[&](const Spans&layout){
+            auto b=build_record(t.record(t.n-1),id,seq?seq:1,fresh?5:r16(old+22));
+            if(fresh){
+                const auto when=stamp(h);
+                // A named child of $Extend has the FILE extension flag.
+                // A fresh journal starts with $J and $Max.
+                TRY(attributes(b,when,0x206,257));
+                TRY(file_name(b,reference(rec(11)),"$UsnJrnl",6,when,0,0,0));
+            }else{
+                TRY(visit(old,g.R,[&](Attr a){
+                    return a.type()<stream||(a.type()==stream&&!a.p[9])||a.p==j.info.p?b.copy(a):ok;
+                }));
+            }
+            TRY(b.remote(stream,tail,g.C,layout.list,layout.count,"$J",false,0x8000,4));
+            u8 raw[32];w64(raw,j.limit);w64(raw+8,j.delta);w64(raw+16,j.serial);w64(raw+24,j.low);
+            TRY(b.local(stream,raw,sizeof raw,"$Max"));
+            if(!fresh)return visit(old,g.R,[&](Attr a){return a.type()>stream?b.copy(a):ok;});
+            return ok;
+        };
+        const int layout=encode_layout(spans);
+        if(layout==full&&!fresh){
+            // An otherwise valid $J can exactly fill its base FILE.
+            // Find a small allocated interval whose replacement saves
+            // enough mapping bytes. Never fill a hole or change a USN.
+            // Reserve and encode the proposed result before copying.
+            for(u32 width=2;spans.count>=2;){
+                u32 first=0;u64 least=UINT64_MAX,blocks=0;u32 consecutive=0;
+                for(u32 k=0;k<spans.count;k++){
+                    if(!spans.list[k].at){blocks=0;consecutive=0;continue;}
+                    blocks+=spans.list[k].count;
+                    if(++consecutive>width){blocks-=spans.list[k-width].count;--consecutive;}
+                    if(consecutive==width&&blocks<least){least=blocks;first=k+1-width;}
+                }
+                if(least==UINT64_MAX)return full;
+                const auto target=take(t.map.p,least);
+                if(!target)return full;
+                Spans trial;TRY(trial.init(h));
+                for(u32 k=0;k<spans.count;k++){
+                    if(k==first)TRY(trial.append(target,least));
+                    if(k<first||k>=first+width)TRY(trial.append(spans.list[k].at,spans.list[k].count));
+                }
+                const auto rc=encode_layout(trial);
+                if(rc==ok){
+                    Buffer scratch;TRY(scratch.alloc(h,g.C,false));u64 out=target;
+                    for(u32 k=first;k<first+width;k++){
+                        const auto run=spans.list[k];
+                        for(u64 n=0;n<run.count;n++,out++){
+                            if(cancelled(h))return busy;
+                            TRY(read((run.at+n)*g.C,scratch.p,g.C));
+                            if(k+1==spans.count&&n+1==run.count&&tail%g.C)
+                                memset(scratch.p+tail%g.C,0,g.C-tail%g.C);
+                            TRY(write(out*g.C,scratch.p,g.C));
+                            TRY(verify(out*g.C,scratch.p,g.C));
+                            mark(t.retired.p,run.at+n,true);
+                        }
+                    }
+                    t.undo_metadata=true;
+                    return ok;
+                }
+                if(rc!=full)return rc;
+                for(u64 i=0;i<least;i++)mark(t.map.p,target+i,false);
+                if(width>=spans.count)return full;
+                width=min(spans.count,u64(width)*2);
+            }
+            return full;
         }
-        TRY(b.remote(stream,tail,g.C,spans.list,spans.count,"$J",false,0x8000,4));
-        u8 raw[32];w64(raw,j.limit);w64(raw+8,j.delta);w64(raw+16,j.serial);w64(raw+24,j.low);
-        TRY(b.local(stream,raw,sizeof raw,"$Max"));
-        if(!fresh)return visit(old,g.R,[&](Attr a){return a.type()>stream?b.copy(a):ok;});
+        if(layout||!fresh)return layout;
         mark(t.mft_bits.p,id,true);
-        return parent_edit(t,11,id,b.r,true);
+        return parent_edit(t,11,id,t.record(t.n-1),true);
     }
     int configure_journal(const Node&root,const void*data,u32 bytes){
         if(nt4)return unsupported;

@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.119
+## C++20 Common V2 provider 1.0.120
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -125,6 +125,8 @@ Creation, linking and rename build one combined 8.3 name when possible. Longer n
 - `system.ntfs_ea_update` accepts a selective [FileFullEaInformation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/0eb94f48-6aac-41df-a878-79f4dcfd8989) batch. Set a zero-length value to remove that name. New names are stored in uppercase. The driver rejects case-insensitive duplicates and an oversized result before writing. By default this operation supports ASCII names. With an OEM page selected it also matches that page’s single-byte and double-byte names through the volume case table. The complete binary property preserves the original spelling.
 
 ### Allocation and zero ranges
+
+The sparse writer addresses up to 4,294,967,295 virtual clusters. The [large allocation unit tests](tests/large-units.cpp) exercise the last three bytes, a hole preceding the final cluster, the first rejected byte, mapping totals and zero regrowth after truncation. Both formatter origins use 128 MiB disposable partitions with 8 KiB, 64 KiB, 128 KiB and 2 MiB clusters. The Windows exchange reads the sparse head, hole and tail and writes the final three bytes. This verifies logical size limits. It does not allocate a fully populated file of that size.
 
 These three METADATA properties operate on the unnamed data stream of an ordinary user file. Values use little-endian byte counts. Pass flags 0. They use the provider's existing interface and do not create stored extended attributes.
 
@@ -263,6 +265,8 @@ The writer stages V2 changes together with the FILE and allocation map, includin
 
 For the range overwrite above, the provider temporarily saves the previous metadata sectors in host memory. A returned write or flush error triggers restoration in reverse order while the host is still present. The failing call still returns an error. Reopen to verify the durable state. This path uses additional memory for the touched file records and allocation maps. A second error can interrupt restoration. No volatile copy survives power loss.
 
+When the next journal mapping no longer fits in its base FILE, the driver tries to combine neighbouring allocated ranges. It encodes the replacement first, copies the chosen data to free clusters and verifies each copy before switching the index. Existing USNs, gaps and trimmed prefixes retain their logical offsets. The [fragmented journal tests](tests/usn-fragments.cpp) check the complete previous contents on eight layouts after successful appends, rejected writes, partial writes and flush failures. If no suitable free run exists or a split record is required, the append can still fail.
+
 ### Native journal replay
 
 On NTFS 1.1 an exclusive repair can recover a committed NT 3.1 valid-data-length update on an ordinary nonresident file. It requires an unwrapped LFS 1.0 log, one dirty MFT page, matching old and new sizes, the correct physical mapping and no other transaction. The provider verifies the full log and allocation ownership again before writing. It saves and rereads the FILE, appends an empty checkpoint in unused log space and then updates the older and newer restart pages with a barrier between them. Both normal access and read-only mounts remain blocked during recovery. See [historical media](docs/HISTORICAL-MEDIA.md) for the tested disk, limits and reproduction.
@@ -325,7 +329,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.119-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.120-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
