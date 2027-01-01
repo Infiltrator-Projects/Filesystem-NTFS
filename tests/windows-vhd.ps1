@@ -305,7 +305,7 @@ $kinds = @(
     if ($Group -in 'all','provider') { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
     if ($Group -in 'all','earlier') { 'early-30'; 'early-12' }
     if ($Group -in 'all','journal') { 'journal'; 'journal-native'; 'ranges'; 'ranges-wide' }
-    if ($Group -in 'all','quota') { 'quota'; 'quota-native' }
+    if ($Group -in 'all','quota') { 'quota'; 'quota-native'; 'quota-shapes' }
     foreach ($size in $sizes) {
         if ($Group -in 'all','units',"units-$size") { "reference-$size"; "large-$size" }
     }
@@ -347,7 +347,7 @@ foreach ($kind in $kinds) {
         $mbr[510] = 85
         $mbr[511] = 170
         $file.Write($mbr,0,512)
-        if ($VerifyReturn -or ($kind -notin 'native','journal-native','quota-native','ranges','ranges-wide' -and $kind -notlike 'reference-*')) {
+        if ($VerifyReturn -or ($kind -notin 'native','journal-native','quota-native','quota-shapes','ranges','ranges-wide' -and $kind -notlike 'reference-*')) {
             $inputName = if ($VerifyReturn) { "media/$kind-edited.img" } else { "media/$kind.img" }
             if ($kind -eq 'efs') { $inputName = Join-Path $work 'efs.img' }
             $inputFile = (Resolve-Path -LiteralPath $inputName).Path
@@ -375,7 +375,7 @@ foreach ($kind in $kinds) {
             Write-Output "Formatting $kind at $allocation bytes per cluster"
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize $allocation -NewFileSystemLabel REFERENCE -Force -Confirm:$false | Out-Null
         }
-        if (!$VerifyReturn -and $kind -in 'native','journal-native','quota-native','ranges','ranges-wide') {
+        if (!$VerifyReturn -and $kind -in 'native','journal-native','quota-native','quota-shapes','ranges','ranges-wide') {
             Format-Volume -Partition $part -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel NATIVE -Force -Confirm:$false | Out-Null
         }
         if (![char]::IsLetter($part.DriveLetter)) {
@@ -407,7 +407,41 @@ foreach ($kind in $kinds) {
             }
             Write-Output 'Windows verified both streams relocated during NTFS shrink'
         }
-        if ($kind -in 'quota','quota-native') {
+        if ($kind -eq 'quota-shapes') {
+            # Keep the reference set separate from the two write exchanges.
+            fsutil.exe quota track $drive
+            if ($LASTEXITCODE -ne 0) { throw 'Could not enable quota sampling' }
+            foreach ($length in 0,6,511,1023,1025,4095,4096,4097,8193,65537) {
+                $sample = "$drive\size-$length"
+                [IO.File]::WriteAllBytes($sample,[byte[]]::new($length))
+                if ((Get-Item -LiteralPath $sample).Length -ne $length) { throw 'Quota file length' }
+            }
+            [IO.File]::WriteAllBytes("$drive\streams",[byte[]]::new(17))
+            [IO.File]::WriteAllBytes("$drive\streams:small",[byte[]]::new(19))
+            [IO.File]::WriteAllBytes("$drive\streams:large",[byte[]]::new(8193))
+            [IO.File]::WriteAllBytes("$drive\hole",[byte[]]::new(17))
+            fsutil.exe sparse setflag "$drive\hole"
+            if ($LASTEXITCODE -ne 0) { throw 'Sparse quota sample' }
+            $handle = [IO.File]::Open("$drive\hole",'Open','Write','None')
+            try {
+                $handle.Position = 524288
+                $handle.WriteByte(77)
+                $handle.Flush($true)
+            } finally { $handle.Dispose() }
+            [IO.File]::WriteAllText("$drive\repeat",$pattern)
+            compact.exe /C /F /Q "$drive\repeat"
+            if ($LASTEXITCODE -ne 0) { throw 'Compressed quota sample' }
+            [void][IO.Directory]::CreateDirectory("$drive\ordinary")
+            [void][IO.Directory]::CreateDirectory("$drive\sensitive")
+            fsutil.exe file setCaseSensitiveInfo "$drive\sensitive" enable
+            if ($LASTEXITCODE -eq 0) {
+                fsutil.exe file queryCaseSensitiveInfo "$drive\sensitive"
+                if ($LASTEXITCODE -ne 0) { throw 'Directory policy readback' }
+                Write-Output 'Native per-directory case fixture enabled'
+            } else { Write-Output 'This Windows host has no case-sensitive directory fixture' }
+            fsutil.exe quota query $drive
+            if ($LASTEXITCODE -ne 0) { throw 'Quota sample query failed' }
+        } elseif ($kind -in 'quota','quota-native') {
             if (!$VerifyReturn) {
                 if ($kind -eq 'quota-native') {
                     fsutil.exe quota track $drive

@@ -355,7 +355,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "NTFS Common V2 filesystem $version" \
-              --notes "Grow fragmented MFTs, bind split system files, support both Windows range policies and preserve quotas, object IDs and journal history during file replacement."
+              --notes "Restore missing quota mappings and reconcile marked stale totals from consistent NTFS 3.x file charges."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

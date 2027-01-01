@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, exact source revision, geometry, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.117
+## C++20 Common V2 provider 1.0.118
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `NTFS.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -240,6 +240,13 @@ The metadata group reads and updates the native `$Extend/$Quota` indexes. Use fl
 
 Use all ones for an unlimited threshold or limit. Changing policy scans live base records, resolves the security descriptor owner and reconciles both indexes. The charge includes the logical length of each DATA stream once per file. Hard links share the charge. Shrinking a file remains possible after lowering its limit. The changes share the existing dirty-volume barrier with the file update. Pending deletions block policy and owner changes. Mixed legacy layouts and incomplete quota rebuilds still need native maintenance.
 
+Two further VOLUME repair flags operate on a clean, exclusively mounted NTFS 3.x volume with tracking active. Choose one flag at a time. Neither runs on mount.
+
+* Flag `128` restores missing SID mappings in `$Quota:$O` from complete version 2 records in `$Q`. The per-file owner IDs, descriptor SIDs and charges must corroborate the retained records. Unreferenced records retain their stored SIDs and limits. The result counts the restored mappings.
+* Flag `256` requires complete owner pairs. It can reconcile the usage totals when the defaults explicitly mark them out of date. It recomputes the limit state, clears the stale flag and returns the number of changed quota rows including the defaults. An unmarked discrepancy stops the operation.
+
+Both operations check the index structure and require a single accounting convention for the entire volume. They check the provider's logical stream lengths or the observed Windows charges for 1 KiB FILE records with resident data and fully initialised, allocation-aligned external data. A hard link does not add a second charge. Mixed accounting, conflicting identities, missing limits, a corrupt catalogue flag and pending deletes are outside these operations. Each write is checked by reopening the volume. Tests include partial writes, failed flushes and cold reads on both Windows volume origins.
+
 Explicit VOLUME repair with flag `64` can complete pending deletions on a clean, exclusive NTFS 3.0 or 3.1 volume with tracking enabled. The two version 2 indexes must agree, including the SID for every owner. A deleted owner must have a zero charge and no live file reference, even from an empty file. The defaults and reserved owner are retained. The driver verifies the rewritten indexes after reopening the volume. The returned count is the number of retired owners. A second call on the repaired volume returns zero. On a returned I/O failure the driver attempts to restore the original sectors. This rollback requires a functioning host and does not cover physical power loss.
 
 ### Change journal on NTFS 3.x
@@ -316,7 +323,7 @@ The portable DEB installs only `/System/Filesystems/NTFS.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ntfs-1.0.117-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ntfs-1.0.118-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

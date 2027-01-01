@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $kinds = switch ($Group) {
     'journal' { 'journal'; 'journal-native'; 'ranges'; 'ranges-wide' }
     'earlier' { 'early-30'; 'early-12' }
-    'quota' { 'quota'; 'quota-native' }
+    'quota' { 'quota'; 'quota-native'; 'quota-shapes' }
     'provider' { 'provider'; 'mft-512'; 'mft-full-512'; 'mft-external-512' }
     default {
         $unit = $Group.Substring(6)

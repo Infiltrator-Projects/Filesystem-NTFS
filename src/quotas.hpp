@@ -32,19 +32,24 @@
             }
             return 0;
         }
+        int map_owner(const Host&h,const u8*sid,u32 bytes,u32 id){
+            if(id<256||!bytes||bytes>68||sid_size(sid,bytes)!=bytes)return corrupt;
+            EntryKey map{};auto a=map.bytes;
+            w16(a,16+bytes);w16(a+2,4);w16(a+8,align(20+bytes,8));w16(a+10,bytes);
+            memcpy(a+16,sid,bytes);w32(a+16+bytes,id);
+            return owners.change(h,map);
+        }
         int ensure(const Host&h,const u8*sid,u32 bytes,u32&id){
             if(!bytes||sid_size(sid,bytes)!=bytes)return invalid;
             id=owner(sid,bytes);if(id)return ok;
             u32 last=r32(rows.data()[rows.used-1].bytes+16);
             if(last>=UINT32_MAX-1)return full;
             id=max(256,last+1);
-            EntryKey map{},record{};auto a=map.bytes,b=record.bytes;
-            w16(a,16+bytes);w16(a+2,4);w16(a+8,align(20+bytes,8));w16(a+10,bytes);
-            memcpy(a+16,sid,bytes);w32(a+16+bytes,id);
+            EntryKey record{};auto b=record.bytes;
             w16(b,20);w16(b+2,48+bytes);w16(b+8,align(68+bytes,8));w16(b+10,4);w32(b+16,id);
             w32(b+20,2);w32(b+24,1);w64(b+36,stamp(h));
             memcpy(b+44,find(1)+24,16);memcpy(b+68,sid,bytes);
-            TRY(owners.change(h,map));return rows.change(h,record,false,true);
+            TRY(map_owner(h,sid,bytes,id));return rows.change(h,record,false,true);
         }
     };
     int read_quotas(u32 slot,Quotas&q,bool proof=false)const{
@@ -59,6 +64,121 @@
             if(id<256||r16(p+2)<=48||q.owner(p+68,r16(p+2)-48)!=id)return corrupt;
         }
         return ok;
+    }
+    // Reconstruct missing $O entries from the SID stored in each
+    // complete version-2 $Q record. Never infer a missing quota limit,
+    // discard a contradictory key or renumber an owner.
+    // A separate, explicit mode requires intact pairs. It may replace
+    // out-of-date totals only when the native state requests a recount.
+    int restore_quotas(Volume&live,u64&number,bool recount_usage){
+        if(nt4||mixed_files)return unsupported;
+        TRY(prepare_writer());
+        if(!quota_slot||!tracking)return unsupported;
+        if(count!=live.count||g.R!=live.g.R||g.C!=live.g.C||g.mft!=live.g.mft||
+           g.bytes!=live.g.bytes||used.size!=live.used.size||bitmap.size!=live.bitmap.size||
+           !same(used.p,live.used.p,used.size)||!same(bitmap.p,live.bitmap.p,bitmap.size))return corrupt;
+        Quotas q;
+        TRY(read_catalog(quota_slot,q.rows,true));TRY(read_catalog(quota_slot,q.owners,true));
+        auto defaults=q.find(1);
+        if(!defaults||!q.find(256)||q.rows.used<=q.owners.used)return corrupt;
+        const u32 state=r32(defaults+4);
+        if(state&~(recount_usage?0x3f1u:0x1f1u))return unsupported;
+        if(!(state&track))return unsupported;
+        u32 added=0;
+        for(u32 i=0;i<q.rows.used;i++){
+            if(cancelled(h))return busy;
+            auto p=q.rows.data()[i].bytes;
+            const u32 id=r32(p+16),size=r16(p+2);
+            if(r32(p+20)!=2)return unsupported;
+            if(id==1){if(size!=48)return unsupported;continue;}
+            if(size<=48||size>116||id<256||id==UINT32_MAX||(r32(p+24)&~3u))return corrupt;
+            const u32 mapped=q.owner(p+68,size-48);
+            if(mapped&&mapped!=id)return corrupt;
+            if(!mapped){
+                if(recount_usage)return corrupt;
+                TRY(q.map_owner(h,p+68,size-48,id));++added;
+            }
+        }
+        if(q.rows.used!=q.owners.used+1)return corrupt;
+        if(!recount_usage&&!added)return ok;
+        // Confirm every owner and require one consistent convention over
+        // the whole volume. On both Windows returns the base record was
+        // charged once and resident streams had no additional charge.
+        // Accept that convention only on the observed unambiguous shapes.
+        bool logical=true,windows=g.R==1024;
+        Buffer usage;TRY(usage.alloc(h,u64(q.rows.used)*sizeof(u64)));
+        auto totals=(u64*)usage.p;
+        for(u32 j=0;j<loaded;j++){
+            if(cancelled(h))return busy;
+            if(!active(j))continue;
+            if(j>=live.loaded||!same(rec(j),live.rec(j),g.R))return corrupt;
+            if(r64(rec(j)+32))continue;
+            auto si=logical_attr(j,standard);
+            const bool user=user_record(j);
+            if(!si||si.remote()||si.size()<72){
+                if(user||(si&&(si.remote()||si.size()!=48)))return unsupported;
+                continue;
+            }
+            const u32 id=r32(si.value()+48),key=r32(si.value()+52);
+            const u64 stored=r64(si.value()+56);
+            if(!id&&!stored&&!user)continue;
+            auto row=q.find(id);
+            if(!row||id<256||stored>INT64_MAX)return corrupt;
+            Buffer raw;u32 skip=0;
+            if(key){TRY(shared_security(key,raw));skip=20;}
+            else{
+                auto a=logical_attr(j,security);
+                if(!a)return corrupt;
+                TRY(load(a,raw,65536));
+                if(!valid_descriptor(raw.p,raw.size))return corrupt;
+            }
+            if(raw.size<skip+20)return corrupt;
+            auto sd=raw.p+skip;const auto offset=r32(sd+4);
+            if(!offset||offset>raw.size-skip)return corrupt;
+            const auto bytes=sid_size(sd+offset,raw.size-skip-offset);
+            if(!bytes||q.owner(sd+offset,bytes)!=id)return corrupt;
+            u64 length=0,record=g.R;
+            if(!user)logical=false;
+            if(listed(j))windows=false;
+            TRY(logical_visit(j,[&](Attr a){
+                if(a.type()==stream&&!low(a)){
+                    if(a.size()>INT64_MAX-length)return corrupt;
+                    length+=a.size();
+                    if(a.remote()){
+                        if(r16(a.p+12)||a.initial()!=a.size()||r64(a.p+40)!=a.size()||
+                           a.size()>INT64_MAX-record)windows=false;
+                        else record+=a.size();
+                    }
+                }
+                return ok;
+            }));
+            if(stored!=length)logical=false;
+            if(stored!=record)windows=false;
+            if(!windows&&!logical)return corrupt;
+            const auto slot=(row-20-q.rows.storage.p)/sizeof(EntryKey);
+            if(slot>=q.rows.used||stored>INT64_MAX-totals[slot])return corrupt;
+            totals[slot]+=stored;
+        }
+        const bool stale=recount_usage&&(state&0x200);
+        const auto when=stamp(h);
+        for(u32 i=1;i<q.rows.used;i++){
+            auto row=q.rows.data()[i].bytes+20;
+            if(!stale){
+                if(totals[i]!=r64(row+8))return corrupt;
+                continue;
+            }
+            const auto limits=(r32(row+4)&1)?defaults:row;
+            const auto soft=r64(limits+24),hard=r64(limits+32);
+            if((soft!=UINT64_MAX&&soft>INT64_MAX)||(hard!=UINT64_MAX&&hard>INT64_MAX)||
+               (soft!=UINT64_MAX&&hard!=UINT64_MAX&&soft>hard))return corrupt;
+            u8 original[48];memcpy(original,row,sizeof original);
+            w64(row+8,totals[i]);refresh_quota(row,defaults,when);
+            if(!same(row,original,sizeof original))++added;
+        }
+        if(stale){w32(defaults+4,state&~0x200u);++added;}
+        if(!added)return ok;
+        Catalog*index[]={&q.owners,&q.rows};
+        return repair_catalogs(live,number,quota_slot,index,2,added);
     }
     // An explicit offline repair may retire paired version-2 owners.
     // A zero charge alone is insufficient. Even an empty live file
@@ -223,18 +343,20 @@
         auto si=attr(rec(slot),standard);
         return si&&!si.remote()&&si.size()>=72&&r32(si.value()+48)==owner?r64(si.value()+56):0;
     }
+    static void refresh_quota(u8*row,const u8*defaults,u64 when){
+        auto flags=r32(row+4);
+        if(flags&1)memcpy(row+24,defaults+24,16);
+        const auto threshold=r64(row+24),hard=r64(row+32),used=r64(row+8);
+        const bool over=hard!=UINT64_MAX&&used>=hard;
+        w32(row+4,(flags&~2u)|(over?2u:0u));
+        if(threshold==UINT64_MAX||used<threshold)w64(row+40,0);
+        else if(!r64(row+40))w64(row+40,when);
+    }
     int publish_quotas(EditSet&t,Quotas&q){
         const auto when=stamp(h);
         for(u32 i=1;i<q.rows.used;i++){
             auto row=q.rows.data()[i].bytes+20;
-            auto flags=r32(row+4);
-            auto defaults=q.find(1);
-            if(flags&1)memcpy(row+24,defaults+24,16);
-            const auto threshold=r64(row+24),hard=r64(row+32),used=r64(row+8);
-            const bool over=hard!=UINT64_MAX&&used>=hard;
-            w32(row+4,(flags&~2u)|(over?2u:0u));
-            if(threshold==UINT64_MAX||used<threshold)w64(row+40,0);
-            else if(!r64(row+40))w64(row+40,when);
+            refresh_quota(row,q.find(1),when);
         }
         TRY(t.reserve_parent(*this,1));
         Catalog*indexes[]={&q.owners,&q.rows};
@@ -276,7 +398,7 @@
         TRY(prepare_writer());
         if(mixed_files)return unsupported;
         Quotas q;TRY(read_quotas(quota_slot,q));
-        if(r32(q.find(1)+4)&0xc00)return unsupported;
+        if(r32(q.find(1)+4)&(policy?0xc00u:0xe00u))return unsupported;
         u32 id=1;
         if(policy){
             if(r64(raw)||r64(raw+8)||r64(raw+16)||r32(raw+44))return invalid;
