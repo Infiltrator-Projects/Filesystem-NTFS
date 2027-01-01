@@ -35,11 +35,12 @@
         }
         int restore()const{
             // Flush in reverse order, including overlapping sectors, so
-            // the initial clean marker is the last state to be restored.
+            // overlapping writes restore the original sector contents.
             // A second I/O failure stops the rollback immediately.
             for(auto item=last;item;item=item->prior){
                 TRY(media.write(item->at,item->data(),item->bytes));
                 TRY(media.flush());
+                TRY(media.verify(item->at,item->data(),item->bytes));
             }
             return ok;
         }

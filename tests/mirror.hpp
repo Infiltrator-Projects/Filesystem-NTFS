@@ -63,6 +63,53 @@ static void mirror_repair(Driver&driver,Disk&disk,u32 variant){
             OK(c->unmount(v));REQUIRE(!disk.allocated);
         }
     }
+    if(sector==512){
+        for(u64 pos:{mft,mirror})for(u32 id=0;id<4;id++)for(u8 fill:{0,255}){
+            const u64 at=pos+id*rs,other=(pos==mft?mirror:mft)+id*rs;
+            std::memset(disk.image.data()+at,fill,512);
+            const auto start=disk.io.writes;
+            // Keep the surviving payload and fixup, missing sector
+            // pattern and independently named FILE sequence mandatory.
+            for(auto conflict:{at+511,at+512,at+rs-2,other+16}){
+                disk.image[conflict]^=0x40;
+                REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
+                disk.image[conflict]^=0x40;
+            }
+            OK(c->mount(&rw,&v,&info));REQUIRE(disk.io.writes==start);
+            OK(driver.v->repair(v,0,&fixes));REQUIRE(fixes==1&&disk.image==clean);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+        for(u64 pos:{mft,mirror})for(bool barrier:{false,true}){
+            std::memset(disk.image.data()+pos,0,512);
+            OK(c->mount(&rw,&v,&info));
+            if(barrier)disk.fail_flush=disk.io.flushes+1;
+            else disk.fail_write=disk.io.writes+1;
+            REQUIRE(driver.v->repair(v,0,&fixes)==IFS_FS_IO_ERROR&&!fixes);
+            REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+            disk.fail_write=disk.fail_flush=0;
+            OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+            REQUIRE(fixes==u64(!barrier)&&disk.image==clean);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+        for(u64 pos:{mft,mirror}){
+            std::memset(disk.image.data()+pos,255,512);
+            auto partial=rw;
+            partial.write_at=[](void*ctx,u64 at,const void*src,u32 n){
+                auto&d=*(Disk*)ctx;REQUIRE(d.valid(at,n));
+                bool stop=++d.io.writes==d.fail_write;
+                std::memcpy(d.image.data()+at,src,stop?231:n);return stop?-1:0;
+            };
+            OK(c->mount(&partial,&v,&info));disk.fail_write=disk.io.writes+1;
+            REQUIRE(driver.v->repair(v,0,&fixes)==IFS_FS_IO_ERROR&&!fixes);
+            REQUIRE(c->unmount(v)!=0&&!disk.allocated);
+            for(u32 k=0;k<512;k++)REQUIRE(disk.image[pos+k]==255);
+            disk.fail_write=0;
+            OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&fixes));
+            REQUIRE(fixes==1&&disk.image==clean);
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+        std::printf("NTFS %u first sector, 16 erasures, 64 refusals and 6 cold retries PASS\n",variant);
+    }
     for(bool array:{false,true})for(bool barrier:{false,true}){
         std::memset(disk.image.data()+mft,0,clean[mft+4]+(array?2*(rs/512+1):0));
         OK(c->mount(&rw,&v,&info));

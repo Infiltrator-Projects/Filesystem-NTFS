@@ -48,8 +48,22 @@
         for(u32 j=510;j<g.R;j+=512)if(r16(before+j)!=seq)return false;
         return true;
     }
+    // Recover one wholly erased first sector only on a 512-byte host.
+    // No part of an erased record may act as its own witness. Preserve
+    // at least one full sector, with the expected update sequence, and
+    // require a separate root index reference in corroborate_headers.
+    bool lost_first_sector(const u8*before,const u8*source)const{
+        if(g.sector!=512||g.R<1024||!erased_prefix(before,512)||
+           !same(source,"FILE",4)||!same(before+512,source+512,g.R-512))return false;
+        const u32 off=r16(source+4),count=r16(source+6);
+        if((off!=42&&off!=48)||count!=g.R/512+1||r16(source+20)!=align(off+2*count,8))return false;
+        const u32 seq=r16(source+off);
+        if(!seq||seq==0xffff)return false;
+        for(u32 j=510;j<g.R;j+=512)if(r16(source+j)!=seq)return false;
+        return true;
+    }
     int compatible_copy(const u8*before,const u8*source)const{
-        if(lost_array(before,source))return ok;
+        if(lost_array(before,source)||lost_first_sector(before,source))return ok;
         if(lost_signature(before)){
             if(!same(source,"FILE",4))return corrupt;
             for(u32 n=4;n<=16;n*=2)
@@ -105,7 +119,8 @@
         for(u32 i=0;i<plan.before.size/g.R;i++){
             const auto prev=plan.before.p+u64(i)*g.R,next=plan.after.p+u64(i)*g.R;
             if(same(prev,next,g.R))continue;
-            if(!lost_array(prev,next)&&(!lost_signature(prev)||same(prev+16,next+16,g.R-16)))continue;
+            if(!lost_array(prev,next)&&!lost_first_sector(prev,next)&&
+               (!lost_signature(prev)||same(prev+16,next+16,g.R-16)))continue;
             if(i>=recovery_slots()||i>=12||i==5||!active(i)||r64(rec(i)+32)||
                !r16(rec(i)+16)||r16(rec(i)+18)!=1||r16(next+16)!=r16(rec(i)+16))return corrupt;
             const auto name=logical_attr(i,filename);
@@ -140,8 +155,8 @@
         }
         dirty=true;return ok;
     }
-    // Trust only a validated primary. The mirror must retain the identical
-    // FILE header, LSN, update sequence array and first sector payload.
+    // Trust only a validated primary. For a lost leading sector require
+    // the surviving sectors and independent system-file reference.
     // An intact but divergent record is never a torn-sector repair.
     int stage_copy(MirrorPlan&plan,const Buffer&raw,u32 i,u8*scratch)const{
         if(g.R<g.sector||g.R>4096)return unsupported;
@@ -204,7 +219,15 @@
             auto old=plan.before.p+j,next=plan.after.p+j;
             if(same(old,next,g.sector))continue;
             if(cancelled(h))return busy;
-            TRY(verify(pos+j,old,g.sector));TRY(write(pos+j,next,g.sector));
+            TRY(verify(pos+j,old,g.sector));
+            const int rc=write(pos+j,next,g.sector);
+            if(rc){
+                // A host can return failure after changing a prefix.
+                // Restore just this attempted sector. Earlier repaired
+                // sectors remain independently verifiable after reopen.
+                TRY(write(pos+j,old,g.sector));TRY(flush());TRY(verify(pos+j,old,g.sector));
+                return rc;
+            }
         }
         TRY(flush());TRY(verify(pos,plan.after.p,plan.after.size));TRY(check());
         number=plan.damaged;plan.damaged=0;plan.before.reset();plan.after.reset();
@@ -527,9 +550,24 @@
             return replay_log(number);
         }
         if(!fresh.surplus)return corrupt;
+        if(range_undo)return busy;
         failed=true;
-        TRY(store_map(fresh.recovered.p));TRY(flush());TRY(set_dirty(false));
-        recount();TRY(check());number=fresh.surplus;dirty=failed=false;return ok;
+        // Reconciliation replaces the allocation map and both volume
+        // records. Retain the dirty, independently recoverable state
+        // until the clean view has passed a fresh ownership check.
+        RangeUndo undo(*this);
+        auto apply=[&](){
+            TRY(store_map(fresh.recovered.p));TRY(flush());TRY(set_dirty(false));
+            recount();return check();
+        };
+        range_undo=&undo;
+        const int rc=apply();
+        range_undo=nullptr;
+        if(rc){
+            if(undo.restore())return io;
+            return rc;
+        }
+        number=fresh.surplus;dirty=failed=false;return ok;
     }
     // The ordinal within the FILE record survives a resident/nonresident
     // conversion. Native attribute instance numbers need not be consecutive.
