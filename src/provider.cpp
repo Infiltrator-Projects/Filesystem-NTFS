@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "volume.hpp"
 #include "gpt.hpp"
+#include "filesystem_identity_v2.h"
 namespace fs {
 // Non-blocking gate prevents a recursive host callback from invalidating
 // an active lease. Never interpret a caller's opaque token as a pointer.
@@ -332,7 +333,20 @@ static int profile(Profile*p){
     *p=Volume::defaults;
     return ok;
 }
-constexpr IfsFsCoreOpsV2 core{{2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate};
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[8];
+    int rc = ifs_id_read(h, 3u, b, sizeof b);
+    if (rc) return rc;
+    return ifs_id_bytes(b, "NTFS    ", 8) ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+constexpr IfsFsIdentityCoreV2 core{
+    {
+        {2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
+};
 constexpr IfsFsVolumeOpsV2 volume{
     {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_RESIZE|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT|
      IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM},
@@ -542,7 +556,7 @@ constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
     get_times,set_times,symlink,readlink,hardlink,get_property,set_property,get_acl,set_acl};
 constexpr IfsFsStreamsOpsV2 streams{{2,sizeof(streams),5,0,IFS_FS_STREAM_ALL},list_stream,read_stream,write_stream,remove_stream};
 #include "handles.hpp"
-constexpr const Group*groups[]={&core.header,&handles.header,&volume.header,&defrag.header,&space.header,&geometry.header,
+constexpr const Group*groups[]={&core.base.header,&handles.header,&volume.header,&defrag.header,&space.header,&geometry.header,
                                  &metadata.header,&streams.header};
 constexpr u64 mask(){
     u64 m=0;for(auto*g:groups)m|=IFS_FS_GROUP_BIT(g->group_id);return m;
